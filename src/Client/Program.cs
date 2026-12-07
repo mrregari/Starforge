@@ -1,5 +1,7 @@
-﻿using Brutal.GlfwApi;
+﻿using System.Diagnostics;
+using Brutal.GlfwApi;
 using Brutal.Numerics;
+using Engine;
 
 if (!Glfw.Init())
     throw new Exception("Failed to initialize GLFW");
@@ -11,7 +13,21 @@ var window = Glfw.CreateWindow(new GlfwWindow.CreateInfo
     Size = new int2(1280, 720),
 });
 
+var loop = new FixedStepLoop();
+var sw = Stopwatch.StartNew();
+double last = 0;
+
 while (!window.ShouldClose)
+{
     Glfw.PollEvents();
+
+    double now = sw.Elapsed.TotalSeconds;
+    loop.Advance(now - last, step =>
+    {
+        if (loop.Tick % 60 == 0)
+            Console.WriteLine($"tick {loop.Tick}");
+    });
+    last = now;
+}
 
 Glfw.Terminate();
