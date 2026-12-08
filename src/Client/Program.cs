@@ -22,6 +22,12 @@ window.OnKey += (_, key, _, action, _) =>
     Console.WriteLine($"key {key} action {action}");
 };
 
+window.OnKey += (win, key, scancode, action, mods) =>
+{
+    if (key == GlfwKey.Escape && action == GlfwKeyAction.Press)
+        window.ShouldClose = true;
+};
+
 while (!window.ShouldClose)
 {
     Glfw.PollEvents();
