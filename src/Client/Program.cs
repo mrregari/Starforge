@@ -17,6 +17,11 @@ var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
 double last = 0;
 
+window.OnKey += (_, key, _, action, _) =>
+{
+    Console.WriteLine($"key {key} action {action}");
+};
+
 while (!window.ShouldClose)
 {
     Glfw.PollEvents();
