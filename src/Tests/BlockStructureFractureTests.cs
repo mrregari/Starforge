@@ -156,4 +156,19 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
         Assert.Equal(13.75f, structure.Stats.TotalMass, 5);
     }
+    [Fact]
+    public void BuilderSubdivision_UsesStructureReserveAndKeepsPhysicalTotals()
+    {
+        var structure = CreateStructure(minimumFragmentSize: 0.5f);
+
+        Assert.True(structure.TrySubdivideBlockAt(0, 0, 0, new Vector3(0.1f)));
+        Assert.True(structure.TryGetAdaptiveBlock(0, 0, 0, out AdaptiveVoxelBlock hull));
+
+        Assert.Equal(1, hull.SplitNodeCount);
+        Assert.Equal(8, hull.LeafCount);
+        Assert.Equal(1, structure.SubdivisionBudget.Consumed);
+        Assert.Equal(14f, structure.Stats.TotalMass);
+        Assert.Equal(300, structure.Stats.TotalHealth);
+    }
+
 }
