@@ -1,0 +1,14 @@
+id: base_ship
+abstract: true
+name: Базовый корабль
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: physics
+    properties:
+      mass: "100"
+      linearVelocity: "0,0,0"
+      angularVelocity: "0,0,0"
