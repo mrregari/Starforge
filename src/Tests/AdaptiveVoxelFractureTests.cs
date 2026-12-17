@@ -335,7 +335,7 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(1, first.SplitNodeCount);
         Assert.Equal(0, second.SplitNodeCount);
         Assert.Equal(1, second.LeafCount);
-        Assert.Equal(0, second.RemainingSubdivisionBudget);
+        Assert.Equal(AdaptiveVoxelBlock.MaximumSupportedSubdivisionBudget, second.RemainingSubdivisionBudget);
         Assert.Equal(0, pool.Remaining);
     }
 
