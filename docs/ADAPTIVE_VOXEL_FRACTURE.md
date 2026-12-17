@@ -7,7 +7,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 `Engine.Structures.AdaptiveVoxelBlock` stores a block as a lazily expanded octree:
 
 - A new block is one leaf node, regardless of its physical dimensions.
-- A split creates eight equal 3D octants. In a side/top view this appears as four quadrants; the full volume has eight children.
+- A split divides only axes whose world-space size exceeds the configured minimum fragment size. Depending on the shape, one split creates 2, 4, or 8 children. This supports non-uniform dimensions such as 1×2×7 without slicing the already-thin axis.
 - A damage event carries a normalized local hit point and incoming damage.
 - Material hardness reduces effective damage.
 - If an impact would push a node's remaining integrity past its fracture threshold, only that node is split. This means repeated small hits can eventually fracture a region too. The same impact follows the child containing the hit point and may split it again.
@@ -15,7 +15,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - Manual builder subdivision uses the same tree and splits only the leaf selected by a normalized point.
 - Splitting distributes current and maximum integrity evenly across children. It therefore conserves integrity, volume, and mass until material is actually destroyed.
 - Remaining mass and center of mass are calculated from surviving material, so asymmetric damage shifts the block's physical center.
-- A per-block node budget and maximum depth prevent unbounded subdivision.
+- A per-block subdivision reserve is shared by the entire descendant tree. Every successful split consumes one reserve point, so child fragments cannot each reset or multiply the original budget. A separate node-allocation cap and maximum depth provide hard safety limits.
 
 ## Material model
 
@@ -33,13 +33,13 @@ The threshold is a tuning parameter, not a universal material constant. Weapon e
 - No voxel tree is allocated until a block is split.
 - Only the impacted branch is expanded by a point impact.
 - Leaves and internal nodes are plain data objects, not ECS entities.
-- Every block has a hard node budget; the default is 65,535 allocated nodes and the maximum depth is 8.
-- Default subdivision stops at one-world-unit fragments: a 4×4×4 block naturally gets two subdivision levels (4→2→1). Callers may explicitly opt into finer fragments.
+- Every block has a shared subdivision reserve (default 8,191 split operations), a hard node budget (65,535 allocated nodes), and a maximum depth of 8. The reserve is consumed by the tree as a whole, not independently by every child.
+- Default subdivision targets one-world-unit fragments on each axis independently. Non-power-of-two dimensions are supported; callers can configure a different minimum fragment size and a separate maximum depth.
 - Rendering, collision, persistence, and networking should consume leaf snapshots or compact tree deltas, not traverse the tree every frame without a reason.
 
 ## Integration roadmap
 
-1. **Geometry kernel (current stage):** lazy octree, localized damage, manual split, material properties, integrity/volume/mass accounting, limits, and unit tests.
+1. **Geometry kernel (current stage):** lazy adaptive subdivision tree, localized damage, manual split, arbitrary positive dimensions, per-axis minimum fragment size, shared subdivision reserve, hard node/depth limits, material properties, integrity/volume/mass accounting, and unit tests.
 2. **Ship structure integration:** store adaptive geometry per placed block, preserve existing unit-cell ships, and make structure mass/center of mass account for surviving voxel volume.
 3. **Impact pipeline:** map world-space ray/projectile contacts to normalized block-local coordinates; add impact radius/area and weapon/material response.
 4. **Builder integration:** select a block region and subdivide it deliberately; add merge/coalesce and repair operations.
