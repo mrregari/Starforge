@@ -27,6 +27,7 @@ public sealed class EntityRuntimeTests
               mass: "100"
               linearVelocity: "2,0,0"
               angularVelocity: "0,0,0"
+          - type: shipControl
         """;
 
     private const string ScoutYaml = """
@@ -204,6 +205,54 @@ public sealed class EntityRuntimeTests
         Assert.True(entity.HasComponent<MarkerComponent>());
     }
 
+
+
+    [Fact]
+    public void ShipControlSystem_ConvertsInputIntoServerAuthoritativeMovement()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity scout = manager.Spawn("ship_scout");
+        scout.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(1f, 0f, 1f, 0f));
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
+        runner.Add(new KinematicMovementSystem());
+        runner.Update(manager, 0.5f);
+
+        TransformComponent transform = scout.GetComponent<TransformComponent>();
+        Assert.Equal(new Vector3(1f, 2f, -3f), transform.Position);
+        Assert.NotEqual(Quaternion.Identity, transform.Rotation);
+        Assert.Equal(
+            new Vector3(0f, 0f, -ShipControlSystem.MaximumForwardSpeed),
+            scout.GetComponent<PhysicsComponent>().LinearVelocity);
+    }
+
+    [Fact]
+    public void ShipControlComponent_RejectsInvalidInputAxes()
+    {
+        var control = new ShipControlComponent();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            control.SetInput(new ShipControlState(1.1f, 0f, 0f, 0f)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            control.SetInput(new ShipControlState(float.NaN, 0f, 0f, 0f)));
+    }
+
+    [Fact]
+    public void ClientShipInput_ValidatesSequenceAndControlState()
+    {
+        var valid = new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            1,
+            new ShipControlState(1f, 0f, -1f, 0.5f));
+
+        Assert.True(valid.IsValid);
+        Assert.False((valid with { Sequence = 0 }).IsValid);
+        Assert.False((valid with { Input = new ShipControlState(2f, 0f, 0f, 0f) }).IsValid);
+        Assert.False((valid with { Type = NetworkMessageTypes.PlaceBlock }).IsValid);
+    }
 
     [Fact]
     public void EntityTransformInterpolator_SmoothlyInterpolatesPositionAndRotation()
