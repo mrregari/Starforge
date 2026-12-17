@@ -248,7 +248,9 @@ public class BlockStructure : SceneObject
             return DamageOutcome.Destroyed;
         }
 
-        ushort health = (ushort)Math.Clamp(Math.Ceiling(result.RemainingIntegrity), 1d, ushort.MaxValue);
+        BlockDefinition definitionAfterDamage = Registry.Find(block.Id)!;
+        ushort health = (ushort)Math.Clamp(
+            Math.Ceiling(result.RemainingIntegrity), 1d, definitionAfterDamage.MaxHealth);
         Grid.SetBlock(x, y, z, block.WithHealth(health));
         Recalculate();
         return DamageOutcome.Damaged;
