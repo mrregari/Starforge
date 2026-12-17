@@ -183,8 +183,8 @@ public sealed class ShipBuilderScene
         // Луч из центра экрана определяет блок под курсором-прицелом.
         FindTarget();
 
-        if (input.ConsumeSelectClick(out bool selectGroup))
-            SelectTarget(selectGroup);
+        if (input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection))
+            SelectTarget(selectGroup, addToSelection);
 
         if (input.ConsumeCopySelection())
             CopySelection();
@@ -465,51 +465,68 @@ public sealed class ShipBuilderScene
         }
     }
 
-    private void SelectTarget(bool selectConnectedGroup)
+    private void SelectTarget(bool selectConnectedGroup, bool addToSelection)
     {
-        _selectedBlocks.Clear();
+        if (!addToSelection)
+            _selectedBlocks.Clear();
+
         if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
         {
-            Console.WriteLine("Выделение снято.");
+            if (!addToSelection)
+                Console.WriteLine("Выделение снято.");
             return;
         }
 
-        _selectionAnchor = (_target.X, _target.Y, _target.Z);
+        var anchor = (_target.X, _target.Y, _target.Z);
+        _selectionAnchor = anchor;
         ushort blockId = _target.Block.Id;
+
         if (!selectConnectedGroup)
         {
-            _selectedBlocks.Add(_selectionAnchor);
-            Console.WriteLine($"Выделен блок ({_target.X}, {_target.Y}, {_target.Z}).");
+            if (_selectedBlocks.Count >= BlockStructure.MaximumBatchPlacementCount
+                && !_selectedBlocks.Contains(anchor))
+            {
+                Console.WriteLine("Выделение ограничено 256 блоками.");
+                return;
+            }
+
+            _selectedBlocks.Add(anchor);
+            Console.WriteLine($"Выделено блоков: {_selectedBlocks.Count}.");
             return;
         }
 
+        // Сначала собираем группу отдельно: если лимит превышен, старое выделение
+        // не повреждается и не остаётся частично добавленным.
+        var group = new HashSet<(int X, int Y, int Z)> { anchor };
         var pending = new Queue<(int X, int Y, int Z)>();
-        pending.Enqueue(_selectionAnchor);
-        _selectedBlocks.Add(_selectionAnchor);
+        pending.Enqueue(anchor);
 
-        while (pending.Count > 0 && _selectedBlocks.Count <= BlockStructure.MaximumBatchPlacementCount)
+        while (pending.Count > 0 && group.Count <= BlockStructure.MaximumBatchPlacementCount)
         {
             var current = pending.Dequeue();
             foreach (var next in NeighborsOf(current))
             {
                 if (!Ship.Grid.IsInside(next.X, next.Y, next.Z)
                     || Ship.Grid.GetBlock(next.X, next.Y, next.Z).Id != blockId
-                    || !_selectedBlocks.Add(next))
+                    || !group.Add(next))
                     continue;
 
                 pending.Enqueue(next);
             }
         }
 
-        if (_selectedBlocks.Count > BlockStructure.MaximumBatchPlacementCount)
+        int resultingCount = addToSelection
+            ? _selectedBlocks.Union(group).Count()
+            : group.Count;
+        if (group.Count > BlockStructure.MaximumBatchPlacementCount
+            || resultingCount > BlockStructure.MaximumBatchPlacementCount)
         {
-            _selectedBlocks.Clear();
-            _selectedBlocks.Add(_selectionAnchor);
-            Console.WriteLine("Группа слишком большая для одной пакетной операции; выделен только блок под прицелом.");
+            Console.WriteLine("Выделение ограничено 256 блоками; прежнее выделение сохранено.");
             return;
         }
 
-        Console.WriteLine($"Выделена группа: {_selectedBlocks.Count} блок(ов) типа {blockId}.");
+        _selectedBlocks.UnionWith(group);
+        Console.WriteLine($"Выделено блоков: {_selectedBlocks.Count}.");
     }
 
     private static IEnumerable<(int X, int Y, int Z)> NeighborsOf((int X, int Y, int Z) cell)
