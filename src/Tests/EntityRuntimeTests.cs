@@ -97,7 +97,7 @@ public sealed class EntityRuntimeTests
             Assert.False(manager.TryGet(spawned.Id, out _));
             Assert.True(manager.Remove(initial.Id));
             Assert.False(manager.TryGet(initial.Id, out _));
-            Assert.Single(manager.Query<TransformComponent, PhysicsComponent>());
+            Assert.Empty(manager.Query<TransformComponent, PhysicsComponent>());
         }));
 
         runner.Update(manager, 1f);
