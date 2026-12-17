@@ -5,13 +5,17 @@ using GameShared.Components;
 namespace GameShared.Systems;
 
 /// <summary>
-/// Преобразует принятый сервером ввод в линейную и угловую скорость корабля.
-/// Компонент управления хранит намерение игрока, а эта система изменяет физическое состояние.
+/// Применяет тягу и управляющий момент к скоростям корабля.
+/// После отпускания клавиш корабль сохраняет инерцию и постепенно замедляется.
 /// </summary>
 public sealed class ShipControlSystem : IEntitySystem
 {
     public const float MaximumForwardSpeed = 12f;
     public const float MaximumAngularSpeed = 1.2f;
+    public const float MaximumThrust = 800f;
+    public const float MaximumTorque = 200f;
+    public const float LinearDamping = 0.06f;
+    public const float AngularDamping = 1f;
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -19,28 +23,47 @@ public sealed class ShipControlSystem : IEntitySystem
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
 
+        if (deltaSeconds == 0f)
+            return;
+
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
             if (!entity.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
                 || control is null)
-            {
                 continue;
-            }
 
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             ShipControlState input = control.Input;
 
-            // Локальное направление вперёд в Starforge — отрицательная ось Z.
-            Vector3 localVelocity = new(0f, 0f, -input.Throttle * MaximumForwardSpeed);
-            physics.LinearVelocity = Vector3.Transform(localVelocity, transform.Rotation);
+            // Продольная тяга направлена вдоль локальной отрицательной оси Z.
+            Vector3 localAcceleration = new(0f, 0f, -input.Throttle * MaximumThrust / physics.Mass);
+            Vector3 acceleration = Vector3.Transform(localAcceleration, transform.Rotation);
+            Vector3 velocity = physics.LinearVelocity + acceleration * deltaSeconds;
 
-            // Тангаж, рыскание и крен задаются в локальных осях корпуса и переводятся в мировые.
-            Vector3 localAngularVelocity = new(
-                input.Pitch * MaximumAngularSpeed,
-                input.Yaw * MaximumAngularSpeed,
-                input.Roll * MaximumAngularSpeed);
-            physics.AngularVelocity = Vector3.Transform(localAngularVelocity, transform.Rotation);
+            float speedSquared = velocity.LengthSquared();
+            float maximumSpeedSquared = MaximumForwardSpeed * MaximumForwardSpeed;
+            if (speedSquared > maximumSpeedSquared)
+                velocity *= MaximumForwardSpeed / MathF.Sqrt(speedSquared);
+
+            velocity *= MathF.Exp(-LinearDamping * deltaSeconds);
+            physics.LinearVelocity = velocity;
+
+            // Ввод вращения задаёт угловое ускорение, а не мгновенную угловую скорость.
+            Vector3 localAngularAcceleration = new(
+                input.Pitch * MaximumTorque / physics.Mass,
+                input.Yaw * MaximumTorque / physics.Mass,
+                input.Roll * MaximumTorque / physics.Mass);
+            Vector3 angularAcceleration = Vector3.Transform(localAngularAcceleration, transform.Rotation);
+            Vector3 angularVelocity = physics.AngularVelocity + angularAcceleration * deltaSeconds;
+
+            float angularSpeedSquared = angularVelocity.LengthSquared();
+            float maximumAngularSpeedSquared = MaximumAngularSpeed * MaximumAngularSpeed;
+            if (angularSpeedSquared > maximumAngularSpeedSquared)
+                angularVelocity *= MaximumAngularSpeed / MathF.Sqrt(angularSpeedSquared);
+
+            angularVelocity *= MathF.Exp(-AngularDamping * deltaSeconds);
+            physics.AngularVelocity = angularVelocity;
         }
     }
 }
