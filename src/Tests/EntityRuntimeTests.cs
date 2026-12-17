@@ -246,7 +246,7 @@ public sealed class EntityRuntimeTests
             initial with { Position = new Vector3State(float.NaN, 0f, 0f) }));
         Assert.Throws<ArgumentException>(() => interpolator.Push(
             initial with { EntityId = 8 }));
-        Assert.False(initial with { Rotation = new QuaternionState(0f, 0f, 0f, 0f) }.IsValid);
+        Assert.False((initial with { Rotation = new QuaternionState(0f, 0f, 0f, 0f) }).IsValid);
     }
 
     [Fact]
@@ -269,7 +269,7 @@ public sealed class EntityRuntimeTests
         ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
 
         Assert.Equal(NetworkMessageTypes.EntityDelta, restored.Type);
-        Assert.Equal(12, restored.EntityRevision);
+        Assert.Equal(12L, restored.EntityRevision);
         Assert.Single(restored.Entities!);
         Assert.Equal(state, restored.Entities![0]);
         Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
