@@ -49,8 +49,9 @@ public sealed class AdaptiveVoxelFractureTests
 
         Assert.Equal(2, result.NodesSplit);
         Assert.Equal(1, result.LeavesDestroyed);
-        Assert.Equal(0.125f, result.VolumeDestroyed, 5);
-        Assert.Equal(63.875f, block.RemainingVolume, 5);
+        Assert.Equal(1f, result.VolumeDestroyed, 5);
+        Assert.Equal(63f, block.RemainingVolume, 5);
+        Assert.Equal(126f, block.Mass, 5);
         Assert.Equal(14, block.LeafCount);
         Assert.Equal(2, block.SplitNodeCount);
         Assert.False(result.IsDestroyed);
