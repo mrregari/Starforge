@@ -201,6 +201,23 @@ public sealed class AdaptiveVoxelBlock
         return SplitLeafAt(_root, normalizedPoint);
     }
 
+    /// <summary>Returns whether the normalized point still contains material.</summary>
+    public bool ContainsMaterial(Vector3 normalizedPoint)
+    {
+        ValidateHitPoint(normalizedPoint);
+        return ContainsMaterial(_root, normalizedPoint);
+    }
+
+    private static bool ContainsMaterial(Node node, Vector3 point)
+    {
+        if (node.Removed)
+            return false;
+        if (node.Children is not { } children)
+            return true;
+
+        return ContainsMaterial(children[GetChildIndex(node, point)], point);
+    }
+
     /// <summary>Returns a snapshot of all surviving leaves; internal tree nodes are not exposed.</summary>
     public IReadOnlyList<VoxelLeaf> GetLeaves()
     {
