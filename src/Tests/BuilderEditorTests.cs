@@ -141,7 +141,9 @@ public sealed class BuilderEditorTests
         ClientBlockBatchCommand restored = JsonSerializer.Deserialize<ClientBlockBatchCommand>(json, options)!;
 
         Assert.True(restored.IsValid);
-        Assert.Equal(message, restored);
+        Assert.Equal(message.Type, restored.Type);
+        Assert.Equal(message.RequestId, restored.RequestId);
+        Assert.Equal(message.Edits, restored.Edits);
         Assert.False((message with { RequestId = 0 }).IsValid);
         Assert.False((message with { Edits = [] }).IsValid);
         Assert.False((message with { Edits = [new BlockEdit(1, 1, 1, 0), new BlockEdit(2, 1, 1, 1)] }).IsValid);
