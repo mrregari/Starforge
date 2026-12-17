@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Engine.Entities;
 using Engine.Structures;
 using Engine.World;
@@ -25,6 +26,7 @@ public sealed class TcpGameServer(
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 16_384;
+    private const float EntityReplicationIntervalSeconds = 1f / 20f;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly TcpListener _listener = new(address, port);
@@ -127,6 +129,7 @@ public sealed class TcpGameServer(
             Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
 
             await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
+            await connection.SendAsync(CreateEntitySnapshot(connection), serverToken);
             _clients[clientId] = connection;
 
             Console.WriteLine($"Игрок {clientId} подключён ({remote}). Личная песочница открыта.");
@@ -185,7 +188,7 @@ public sealed class TcpGameServer(
         }
     }
 
-    /// <summary>Обновляет ECS каждого активного игрока одним фиксированным шагом симуляции.</summary>
+    /// <summary>Обновляет ECS и отправляет изменившиеся Transform с частотой 20 Гц.</summary>
     public void Update(float deltaSeconds)
     {
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
@@ -196,6 +199,19 @@ public sealed class TcpGameServer(
             try
             {
                 connection.Systems.Update(connection.Entities, deltaSeconds);
+                connection.EntityReplicationElapsed += deltaSeconds;
+
+                if (connection.EntityReplicationElapsed < EntityReplicationIntervalSeconds)
+                    continue;
+
+                // За один server tick отправляем только последнее состояние, не копя устаревшие кадры.
+                connection.EntityReplicationElapsed %= EntityReplicationIntervalSeconds;
+                ServerMessage? delta = CreateEntityDelta(connection);
+                if (delta is not null && !connection.TryQueueSend(delta))
+                {
+                    Console.WriteLine("ECS-сессия отключена: очередь отправки переполнена.");
+                    connection.Dispose();
+                }
             }
             catch (Exception exception)
             {
@@ -287,6 +303,85 @@ public sealed class TcpGameServer(
         return false;
     }
 
+    private static ServerMessage CreateEntitySnapshot(ClientConnection connection)
+    {
+        var states = new List<EntityTransformState>();
+        foreach (Entity entity in connection.Entities.Query<TransformComponent>())
+        {
+            if (TryCreateEntityState(entity, out EntityTransformState state))
+                states.Add(state);
+        }
+
+        connection.LastSentEntityStates.Clear();
+        foreach (EntityTransformState state in states)
+            connection.LastSentEntityStates.Add(state.EntityId, state);
+
+        connection.EntityRevision++;
+        return new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: connection.EntityRevision,
+            Entities: states.ToArray(),
+            RemovedEntityIds: Array.Empty<long>());
+    }
+
+    private static ServerMessage? CreateEntityDelta(ClientConnection connection)
+    {
+        var changed = new List<EntityTransformState>();
+        var activeIds = new HashSet<long>();
+
+        foreach (Entity entity in connection.Entities.Query<TransformComponent>())
+        {
+            if (!TryCreateEntityState(entity, out EntityTransformState state))
+                continue;
+
+            activeIds.Add(state.EntityId);
+            if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous)
+                || previous != state)
+            {
+                changed.Add(state);
+                connection.LastSentEntityStates[state.EntityId] = state;
+            }
+        }
+
+        var removed = new List<long>();
+        foreach (long entityId in connection.LastSentEntityStates.Keys)
+        {
+            if (!activeIds.Contains(entityId))
+                removed.Add(entityId);
+        }
+
+        foreach (long entityId in removed)
+            connection.LastSentEntityStates.Remove(entityId);
+
+        if (changed.Count == 0 && removed.Count == 0)
+            return null;
+
+        connection.EntityRevision++;
+        return new ServerMessage(
+            NetworkMessageTypes.EntityDelta,
+            EntityRevision: connection.EntityRevision,
+            Entities: changed.ToArray(),
+            RemovedEntityIds: removed.ToArray());
+    }
+
+    private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
+    {
+        if (!entity.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+            || transform is null)
+        {
+            state = default;
+            return false;
+        }
+
+        state = new EntityTransformState(
+            entity.Id,
+            entity.PrototypeId,
+            Vector3State.From(transform.Position),
+            QuaternionState.From(transform.Rotation),
+            Vector3State.From(transform.Scale));
+        return state.IsValid;
+    }
+
     private static ServerMessage CreateWorldSnapshot(ClientConnection connection)
     {
         var world = connection.World;
@@ -372,35 +467,71 @@ public sealed class TcpGameServer(
         _shutdown.Dispose();
     }
 
-    private sealed class ClientConnection(
-        TcpClient client,
-        StreamReader reader,
-        StreamWriter writer,
-        BlockStructure world,
-        EntityManager entities,
-        EntitySystemRunner systems) : IDisposable
+    private sealed class ClientConnection : IDisposable
     {
-        private readonly SemaphoreSlim _writeLock = new(1, 1);
+        private readonly TcpClient _client;
+        private readonly StreamReader _reader;
+        private readonly StreamWriter _writer;
+        private readonly Channel<ServerMessage> _outgoing = Channel.CreateBounded<ServerMessage>(
+            new BoundedChannelOptions(64)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = false
+            });
+        private readonly CancellationTokenSource _sendShutdown = new();
+        private readonly Task _sendTask;
         private int _disposed;
 
-        public BlockStructure World { get; } = world;
-        public EntityManager Entities { get; } = entities;
-        public EntitySystemRunner Systems { get; } = systems;
-        public Block[] LastSentBlocks { get; } = new Block[world.Grid.BlockCount];
-        public long Revision { get; set; }
-
-        public async Task SendAsync(ServerMessage message, CancellationToken cancellationToken)
+        public ClientConnection(
+            TcpClient client,
+            StreamReader reader,
+            StreamWriter writer,
+            BlockStructure world,
+            EntityManager entities,
+            EntitySystemRunner systems)
         {
-            await _writeLock.WaitAsync(cancellationToken);
+            _client = client;
+            _reader = reader;
+            _writer = writer;
+            World = world;
+            Entities = entities;
+            Systems = systems;
+            LastSentBlocks = new Block[world.Grid.BlockCount];
+            _sendTask = SendLoopAsync(_sendShutdown.Token);
+        }
+
+        public BlockStructure World { get; }
+        public EntityManager Entities { get; }
+        public EntitySystemRunner Systems { get; }
+        public Block[] LastSentBlocks { get; }
+        public long Revision { get; set; }
+        public long EntityRevision { get; set; }
+        public float EntityReplicationElapsed { get; set; }
+        public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
+
+        public ValueTask SendAsync(ServerMessage message, CancellationToken cancellationToken) =>
+            _outgoing.Writer.WriteAsync(message, cancellationToken);
+
+        public bool TryQueueSend(ServerMessage message) =>
+            _outgoing.Writer.TryWrite(message);
+
+        private async Task SendLoopAsync(CancellationToken cancellationToken)
+        {
             try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                await writer.WriteLineAsync(JsonSerializer.Serialize(message, JsonOptions));
-                await writer.FlushAsync(cancellationToken);
+                await foreach (ServerMessage message in _outgoing.Reader.ReadAllAsync(cancellationToken))
+                {
+                    string json = JsonSerializer.Serialize(message, JsonOptions);
+                    await _writer.WriteLineAsync(json);
+                    await _writer.FlushAsync(cancellationToken);
+                }
             }
-            finally
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception exception)
             {
-                _writeLock.Release();
+                Console.WriteLine($"Ошибка отправки клиенту: {exception.Message}");
+                Dispose();
             }
         }
 
@@ -409,9 +540,12 @@ public sealed class TcpGameServer(
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
-            writer.Dispose();
-            reader.Dispose();
-            client.Dispose();
+            _outgoing.Writer.TryComplete();
+            _sendShutdown.Cancel();
+            _writer.Dispose();
+            _reader.Dispose();
+            _client.Dispose();
         }
     }
+}
 }
