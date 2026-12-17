@@ -480,7 +480,6 @@ public sealed class TcpGameServer(
                 SingleWriter = false
             });
         private readonly CancellationTokenSource _sendShutdown = new();
-        private readonly Task _sendTask;
         private int _disposed;
 
         public ClientConnection(
@@ -498,7 +497,7 @@ public sealed class TcpGameServer(
             Entities = entities;
             Systems = systems;
             LastSentBlocks = new Block[world.Grid.BlockCount];
-            _sendTask = SendLoopAsync(_sendShutdown.Token);
+            _ = SendLoopAsync(_sendShutdown.Token);
         }
 
         public BlockStructure World { get; }
