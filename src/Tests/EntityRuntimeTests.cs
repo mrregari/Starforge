@@ -110,5 +110,5 @@ public sealed class EntityRuntimeTests
         Assert.True(entity.HasComponent<MarkerComponent>());
     }
 
-    private sealed class MarkerComponent : IComponent;
+    private sealed class MarkerComponent : IComponent { }
 }
