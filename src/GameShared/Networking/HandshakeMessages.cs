@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 4;
+    public const int Version = 5;
 }
 
 public static class NetworkMessageTypes
@@ -16,6 +16,7 @@ public static class NetworkMessageTypes
     public const string ConnectionClosed = "connectionClosed";
     public const string EntitySnapshot = "entitySnapshot";
     public const string EntityDelta = "entityDelta";
+    public const string ShipInput = "shipInput";
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
