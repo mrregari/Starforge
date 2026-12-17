@@ -54,7 +54,7 @@ The threshold is a tuning parameter, not a universal material constant. Weapon e
 1. **Geometry kernel (complete in PR #16):** lazy adaptive subdivision tree, localized damage, manual split, arbitrary positive dimensions, per-axis minimum fragment size, shared subdivision reserve, hard node/depth limits, material properties, integrity/volume/mass accounting, and unit tests.
 2. **Ship structure integration (implemented in this PR):** store adaptive geometry per placed block, preserve existing unit-cell ships, share one subdivision reserve across the structure, and make structure mass/center of mass account for surviving voxel volume.
 3. **Impact pipeline (point-hit foundation implemented):** map structure raycast contacts to normalized block-local coordinates and apply localized damage. Remaining: continue ray traversal through holes, projectile collision contacts, impact radius/area, and weapon/material response.
-4. **Builder integration:** select a block region and subdivide it deliberately; add merge/coalesce and repair operations.
+4. **Builder integration (backend hook implemented):** `BlockStructure.TrySubdivideBlockAt` lets the builder subdivide a selected region and consumes the structure-wide reserve. Remaining: selection UI, merge/coalesce, and repair operations.
 5. **Rendering and collision:** generate/batch surfaces from surviving leaves, remove internal faces, and build collision data from changed regions only.
 6. **Networking and persistence:** server-authoritative damage commands and compact deterministic fracture deltas; version blueprint serialization.
 7. **Debris and gameplay:** detach connected fragments, apply momentum, salvage, heat, and secondary damage.
