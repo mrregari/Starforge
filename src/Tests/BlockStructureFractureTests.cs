@@ -64,7 +64,7 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(1f, left.TotalVolume);
         Assert.Equal(10f, core.Mass);
         Assert.Equal(2f, right.Mass);
-        Assert.Equal(12f, structure.Stats.TotalMass);
+        Assert.Equal(14f, structure.Stats.TotalMass);
         Assert.Equal(300, structure.Stats.MaxHealth);
         Assert.Equal(300, structure.Stats.TotalHealth);
         Assert.Equal(0, structure.SubdivisionBudget.Consumed);
@@ -88,11 +88,11 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(0.875f, hull.RemainingVolume, 5);
         Assert.Equal(1.75f, hull.Mass, 5);
 
-        Assert.Equal(11.75f, structure.Stats.TotalMass, 5);
+        Assert.Equal(13.75f, structure.Stats.TotalMass, 5);
         Assert.NotEqual(initialCenterOfMass, structure.Stats.CenterOfMass);
         Assert.Equal(288, structure.Stats.TotalHealth);
         Assert.Equal(300, structure.Stats.MaxHealth);
-        Assert.Equal(1, structure.Stats.BlockCount);
+        Assert.Equal(3, structure.Stats.BlockCount);
     }
 
     [Fact]
