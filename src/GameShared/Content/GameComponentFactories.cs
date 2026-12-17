@@ -2,18 +2,24 @@ using System.Globalization;
 using System.Numerics;
 using Engine.Entities;
 using Engine.Prototypes;
+using GameShared.Components;
 
 namespace GameShared.Content;
 
 /// <summary>Регистрация фабрик игровых компонентов, доступных в YAML-прототипах.</summary>
 public static class GameComponentFactories
 {
-    /// <summary>Создаёт реестр компонентов базовой игры. Моды смогут добавлять свои фабрики позднее.</summary>
-    public static ComponentFactoryRegistry CreateDefault()
+    /// <summary>
+    /// Создаёт реестр компонентов базовой игры и позволяет игровым модулям зарегистрировать дополнительные типы.
+    /// Callback вызывается после встроенных регистраций, но до загрузки и проверки YAML.
+    /// </summary>
+    public static ComponentFactoryRegistry CreateDefault(Action<ComponentFactoryRegistry>? configure = null)
     {
         var registry = new ComponentFactoryRegistry();
         registry.Register("transform", CreateTransform);
         registry.Register("shipBlock", CreateShipBlock);
+        registry.Register("physics", CreatePhysics);
+        configure?.Invoke(registry);
         return registry;
     }
 
@@ -41,6 +47,16 @@ public static class GameComponentFactories
         int sortOrder = reader.Int32("sortOrder", 100);
         reader.ThrowIfUnknown();
         return new ShipBlockComponent(mass, maxHealth, isCore, buildable, color, sortOrder);
+    }
+
+    private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("physics", properties);
+        float mass = reader.Single("mass", 1f);
+        Vector3 linearVelocity = reader.ReadVector3("linearVelocity", Vector3.Zero);
+        Vector3 angularVelocity = reader.ReadVector3("angularVelocity", Vector3.Zero);
+        reader.ThrowIfUnknown();
+        return new PhysicsComponent(mass, linearVelocity, angularVelocity);
     }
 
     private sealed class PropertyReader(string componentType, IReadOnlyDictionary<string, string> properties)
