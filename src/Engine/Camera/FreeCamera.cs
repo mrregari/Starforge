@@ -96,8 +96,6 @@ public sealed class FreeCamera
         RefreshOrbitPosition();
     }
 
-    public void CreateProjectionGuard() { }
-
     public Matrix4x4 CreateProjection(float aspectRatio)
     {
         if (!float.IsFinite(aspectRatio) || aspectRatio <= 0f)
