@@ -53,6 +53,7 @@ public readonly record struct VoxelDamageResult(
 public sealed class AdaptiveVoxelBlock
 {
     public const int MaximumSupportedDepth = 8;
+    public const int MaximumSupportedNodeCount = 65_535;
     private const float MinimumNormalizedVolume = 1e-12f;
 
     private sealed class Node(Vector3 min, Vector3 size, int depth, float maxIntegrity, float integrity)
@@ -67,8 +68,10 @@ public sealed class AdaptiveVoxelBlock
     }
 
     private readonly Node _root;
+    private int _nodeCount = 1;
 
-    public AdaptiveVoxelBlock(Vector3 size, VoxelMaterial material, int maximumDepth = 4)
+    public AdaptiveVoxelBlock(Vector3 size, VoxelMaterial material, int maximumDepth = 4,
+        int maximumNodeCount = MaximumSupportedNodeCount)
     {
         if (!IsPositiveFinite(size.X) || !IsPositiveFinite(size.Y) || !IsPositiveFinite(size.Z))
             throw new ArgumentOutOfRangeException(nameof(size), "Block dimensions must be positive finite values.");
@@ -76,10 +79,13 @@ public sealed class AdaptiveVoxelBlock
             throw new ArgumentOutOfRangeException(nameof(material), "Voxel material properties are invalid.");
         if (maximumDepth is < 0 or > MaximumSupportedDepth)
             throw new ArgumentOutOfRangeException(nameof(maximumDepth));
+        if (maximumNodeCount is < 1 or > MaximumSupportedNodeCount)
+            throw new ArgumentOutOfRangeException(nameof(maximumNodeCount));
 
         Size = size;
         Material = material;
         MaximumDepth = maximumDepth;
+        MaximumNodeCount = maximumNodeCount;
         float volume = size.X * size.Y * size.Z;
         float maxIntegrity = volume * material.IntegrityPerUnitVolume;
         if (!float.IsFinite(maxIntegrity) || maxIntegrity <= 0f)
@@ -92,6 +98,8 @@ public sealed class AdaptiveVoxelBlock
     public Vector3 Size { get; }
     public VoxelMaterial Material { get; }
     public int MaximumDepth { get; }
+    public int MaximumNodeCount { get; }
+    public int NodeCount => _nodeCount;
     public float TotalVolume => Size.X * Size.Y * Size.Z;
     public float RemainingVolume => MeasureRemainingNormalizedVolume(_root) * TotalVolume;
     public float DestroyedVolume => Math.Max(0f, TotalVolume - RemainingVolume);
@@ -157,9 +165,9 @@ public sealed class AdaptiveVoxelBlock
 
         if (node.Children is null
             && node.Depth < MaximumDepth
-            && damage >= node.MaxIntegrity * Material.FractureThreshold)
+            && damage >= node.MaxIntegrity * Material.FractureThreshold
+            && Split(node))
         {
-            Split(node);
             splitCount++;
         }
 
@@ -191,14 +199,13 @@ public sealed class AdaptiveVoxelBlock
         if (node.Depth >= MaximumDepth || NormalizedVolume(node.Size) <= MinimumNormalizedVolume)
             return false;
 
-        Split(node);
-        return true;
+        return Split(node);
     }
 
-    private static void Split(Node node)
+    private bool Split(Node node)
     {
-        if (node.Children is not null || node.Removed)
-            return;
+        if (node.Children is not null || node.Removed || _nodeCount > MaximumNodeCount - 8)
+            return false;
 
         Vector3 half = node.Size * 0.5f;
         float childMaxIntegrity = node.MaxIntegrity / 8f;
@@ -216,6 +223,8 @@ public sealed class AdaptiveVoxelBlock
 
         node.Children = children;
         node.Integrity = 0f;
+        _nodeCount += 8;
+        return true;
     }
 
     private static int GetChildIndex(Node node, Vector3 point)
