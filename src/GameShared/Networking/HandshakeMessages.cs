@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 3;
+    public const int Version = 4;
 }
 
 public static class NetworkMessageTypes
@@ -14,6 +14,8 @@ public static class NetworkMessageTypes
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
     public const string ConnectionClosed = "connectionClosed";
+    public const string EntitySnapshot = "entitySnapshot";
+    public const string EntityDelta = "entityDelta";
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
@@ -48,4 +50,7 @@ public sealed record ServerMessage(
     bool Accepted = true,
     string Message = "",
     long Revision = 0,
-    BlockState[]? Blocks = null);
+    BlockState[]? Blocks = null,
+    long EntityRevision = 0,
+    EntityTransformState[]? Entities = null,
+    long[]? RemovedEntityIds = null);

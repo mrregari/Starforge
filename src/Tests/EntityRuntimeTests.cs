@@ -1,8 +1,10 @@
 using System.Numerics;
+using System.Text.Json;
 using Engine.Entities;
 using Engine.Prototypes;
 using GameShared.Components;
 using GameShared.Content;
+using GameShared.Networking;
 using GameShared.Systems;
 using Xunit;
 
@@ -200,6 +202,77 @@ public sealed class EntityRuntimeTests
         var entity = new EntityFactory(prototypes, factories).Create("mod_entity");
 
         Assert.True(entity.HasComponent<MarkerComponent>());
+    }
+
+
+    [Fact]
+    public void EntityTransformInterpolator_SmoothlyInterpolatesPositionAndRotation()
+    {
+        var initial = new EntityTransformState(
+            42,
+            "ship_scout",
+            new Vector3State(0f, 0f, 0f),
+            QuaternionState.From(Quaternion.Identity),
+            new Vector3State(1f, 1f, 1f));
+        var target = initial with
+        {
+            Position = new Vector3State(10f, 4f, -2f),
+            Rotation = QuaternionState.From(Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI))
+        };
+
+        var interpolator = new EntityTransformInterpolator(initial, 1f);
+        interpolator.Push(target);
+        interpolator.Advance(0.5f);
+
+        EntityTransformState halfway = interpolator.Current;
+        Assert.Equal(5f, halfway.Position.X, 3);
+        Assert.Equal(2f, halfway.Position.Y, 3);
+        Assert.Equal(-1f, halfway.Position.Z, 3);
+        Assert.Equal(1f, halfway.Rotation.ToQuaternion().Length(), 3);
+    }
+
+    [Fact]
+    public void EntityTransformInterpolator_RejectsInvalidAndDifferentEntityStates()
+    {
+        var initial = new EntityTransformState(
+            7,
+            "ship_scout",
+            new Vector3State(0f, 0f, 0f),
+            QuaternionState.From(Quaternion.Identity),
+            new Vector3State(1f, 1f, 1f));
+        var interpolator = new EntityTransformInterpolator(initial);
+
+        Assert.Throws<ArgumentException>(() => interpolator.Push(
+            initial with { Position = new Vector3State(float.NaN, 0f, 0f) }));
+        Assert.Throws<ArgumentException>(() => interpolator.Push(
+            initial with { EntityId = 8 }));
+        Assert.False((initial with { Rotation = new QuaternionState(0f, 0f, 0f, 0f) }).IsValid);
+    }
+
+    [Fact]
+    public void EntityReplicationMessages_RoundTripThroughJson()
+    {
+        var state = new EntityTransformState(
+            15,
+            "ship_scout",
+            new Vector3State(1.5f, 2f, -3f),
+            QuaternionState.From(Quaternion.Identity),
+            new Vector3State(1f, 1f, 1f));
+        var message = new ServerMessage(
+            NetworkMessageTypes.EntityDelta,
+            EntityRevision: 12,
+            Entities: [state],
+            RemovedEntityIds: [9L, 10L]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
+
+        Assert.Equal(NetworkMessageTypes.EntityDelta, restored.Type);
+        Assert.Equal(12L, restored.EntityRevision);
+        Assert.Single(restored.Entities!);
+        Assert.Equal(state, restored.Entities![0]);
+        Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
     }
 
     private sealed class MutatingEntitySystem(Action<EntityManager, Entity> action) : Engine.Entities.IEntitySystem
