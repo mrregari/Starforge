@@ -126,7 +126,7 @@ public sealed class TcpGameClient : IDisposable
         {
             await foreach (object message in _outgoing.Reader.ReadAllAsync(cancellationToken))
             {
-                string json = JsonSerializer.Serialize(message, JsonOptions);
+                string json = JsonSerializer.Serialize(message, message.GetType(), JsonOptions);
                 await _writer.WriteLineAsync(json);
                 await _writer.FlushAsync(cancellationToken);
             }
