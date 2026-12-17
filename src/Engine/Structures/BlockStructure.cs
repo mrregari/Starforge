@@ -16,36 +16,25 @@ public readonly record struct StructureStats(
 
 public enum DamageOutcome
 {
-    /// <summary>Урон никуда не попал (нет блока или нулевой урон).</summary>
     None,
-
-    /// <summary>Блок получил урон и остался на месте.</summary>
     Damaged,
-
-    /// <summary>Здоровье блока закончилось, блок уничтожен.</summary>
     Destroyed,
 }
 
 /// <summary>Информация об уничтоженном блоке для подписчиков события <see cref="BlockStructure.BlockDestroyed"/>.</summary>
 public readonly record struct BlockDestroyedInfo(int X, int Y, int Z, Block Block, bool WasCore);
 
-/// <summary>
-/// Составной объект из блоков: корабль, станция, дрон, астероид. Это один объект сцены (положение, поворот,
-/// родитель, дети, параметры), внутри которого трёхмерная сетка блоков. У каждого блока есть тип и здоровье,
-/// а при необходимости и свои именованные параметры, которые можно добавить позже.
-/// Блоки лежат в системе координат сетки, лучи из мира переводятся в неё обратной мировой матрицей,
-/// поэтому структуру можно двигать и поворачивать. Предполагается масштаб 1.
-/// </summary>
+/// <summary>Составной объект из блоков: корабль, станция, дрон, астероид.</summary>
 public class BlockStructure : SceneObject
 {
     private static readonly (int X, int Y, int Z)[] Neighbors =
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
+    public const int MaximumBatchPlacementCount = 256;
+
     private readonly bool[] _connected;
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
 
-    /// <param name="registry">Справочник типов блоков (из прототипов).</param>
-    /// <param name="coreBlockId">Прототип ядра; по умолчанию берётся блок-ядро реестра.</param>
     public BlockStructure(string name, int sizeX, int sizeY, int sizeZ, BlockRegistry registry,
         string? coreBlockId = null) : base(name)
     {
@@ -65,36 +54,22 @@ public class BlockStructure : SceneObject
     }
 
     public BlockRegistry Registry { get; }
-
     public BlockWorld Grid { get; }
     public BlockSandbox Sandbox { get; }
-
-    /// <summary>Ячейка мостика. Все блоки структуры должны быть связаны с ним.</summary>
     public (int X, int Y, int Z) Core { get; }
-
     public StructureStats Stats { get; private set; }
-
-    /// <summary>true, если мостик разрушен. Такая структура больше не принимает новые блоки.</summary>
     public bool IsDestroyed { get; private set; }
-
-    /// <summary>Вызывается при уничтожении блока (здоровье закончилось).</summary>
     public event Action<BlockDestroyedInfo>? BlockDestroyed;
 
-    /// <summary>Центр ячейки в локальных координатах структуры (начало координат в центре сетки).</summary>
     public Vector3 CellToLocal(int x, int y, int z) =>
         new(x + 0.5f - Grid.SizeX * 0.5f, y + 0.5f - Grid.SizeY * 0.5f, z + 0.5f - Grid.SizeZ * 0.5f);
 
-    /// <summary>Связан ли блок цепочкой соседних блоков с мостиком.</summary>
-    public bool IsConnected(int x, int y, int z) => Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
+    public bool IsConnected(int x, int y, int z) =>
+        Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
 
-    /// <summary>
-    /// Ставит блок заданного типа в ячейку (заменяя то, что там было) с полным здоровьем этого типа.
-    /// Используется для начальной компоновки. Сводка пересчитывается сразу.
-    /// </summary>
     public bool PlaceBlockAt(int x, int y, int z, string prototypeId) =>
         PlaceBlockAt(x, y, z, Registry.Get(prototypeId).Id);
 
-    /// <summary>То же, но по числовому Id блока.</summary>
     public bool PlaceBlockAt(int x, int y, int z, ushort blockId)
     {
         var definition = Registry.Find(blockId);
@@ -104,22 +79,74 @@ public class BlockStructure : SceneObject
         if (!Grid.SetBlock(x, y, z, new Block(blockId, definition.MaxHealth)))
             return false;
 
-        _blockParameters.Remove(Index(x, y, z)); // старые параметры относились к прежнему блоку
+        _blockParameters.Remove(Index(x, y, z));
         Recalculate();
         return true;
     }
 
-    /// <summary>Параметры конкретного блока, если они были заданы.</summary>
+    /// <summary>
+    /// Атомарно добавляет небольшую группу блоков. Все ячейки должны быть пустыми и находиться
+    /// в пределах сетки, все типы должны быть доступны для стройки, а каждый новый блок —
+    /// соединяться с ядром после применения всей группы.
+    /// </summary>
+    public bool TryPlaceBlocks(IReadOnlyList<(int X, int Y, int Z, ushort BlockId)> placements)
+    {
+        ArgumentNullException.ThrowIfNull(placements);
+        if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount)
+            return false;
+
+        var indexes = new HashSet<int>(placements.Count);
+        var definitions = new BlockDefinition[placements.Count];
+
+        for (int i = 0; i < placements.Count; i++)
+        {
+            var placement = placements[i];
+            if (!Grid.IsInside(placement.X, placement.Y, placement.Z))
+                return false;
+
+            int index = Index(placement.X, placement.Y, placement.Z);
+            var definition = Registry.Find(placement.BlockId);
+            if (!indexes.Add(index)
+                || !Grid.GetBlock(placement.X, placement.Y, placement.Z).IsAir
+                || definition is null
+                || !definition.Buildable)
+                return false;
+
+            definitions[i] = definition;
+        }
+
+        for (int i = 0; i < placements.Count; i++)
+        {
+            var placement = placements[i];
+            Grid.SetBlock(placement.X, placement.Y, placement.Z,
+                new Block(placement.BlockId, definitions[i].MaxHealth));
+            _blockParameters.Remove(Index(placement.X, placement.Y, placement.Z));
+        }
+
+        Recalculate();
+
+        for (int i = 0; i < placements.Count; i++)
+        {
+            var placement = placements[i];
+            if (IsConnected(placement.X, placement.Y, placement.Z))
+                continue;
+
+            foreach (var rollback in placements)
+                Grid.RemoveBlock(rollback.X, rollback.Y, rollback.Z);
+
+            Recalculate();
+            return false;
+        }
+
+        return true;
+    }
+
     public bool TryGetBlockParameters(int x, int y, int z, out ParameterSet parameters)
     {
         parameters = null!;
         return Grid.IsInside(x, y, z) && _blockParameters.TryGetValue(Index(x, y, z), out parameters!);
     }
 
-    /// <summary>
-    /// Параметры конкретного блока; создаются при первом обращении. Так любому блоку можно позже добавить свойства
-    /// (температура, владелец, настройки), не меняя структуру блока. Для пустой ячейки возвращает false.
-    /// </summary>
     public bool TryGetOrCreateBlockParameters(int x, int y, int z, out ParameterSet parameters)
     {
         parameters = null!;
@@ -136,7 +163,6 @@ public class BlockStructure : SceneObject
         return true;
     }
 
-    /// <summary>Ищет блок на луче. Координаты результата это координаты ячейки сетки.</summary>
     public bool Raycast(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit hit)
     {
         hit = default;
@@ -144,7 +170,6 @@ public class BlockStructure : SceneObject
             && Grid.Raycast(origin, direction, reach, out hit);
     }
 
-    /// <summary>Ставит блок на грань существующего блока, на которую смотрит луч. Блок получает полное здоровье.</summary>
     public bool TryPlace(Vector3 worldOrigin, Vector3 worldDirection, float reach, ushort blockId,
         out (int X, int Y, int Z) placed)
     {
@@ -161,7 +186,6 @@ public class BlockStructure : SceneObject
         return true;
     }
 
-    /// <summary>Снимает блок под лучом (режим стройки). Блок-ядро снять нельзя.</summary>
     public bool TryRemove(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit removed)
     {
         if (!Raycast(worldOrigin, worldDirection, reach, out removed))
@@ -173,10 +197,6 @@ public class BlockStructure : SceneObject
         return RemoveBlocks([(removed.X, removed.Y, removed.Z)], notifyDestroyed: false) > 0;
     }
 
-    /// <summary>
-    /// Наносит блоку урон. Если здоровье заканчивается, блок исчезает. Уничтожение мостика
-    /// делает всю структуру разрушенной.
-    /// </summary>
     public DamageOutcome DamageBlock(int x, int y, int z, int amount)
     {
         if (amount <= 0 || !Grid.IsInside(x, y, z))
@@ -206,7 +226,6 @@ public class BlockStructure : SceneObject
         return DamageOutcome.Destroyed;
     }
 
-    /// <summary>Удаляет несколько блоков за один пересчёт связности.</summary>
     public int RemoveBlocks(IReadOnlyList<(int X, int Y, int Z)> positions, bool notifyDestroyed = true)
     {
         ArgumentNullException.ThrowIfNull(positions);
@@ -242,7 +261,6 @@ public class BlockStructure : SceneObject
         return removedBlocks.Count;
     }
 
-    /// <summary>Пересчитывает сводку после прямых изменений сетки.</summary>
     public void Refresh() => Recalculate();
 
     private int Index(int x, int y, int z) => x + Grid.SizeX * (y + Grid.SizeY * z);
@@ -266,10 +284,8 @@ public class BlockStructure : SceneObject
         return true;
     }
 
-    /// <summary>Пересчитывает связность с мостиком, массу, центр масс и здоровье. Вызывается после каждой правки.</summary>
     private void Recalculate()
     {
-        // Обход в ширину от мостика по соседним занятым ячейкам. Если мостик разрушен, связанных блоков нет.
         Array.Clear(_connected);
         if (!Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir)
         {
@@ -296,7 +312,6 @@ public class BlockStructure : SceneObject
             }
         }
 
-        // Масса, центр масс и здоровье считаются по всем блокам, включая несвязанные.
         int count = 0, disconnected = 0, health = 0, maxHealth = 0;
         float totalMass = 0f;
         var weighted = Vector3.Zero;
