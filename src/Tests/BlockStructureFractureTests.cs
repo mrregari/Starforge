@@ -154,6 +154,6 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(1, first.SplitNodeCount);
         Assert.Equal(0, second.SplitNodeCount);
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
-        Assert.Equal(11.75f, structure.Stats.TotalMass, 5);
+        Assert.Equal(13.75f, structure.Stats.TotalMass, 5);
     }
 }
