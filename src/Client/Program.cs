@@ -1,4 +1,4 @@
-﻿// Клиент Starforge: Vulkan-рендер редактора кораблей.
+﻿// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
 // Инициализация Vulkan, swapchain, шейдеры и цикл кадра построены по BRUTAL/samples/Demo/DemoVulkan.cs.
 // Логика мира и камеры лежит в Engine и Scene/ShipBuilderScene.cs, ввод в Input/InputState.cs.
 // Размер окна пока фиксирован: пересоздание swapchain будет добавлено отдельным этапом.
@@ -23,6 +23,7 @@ if (!Glfw.Init())
     throw new InvalidOperationException($"Failed to initialize GLFW: {errorCode}, {errorMessage}");
 }
 
+// GLFW самостоятельно не находит загрузчик Vulkan из BRUTAL (libVulkanEx), поэтому сначала обращаемся к Vulkan.
 _ = Vulkan.GetInstanceProcAddr;
 
 try
@@ -37,12 +38,14 @@ finally
 static unsafe void Run(string[] args)
 {
     Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
-    Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
+    Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE); // Фиксированный размер окна пока избавляет от пересоздания swapchain.
 
+    // Окно объявлено первым, чтобы уничтожить его последним — после поверхности и графических ресурсов.
     using var window = Glfw.CreateWindow(
-        new GlfwWindow.CreateInfo { Title = "Starforge - редактор кораблей", Size = new int2(1280, 720) }
+        new GlfwWindow.CreateInfo { Title = "Starforge - стройка корабля", Size = new int2(1280, 720) }
     );
 
+    // Ввод: события окна складываются в InputState, игровой код читает их оттуда.
     var input = new InputState();
     window.OnKey += (handle, key, _, action, _) =>
     {
@@ -54,9 +57,10 @@ static unsafe void Run(string[] args)
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
 
-    // Свободный курсор не нужен: луч выбора и установки идёт из центра экрана.
+    // Курсор скрывается и «захватывается» окном: так мышь можно вращать бесконечно.
     window.SetInputMode(GlfwInputMode.Cursor, Glfw.Constants.GLFW_CURSOR_DISABLED);
 
+    // Добавляем расширения Vulkan, необходимые текущей операционной системе.
     var instanceExtensions = new HashSet<string>();
     VulkanHelpers.AddPlatformRequiredExtensions(instanceExtensions);
     var glfwExtensions = Glfw.GetRequiredInstanceExtensions(out var glfwExtensionCount);
@@ -66,6 +70,7 @@ static unsafe void Run(string[] args)
     using var instance = Vulkan.CreateInstance(
         new Instance.CreateInfo
         {
+            // Используем динамический рендеринг Vulkan 1.3.
             AppInfo = new VkApplicationInfo { ApiVersion = (int)VulkanHelpers.Api.VERSION_1_3 },
             Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
             EnabledExtensions = instanceExtensions,
@@ -77,6 +82,8 @@ static unsafe void Run(string[] args)
         throw new InvalidOperationException("Failed to create a Vulkan surface for the window");
     var surface = new VkSurfaceKHR((nint)surfaceHandle);
 
+    // Сначала ищем дискретную видеокарту, затем используем запасные варианты.
+    // Очередь должна одновременно поддерживать отрисовку и показ изображения в окне.
     PhysicalDevice? physicalDevice = null;
     var queueFamily = -1;
     var selectedDeviceType = VkPhysicalDeviceType.Other;
@@ -93,22 +100,22 @@ static unsafe void Run(string[] args)
     {
         foreach (var candidate in instance.PhysicalDevices)
         {
-            if (candidate.Properties.DeviceType != preferredType)
+            var properties = candidate.GetProperties();
+            if (properties.DeviceType != preferredType)
                 continue;
 
-            for (var i = 0; i < candidate.QueueFamilyProperties.Length; i++)
+            var families = new VkQueueFamilyProperties[candidate.GetQueueFamilyProperties_Count()];
+            candidate.GetQueueFamilyProperties_Write(families);
+
+            for (var i = 0; i < families.Length; i++)
             {
-                var properties = candidate.QueueFamilyProperties[i];
-                if (!properties.QueueFlags.HasFlag(VkQueueFlags.GraphicsBit))
-                    continue;
-
-                if (!candidate.GetSurfaceSupport((uint)i, surface))
-                    continue;
-
-                physicalDevice = candidate;
-                queueFamily = i;
-                selectedDeviceType = preferredType;
-                break;
+                if ((families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0 && candidate.GetSurfaceSupportKHR(i, surface))
+                {
+                    physicalDevice = candidate;
+                    queueFamily = i;
+                    selectedDeviceType = properties.DeviceType;
+                    break;
+                }
             }
 
             if (physicalDevice is not null)
@@ -120,47 +127,143 @@ static unsafe void Run(string[] args)
     }
 
     if (physicalDevice is null)
-        throw new InvalidOperationException("Не найдено Vulkan-устройство с графической очередью и поддержкой поверхности окна.");
+        throw new InvalidOperationException(
+            "No Vulkan device has a queue family that can draw and present to the window"
+        );
 
-    Console.WriteLine($"Vulkan GPU: {physicalDevice.Properties.DeviceName} ({selectedDeviceType})");
+    Console.WriteLine($"Vulkan GPU type: {selectedDeviceType}");
+
+    var deviceExtensions = new HashSet<string>();
+    VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
+    VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, physicalDevice);
+
+    var priority = 1.0f;
+    var vulkan13Features = new VkPhysicalDeviceVulkan13Features { DynamicRendering = true };
 
     using var device = physicalDevice.CreateDevice(
-        new Device.CreateInfo
+        new DeviceEx.CreateInfo
         {
+            Extensions = deviceExtensions,
             QueueCreateInfos =
             [
                 new VkDeviceQueueCreateInfo
                 {
-                    QueueFamilyIndex = (uint)queueFamily,
+                    QueueFamilyIndex = queueFamily,
                     QueueCount = 1,
-                    QueuePriorities = [1f],
+                    QueuePriorities = &priority,
                 },
             ],
-            EnabledExtensions = [VK.KHR_SWAPCHAIN_EXTENSION_NAME],
+            Next = &vulkan13Features,
         }
     );
 
-    var queue = device.GetQueue((uint)queueFamily, 0);
-    using var allocator = device.CreateVmaAllocator(instance, physicalDevice);
+    var queue = device.GetQueue(queueFamily, 0);
 
-    var capabilities = physicalDevice.GetSurfaceCapabilities(surface);
-    var formats = physicalDevice.GetSurfaceFormats(surface);
-    if (formats.Length == 0)
-        throw new InvalidOperationException("Vulkan surface не поддерживает ни одного формата изображения.");
+    // Через VMA выделяем доступный CPU буфер вершин и записываем в него данные треугольника.
+    var allocator = device.CreateVmaAllocator(
+        new VmaAllocatorCreateInfo
+        {
+            Instance = instance,
+            PhysicalDevice = physicalDevice,
+            Device = device,
+            VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3,
+        }
+    );
 
-    var format = formats[0].Format;
+    // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
+    var content = ContentLoader.Load();
+    TcpGameClient? networkClient = null;
+    if (args.Length > 0)
+    {
+        if (args[0] != "--connect" || args.Length is < 2 or > 3)
+            throw new ArgumentException("Использование: Starforge.Client --connect <host> [port]");
+
+        var port = 7777;
+        if (args.Length == 3 && (!int.TryParse(args[2], out port) || port is < 1 or > 65535))
+            throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
+
+        networkClient = TcpGameClient.ConnectAsync(args[1], port, content.Hash)
+            .GetAwaiter().GetResult();
+    }
+    using var activeConnection = networkClient;
+    var scene = new ShipBuilderScene(content.Blocks, networkClient);
+    scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
+
+    var cubeVertices = new Vertex[cubeVertexData.Length / 6];
+    for (var i = 0; i < cubeVertices.Length; i++)
+        cubeVertices[i] = new Vertex(
+            new float3(cubeVertexData[i * 6], cubeVertexData[i * 6 + 1], cubeVertexData[i * 6 + 2]),
+            new float3(cubeVertexData[i * 6 + 3], cubeVertexData[i * 6 + 4], cubeVertexData[i * 6 + 5])
+        );
+
+    ReadOnlySpan<Vertex> vertices = cubeVertices;
+    var verticesSize = ByteSize.Of(vertices);
+
+    allocator.CreateBuffer(
+        new VkBufferCreateInfo { Size = verticesSize, Usage = VkBufferUsageFlags.VertexBufferBit },
+        new VmaAllocationCreateInfo
+        {
+            Usage = VmaMemoryUsage.Auto,
+            Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit | VmaAllocationCreateFlags.MappedBit,
+        },
+        out var vertexBuffer,
+        out var vertexAllocation,
+        out var vertexAllocationInfo
+    );
+
+    vertices.CopyTo(new Span<Vertex>((void*)vertexAllocationInfo.PMappedData, vertices.Length));
+    allocator.FlushAllocation(vertexAllocation, ByteSize.Zero, verticesSize); // Для когерентной памяти эта операция ничего не меняет.
+
+    // Индексы куба (36 штук) лежат в отдельном буфере: каждая вершина используется несколькими треугольниками.
+    ReadOnlySpan<uint> indices = cubeIndexData;
+    var indicesSize = ByteSize.Of(indices);
+
+    allocator.CreateBuffer(
+        new VkBufferCreateInfo { Size = indicesSize, Usage = VkBufferUsageFlags.IndexBufferBit },
+        new VmaAllocationCreateInfo
+        {
+            Usage = VmaMemoryUsage.Auto,
+            Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit | VmaAllocationCreateFlags.MappedBit,
+        },
+        out var indexBuffer,
+        out var indexAllocation,
+        out var indexAllocationInfo
+    );
+
+    indices.CopyTo(new Span<uint>((void*)indexAllocationInfo.PMappedData, indices.Length));
+    allocator.FlushAllocation(indexAllocation, ByteSize.Zero, indicesSize);
+    var indexCount = scene.CubeIndexCount;
+
+    // Создаём представление изображения для каждого изображения swapchain.
+    var capabilities = physicalDevice.GetSurfaceCapabilitiesKHR(surface);
+
+    // Значение -1 означает, что размер swapchain нужно выбрать по размеру framebuffer окна.
     var extent = capabilities.CurrentExtent;
-    if (extent.Width == uint.MaxValue)
-        extent = new VkExtent2D(1280, 720);
+    if (extent.Width == -1 && extent.Height == -1)
+        extent = new VkExtent2D(
+            Math.Clamp(window.FramebufferSize.X, capabilities.MinImageExtent.Width, capabilities.MaxImageExtent.Width),
+            Math.Clamp(window.FramebufferSize.Y, capabilities.MinImageExtent.Height, capabilities.MaxImageExtent.Height)
+        );
 
-    var presentModes = physicalDevice.GetSurfacePresentModes(surface);
-    var presentMode = presentModes.Contains(VkPresentModeKHR.Mailbox)
-        ? VkPresentModeKHR.Mailbox
-        : VkPresentModeKHR.Fifo;
-
-    uint imageCount = Math.Max(capabilities.MinImageCount + 1, 2);
+    // Запрашиваем двойную буферизацию с учётом ограничений поверхности; 0 означает отсутствие верхнего лимита.
+    var imageCount = Math.Max(capabilities.MinImageCount, 2);
     if (capabilities.MaxImageCount > 0)
         imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
+
+    // Выбираем непрозрачный режим, если он поддерживается, иначе — первый доступный.
+    VkCompositeAlphaFlagsKHR[] alphaModes =
+    [
+        VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
+        VkCompositeAlphaFlagsKHR.PreMultipliedBitKHR,
+        VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
+        VkCompositeAlphaFlagsKHR.InheritBitKHR,
+    ];
+    var compositeAlpha = alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
+
+    Span<VkSurfaceFormatKHR> surfaceFormats =
+        stackalloc VkSurfaceFormatKHR[physicalDevice.GetSurfaceFormatsKHR_Count(surface)];
+    physicalDevice.GetSurfaceFormatsKHR_Write(surface, surfaceFormats);
+    var format = surfaceFormats[0].Format;
 
     var swapchain = device.CreateSwapchainKHR(
         new VkSwapchainCreateInfoKHR
@@ -168,400 +271,407 @@ static unsafe void Run(string[] args)
             Surface = surface,
             MinImageCount = imageCount,
             ImageFormat = format,
-            ImageColorSpace = formats[0].ColorSpace,
+            ImageColorSpace = surfaceFormats[0].ColorSpace,
             ImageExtent = extent,
             ImageArrayLayers = 1,
             ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
             ImageSharingMode = VkSharingMode.Exclusive,
             PreTransform = capabilities.CurrentTransform,
-            CompositeAlpha = VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
-            PresentMode = presentMode,
+            CompositeAlpha = compositeAlpha,
+            PresentMode = VkPresentModeKHR.FifoKHR,
             Clipped = true,
         },
         null
     );
 
-    var images = device.GetSwapchainImagesKHR(swapchain);
-    var imageViews = images.Select(image => device.CreateImageView(
-        new VkImageViewCreateInfo
-        {
-            Image = image,
-            ViewType = VkImageViewType.Image2D,
-            Format = format,
-            Components = VkComponentMapping.Identity,
-            SubresourceRange = new VkImageSubresourceRange
-            {
-                AspectMask = VkImageAspectFlags.ColorBit,
-                BaseMipLevel = 0,
-                LevelCount = 1,
-                BaseArrayLayer = 0,
-                LayerCount = 1,
-            },
-        },
-        null
-    )).ToArray();
+    var images = new VkImage[device.GetSwapchainImagesKHR_Count(swapchain)];
+    device.GetSwapchainImagesKHR_Write(swapchain, images);
 
-    const VkFormat depthFormat = VkFormat.D32Sfloat;
+    var colorRange = new VkImageSubresourceRange
+    {
+        AspectMask = VkImageAspectFlags.ColorBit,
+        LevelCount = 1,
+        LayerCount = 1,
+    };
+    var imageViews = new VkImageView[images.Length];
+    for (var i = 0; i < images.Length; i++)
+        imageViews[i] = device.CreateImageView(
+            new VkImageViewCreateInfo
+            {
+                Image = images[i],
+                ViewType = VkImageViewType._2D,
+                Format = format,
+                SubresourceRange = colorRange,
+            },
+            null
+        );
+    // Создаём отдельное изображение для хранения глубины каждого пикселя.
+    var depthFormat = VkFormat.D32SFloat;
+
     var depthImage = allocator.CreateImage(
-        new VkImageCreateInfo
+        new ImageEx.CreateInfo
         {
-            ImageType = VkImageType.Image2D,
-            Format = depthFormat,
-            Extent = new VkExtent3D(extent.Width, extent.Height, 1),
-            MipLevels = 1,
-            ArrayLayers = 1,
-            Samples = VkSampleCountFlags.Count1Bit,
-            Tiling = VkImageTiling.Optimal,
-            Usage = VkImageUsageFlags.DepthStencilAttachmentBit,
-            SharingMode = VkSharingMode.Exclusive,
-            InitialLayout = VkImageLayout.Undefined,
-        },
-        new VmaAllocationCreateInfo { Usage = VmaMemoryUsage.AutoPreferDevice },
-        out var depthAllocation
-    );
-    var depthView = device.CreateImageView(
-        new VkImageViewCreateInfo
-        {
-            Image = depthImage.VkImage,
-            ViewType = VkImageViewType.Image2D,
-            Format = depthFormat,
-            SubresourceRange = new VkImageSubresourceRange
+            Name = "Starforge Depth Buffer",
+            ImageType = VkImageType._2D,
+            ImageFormat = depthFormat,
+            ImageExtent = new VkExtent3D
             {
-                AspectMask = VkImageAspectFlags.DepthBit,
-                BaseMipLevel = 0,
-                LevelCount = 1,
-                BaseArrayLayer = 0,
-                LayerCount = 1,
+                Width = extent.Width,
+                Height = extent.Height,
+                Depth = 1,
             },
+            ImageMipLevels = 1,
+            ImageArrayLayers = 1,
+            ImageSamples = VkSampleCountFlags._1Bit,
+            ImageTiling = VkImageTiling.Optimal,
+            ImageUsage = VkImageUsageFlags.DepthStencilAttachmentBit,
+            ImageSharingMode = VkSharingMode.Exclusive,
+            ImageInitialLayout = VkImageLayout.Undefined,
+            AllocPreference = MemoryPreference.PreferGpu,
+        }
+    );
+
+    // Создаём представление изображения для подключения к рендерингу.
+    var depthView = depthImage.CreateImageView(
+        VkImageViewType._2D,
+        depthImage.GetFullRange(VkImageAspectFlags.DepthBit),
+        null
+    );
+
+    var depthRange = depthImage.GetFullRange(VkImageAspectFlags.DepthBit);
+    // Шейдеры получают позиции и нормали вершин из vertex buffer, а матрицу и цвет объекта из push constants.
+    using var compiler = ShaderC.CreateCompiler();
+    using var options = ShaderC.CreateCompilerOptions();
+
+    VkShaderModule CompileShader(ReadOnlySpan<byte> glsl, ShaderKind kind)
+    {
+        using var spirv = compiler.Compile(glsl, kind, "shader"u8, "main"u8, options);
+        return ShaderModuleExtensions.FromSpirv(
+            device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+            null
+        );
+    }
+
+    // ShaderStages владеет модулями шейдеров и уничтожает их при Dispose.
+    using var shaderStages = new ShaderStages(
+        device,
+        [
+            Presets.ShaderStage.Vertex(
+                CompileShader(
+                    """
+            #version 450
+
+            layout(location = 0) in vec3 position;
+            layout(location = 1) in vec3 normal;
+
+            // Один и тот же блок push constants объявлен в обоих шейдерах (96 байт).
+            layout(push_constant) uniform Push
+            {
+                mat4 mvp;       // Model * View * Projection
+                vec4 color;
+                vec4 lightTint; // xyz: направление на свет в системе объекта, w: подсветка
+            } pc;
+
+            layout(location = 0) out vec3 vNormal;
+
+            void main()
+            {
+                gl_Position = pc.mvp * vec4(position, 1.0);
+                vNormal = normal;
+            }
+            """u8,
+                    ShaderKind.VertexShader
+                )
+            ),
+            Presets.ShaderStage.Fragment(
+                CompileShader(
+                    """
+            #version 450
+
+            layout(push_constant) uniform Push
+            {
+                mat4 mvp;
+                vec4 color;
+                vec4 lightTint;
+            } pc;
+
+            layout(location = 0) in vec3 vNormal;
+            layout(location = 0) out vec4 outColor;
+
+            void main()
+            {
+                // Простое освещение: один направленный свет плюс постоянная «подсветка» от окружения.
+                float diffuse = max(dot(normalize(vNormal), normalize(pc.lightTint.xyz)), 0.0);
+                vec3 lit = pc.color.rgb * (0.35 + 0.65 * diffuse);
+                outColor = vec4(mix(lit, vec3(1.0), pc.lightTint.w), 1.0);
+            }
+            """u8,
+                    ShaderKind.FragmentShader
+                )
+            ),
+        ],
+        null
+    );
+
+    // Создаём графический pipeline с типовыми настройками BRUTAL.
+    // VertexInput строит описание атрибутов по полям структуры Vertex.
+    var vertexInput = new VertexInput(1, 2).AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
+    var viewport = new VkViewport
+    {
+        Width = extent.Width,
+        Height = extent.Height,
+        MaxDepth = 1,
+    };
+    var scissor = new VkRect2D(extent);
+    var viewportState = new VkPipelineViewportStateCreateInfo
+    {
+        ViewportCount = 1,
+        Viewports = &viewport,
+        ScissorCount = 1,
+        Scissors = &scissor,
+    };
+    var rendering = new VkPipelineRenderingCreateInfo
+    {
+        ColorAttachmentCount = 1,
+        ColorAttachmentFormats = &format,
+        DepthAttachmentFormat = depthFormat,
+    };
+
+    // Push constants: быстрый способ передать шейдеру небольшие данные (матрицу и цвет) для каждого объекта.
+    var pushRange = new VkPushConstantRange
+    {
+        StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+        Offset = (ByteSize32)0,
+        Size = (ByteSize32)sizeof(DrawItem),
+    };
+    var pipelineLayout = device.CreatePipelineLayout([], [pushRange], null);
+    var pipeline = device.CreateGraphicsPipeline(
+        VkPipelineCache.NullHandle,
+        new VkGraphicsPipelineCreateInfo
+        {
+            Next = &rendering,
+            StageCount = shaderStages.Count,
+            Stages = shaderStages,
+            VertexInputState = vertexInput,
+            InputAssemblyState = Presets.InputAssembly.TriangleList,
+            ViewportState = &viewportState,
+            RasterizationState = Presets.Rasterization.Fill.CullNone,
+            MultisampleState = Presets.Multisample.None,
+            ColorBlendState = Presets.BlendState.BlendNone,
+            DepthStencilState = Presets.DepthStencil.DepthTestWrite,
+            Layout = pipelineLayout,
         },
         null
     );
 
-    var content = ContentLoader.Load();
-    TcpGameClient? networkClient = null;
-    string? host = null;
-    int port = 7777;
-    for (int i = 0; i < args.Length; i++)
-    {
-        if (args[i] == "--connect" && i + 1 < args.Length)
-            host = args[++i];
-        else if (args[i] == "--port" && i + 1 < args.Length && int.TryParse(args[++i], out int parsedPort))
-            port = parsedPort;
-    }
+    // Создаём команды и синхронизацию; одновременно выполняется один кадр.
+    var commandPool = device.CreateCommandPool(
+        new VkCommandPoolCreateInfo
+        {
+            QueueFamilyIndex = queueFamily,
+            Flags = VkCommandPoolCreateFlags.ResetCommandBufferBit,
+        },
+        null
+    );
+    var commandBuffer = device.AllocateCommandBuffer(
+        new VkCommandBufferAllocateInfo { CommandPool = commandPool, Level = VkCommandBufferLevel.Primary }
+    );
 
-    if (!string.IsNullOrWhiteSpace(host))
-        networkClient = await TcpGameClient.ConnectAsync(host, port, content.Hash);
+    var imageAvailable = device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+    var renderFinished = images.Select(_ => device.CreateSemaphore(new VkSemaphoreCreateInfo(), null)).ToArray();
+    var frameFence = device.CreateFence(VkFenceCreateFlags.SignaledBit, null);
 
-    using (networkClient)
+    void TransitionImage(
+        VkImage image,
+        VkImageLayout from,
+        VkImageLayout to,
+        VkPipelineStageFlags srcStage,
+        VkPipelineStageFlags dstStage,
+        VkAccessFlags srcAccess,
+        VkAccessFlags dstAccess,
+        VkImageSubresourceRange subresourceRange
+    )
     {
-        var scene = new ShipBuilderScene(content.Blocks, networkClient);
-        var shaderStages = new ShaderStageCollection(
+        commandBuffer.PipelineBarrier(
+            srcStage,
+            dstStage,
+            VkDependencyFlags.None,
+            [],
+            [],
             [
-                Presets.ShaderStage.Vertex(
-                    CompileShader(
-                        """
-                        #version 450
-                        layout(push_constant) uniform Push
-                        {
-                            mat4 mvp;
-                            vec4 color;
-                            vec4 lightTint;
-                        } pc;
-                        layout(location = 0) in vec3 position;
-                        layout(location = 1) in vec3 normal;
-                        layout(location = 0) out vec3 vNormal;
-                        void main()
-                        {
-                            gl_Position = pc.mvp * vec4(position, 1.0);
-                            vNormal = normal;
-                        }
-                        """u8,
-                        ShaderKind.VertexShader
-                    )
-                ),
-                Presets.ShaderStage.Fragment(
-                    CompileShader(
-                        """
-                        #version 450
-                        layout(push_constant) uniform Push
-                        {
-                            mat4 mvp;
-                            vec4 color;
-                            vec4 lightTint;
-                        } pc;
-                        layout(location = 0) in vec3 vNormal;
-                        layout(location = 0) out vec4 outColor;
-                        void main()
-                        {
-                            float diffuse = max(dot(normalize(vNormal), normalize(pc.lightTint.xyz)), 0.0);
-                            vec3 lit = pc.color.rgb * (0.35 + 0.65 * diffuse);
-                            outColor = vec4(mix(lit, vec3(1.0), pc.lightTint.w), 1.0);
-                        }
-                        """u8,
-                        ShaderKind.FragmentShader
-                    )
-                ),
-            ],
-            null
-        );
-
-        var vertexInput = new VertexInput(1, 2).AddBindingWithAttributes<Vertex>(0, 0, VkVertexInputRate.Vertex);
-        var viewport = new VkViewport
-        {
-            Width = extent.Width,
-            Height = extent.Height,
-            MaxDepth = 1,
-        };
-        var scissor = new VkRect2D(extent);
-        var viewportState = new VkPipelineViewportStateCreateInfo
-        {
-            ViewportCount = 1,
-            Viewports = &viewport,
-            ScissorCount = 1,
-            Scissors = &scissor,
-        };
-        var rendering = new VkPipelineRenderingCreateInfo
-        {
-            ColorAttachmentCount = 1,
-            ColorAttachmentFormats = &format,
-            DepthAttachmentFormat = depthFormat,
-        };
-
-        var pushRange = new VkPushConstantRange
-        {
-            StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            Offset = (ByteSize32)0,
-            Size = (ByteSize32)sizeof(DrawItem),
-        };
-        var pipelineLayout = device.CreatePipelineLayout([], [pushRange], null);
-        var pipeline = device.CreateGraphicsPipeline(
-            VkPipelineCache.NullHandle,
-            new VkGraphicsPipelineCreateInfo
-            {
-                Next = &rendering,
-                StageCount = shaderStages.Count,
-                Stages = shaderStages,
-                VertexInputState = vertexInput,
-                InputAssemblyState = Presets.InputAssembly.TriangleList,
-                ViewportState = &viewportState,
-                RasterizationState = Presets.Rasterization.Fill.CullNone,
-                MultisampleState = Presets.Multisample.None,
-                ColorBlendState = Presets.BlendState.BlendNone,
-                DepthStencilState = Presets.DepthStencil.DepthTestWrite,
-                Layout = pipelineLayout,
-            },
-            null
-        );
-
-        var commandPool = device.CreateCommandPool(
-            new VkCommandPoolCreateInfo
-            {
-                QueueFamilyIndex = (uint)queueFamily,
-                Flags = VkCommandPoolCreateFlags.ResetCommandBufferBit,
-            },
-            null
-        );
-        var commandBuffer = device.AllocateCommandBuffer(
-            new VkCommandBufferAllocateInfo { CommandPool = commandPool, Level = VkCommandBufferLevel.Primary }
-        );
-
-        var imageAvailable = device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
-        var renderFinished = images.Select(_ => device.CreateSemaphore(new VkSemaphoreCreateInfo(), null)).ToArray();
-        var frameFence = device.CreateFence(VkFenceCreateFlags.SignaledBit, null);
-
-        void TransitionImage(
-            VkImage image,
-            VkImageLayout from,
-            VkImageLayout to,
-            VkPipelineStageFlags srcStage,
-            VkPipelineStageFlags dstStage,
-            VkAccessFlags srcAccess,
-            VkAccessFlags dstAccess,
-            VkImageSubresourceRange subresourceRange)
-        {
-            commandBuffer.PipelineBarrier(
-                srcStage,
-                dstStage,
-                VkDependencyFlags.None,
-                [],
-                [],
-                [
-                    new VkImageMemoryBarrier
-                    {
-                        SrcAccessMask = srcAccess,
-                        DstAccessMask = dstAccess,
-                        OldLayout = from,
-                        NewLayout = to,
-                        SrcQueueFamilyIndex = VK.QUEUE_FAMILY_IGNORED,
-                        DstQueueFamilyIndex = VK.QUEUE_FAMILY_IGNORED,
-                        Image = image,
-                        SubresourceRange = subresourceRange,
-                    },
-                ]
-            );
-        }
-
-        var loop = new FixedStepLoop();
-        var clock = Stopwatch.StartNew();
-        double lastTime = 0;
-        var drawList = new List<DrawItem>(4096);
-
-        while (!window.ShouldClose)
-        {
-            Glfw.PollEvents();
-
-            var now = clock.Elapsed.TotalSeconds;
-            var deltaSeconds = (float)(now - lastTime);
-            lastTime = now;
-            scene.Update(input, deltaSeconds);
-            loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
-            scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
-
-            device.WaitForFence(frameFence, -1);
-            device.ResetFences([frameFence]);
-
-            device.AcquireNextImageKHR(swapchain, -1, imageAvailable, VkFence.NullHandle, out var imageIndex);
-            var image = images[imageIndex];
-
-            commandBuffer.Reset();
-            commandBuffer.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
-
-            var depthRange = new VkImageSubresourceRange
-            {
-                AspectMask = VkImageAspectFlags.DepthBit,
-                BaseMipLevel = 0,
-                LevelCount = 1,
-                BaseArrayLayer = 0,
-                LayerCount = 1,
-            };
-            var colorRange = new VkImageSubresourceRange
-            {
-                AspectMask = VkImageAspectFlags.ColorBit,
-                BaseMipLevel = 0,
-                LevelCount = 1,
-                BaseArrayLayer = 0,
-                LayerCount = 1,
-            };
-
-            TransitionImage(
-                depthImage.VkImage,
-                VkImageLayout.Undefined,
-                VkImageLayout.DepthStencilAttachmentOptimal,
-                VkPipelineStageFlags.TopOfPipeBit,
-                VkPipelineStageFlags.EarlyFragmentTestsBit | VkPipelineStageFlags.LateFragmentTestsBit,
-                VkAccessFlags.None,
-                VkAccessFlags.DepthStencilAttachmentReadBit | VkAccessFlags.DepthStencilAttachmentWriteBit,
-                depthRange
-            );
-
-            TransitionImage(
-                image,
-                VkImageLayout.Undefined,
-                VkImageLayout.ColorAttachmentOptimal,
-                VkPipelineStageFlags.ColorAttachmentOutputBit,
-                VkPipelineStageFlags.ColorAttachmentOutputBit,
-                VkAccessFlags.None,
-                VkAccessFlags.ColorAttachmentWriteBit,
-                colorRange
-            );
-
-            var colorAttachment = new VkRenderingAttachmentInfo
-            {
-                ImageView = imageViews[imageIndex],
-                ImageLayout = VkImageLayout.ColorAttachmentOptimal,
-                LoadOp = VkAttachmentLoadOp.Clear,
-                StoreOp = VkAttachmentStoreOp.Store,
-                ClearValue = new VkClearColorValue { Float32 = new float4(0.1f, 0.1f, 0.1f, 1.0f) },
-            };
-            var depthAttachment = new VkRenderingAttachmentInfo
-            {
-                ImageView = depthView.VkImageView,
-                ImageLayout = VkImageLayout.DepthStencilAttachmentOptimal,
-                LoadOp = VkAttachmentLoadOp.Clear,
-                StoreOp = VkAttachmentStoreOp.DontCare,
-                ClearValue = new VkClearDepthStencilValue { Depth = 1.0f, Stencil = 0 },
-            };
-
-            commandBuffer.BeginRendering(
-                new VkRenderingInfo
+                new VkImageMemoryBarrier
                 {
-                    RenderArea = new VkRect2D(extent),
-                    LayerCount = 1,
-                    ColorAttachmentCount = 1,
-                    ColorAttachments = &colorAttachment,
-                    DepthAttachment = &depthAttachment,
-                }
-            );
-            commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-            commandBuffer.BindVertexBuffers(0, [vertexBuffer], [new ByteSize64(0)]);
-            commandBuffer.BindIndexBuffer(indexBuffer, new ByteSize64(0), VkIndexType.UInt32);
-
-            foreach (var item in drawList)
-            {
-                commandBuffer.PushConstants(
-                    pipelineLayout,
-                    VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                    new ByteSize(0),
-                    item
-                );
-                commandBuffer.DrawIndexed(indexCount, 1, 0, 0, 0);
-            }
-
-            commandBuffer.EndRendering();
-
-            TransitionImage(
-                image,
-                VkImageLayout.ColorAttachmentOptimal,
-                VkImageLayout.PresentSrcKHR,
-                VkPipelineStageFlags.ColorAttachmentOutputBit,
-                VkPipelineStageFlags.BottomOfPipeBit,
-                VkAccessFlags.ColorAttachmentWriteBit,
-                VkAccessFlags.None,
-                colorRange
-            );
-
-            commandBuffer.End();
-
-            var signalSemaphore = renderFinished[imageIndex];
-            queue.Submit(
-                [imageAvailable],
-                [VkPipelineStageFlags.ColorAttachmentOutputBit],
-                [commandBuffer],
-                [signalSemaphore],
-                frameFence
-            );
-
-            queue.PresentKHR(
-                new VkPresentInfoKHR
-                {
-                    WaitSemaphoreCount = 1,
-                    WaitSemaphores = &signalSemaphore,
-                    SwapchainCount = 1,
-                    Swapchains = &swapchain,
-                    ImageIndices = &imageIndex,
-                }
-            );
-        }
-
-        device.WaitIdle();
-        depthView.Dispose();
-        depthImage.Dispose();
-
-        allocator.DestroyBuffer(indexBuffer, indexAllocation);
-        allocator.DestroyBuffer(vertexBuffer, vertexAllocation);
-        device.DestroyVmaAllocator(allocator);
-        device.DestroyFence(frameFence, null);
-        device.DestroySemaphore(imageAvailable, null);
-        foreach (var semaphore in renderFinished)
-            device.DestroySemaphore(semaphore, null);
-        device.DestroyCommandPool(commandPool, null);
-        device.DestroyPipeline(pipeline, null);
-        device.DestroyPipelineLayout(pipelineLayout, null);
-        foreach (var imageView in imageViews)
-            device.DestroyImageView(imageView, null);
-        device.DestroySwapchainKHR(swapchain, null);
-        instance.DestroySurfaceKHR(surface, null);
+                    SrcAccessMask = srcAccess,
+                    DstAccessMask = dstAccess,
+                    OldLayout = from,
+                    NewLayout = to,
+                    SrcQueueFamilyIndex = VK.QUEUE_FAMILY_IGNORED,
+                    DstQueueFamilyIndex = VK.QUEUE_FAMILY_IGNORED,
+                    Image = image,
+                    SubresourceRange = subresourceRange,
+                },
+            ]
+        );
     }
+
+    var loop = new FixedStepLoop();
+    var clock = Stopwatch.StartNew();
+    double lastTime = 0;
+    var drawList = new List<DrawItem>(4096);
+
+    while (!window.ShouldClose)
+    {
+        Glfw.PollEvents();
+
+        // Обновляем игру: ввод и камера каждый кадр, симуляция фиксированными шагами.
+        var now = clock.Elapsed.TotalSeconds;
+        var deltaSeconds = (float)(now - lastTime);
+        lastTime = now;
+        scene.Update(input, deltaSeconds);
+        loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
+        scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
+
+        device.WaitForFence(frameFence, -1);
+        device.ResetFences([frameFence]);
+
+        // Размер окна нельзя менять, поэтому swapchain не пересоздаётся. ErrorOutOfDateKHR приводит к исключению, а
+        // результат SuboptimalKHR игнорируется. Для изменяемого окна в обоих случаях нужно пересоздать swapchain.
+        device.AcquireNextImageKHR(swapchain, -1, imageAvailable, VkFence.NullHandle, out var imageIndex);
+        var image = images[imageIndex];
+
+        commandBuffer.Reset();
+        commandBuffer.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
+
+        TransitionImage(
+            depthImage.VkImage,
+            VkImageLayout.Undefined,
+            VkImageLayout.DepthStencilAttachmentOptimal,
+            VkPipelineStageFlags.TopOfPipeBit,
+            VkPipelineStageFlags.EarlyFragmentTestsBit | VkPipelineStageFlags.LateFragmentTestsBit,
+            VkAccessFlags.None,
+            VkAccessFlags.DepthStencilAttachmentReadBit | VkAccessFlags.DepthStencilAttachmentWriteBit,
+            depthRange
+        );
+
+        // Цветное изображение swapchain перед рисованием нужно перевести в раскладку «рисуем в него».
+        TransitionImage(
+            image,
+            VkImageLayout.Undefined,
+            VkImageLayout.ColorAttachmentOptimal,
+            VkPipelineStageFlags.ColorAttachmentOutputBit,
+            VkPipelineStageFlags.ColorAttachmentOutputBit,
+            VkAccessFlags.None,
+            VkAccessFlags.ColorAttachmentWriteBit,
+            colorRange
+        );
+
+        var colorAttachment = new VkRenderingAttachmentInfo
+        {
+            ImageView = imageViews[imageIndex],
+            ImageLayout = VkImageLayout.ColorAttachmentOptimal,
+            LoadOp = VkAttachmentLoadOp.Clear,
+            StoreOp = VkAttachmentStoreOp.Store,
+            ClearValue = new VkClearColorValue { Float32 = new float4(0.1f, 0.1f, 0.1f, 1.0f) },
+        };
+        // Каждый кадр очищаем буфер глубины.
+        var depthAttachment = new VkRenderingAttachmentInfo
+        {
+            ImageView = depthView.VkImageView,
+            ImageLayout = VkImageLayout.DepthStencilAttachmentOptimal,
+            LoadOp = VkAttachmentLoadOp.Clear,
+            StoreOp = VkAttachmentStoreOp.DontCare,
+            ClearValue = new VkClearDepthStencilValue
+            {
+                Depth = 1.0f,
+                Stencil = 0,
+            },
+        };
+
+        commandBuffer.BeginRendering(
+            new VkRenderingInfo
+            {
+                RenderArea = new VkRect2D(extent),
+                LayerCount = 1,
+                ColorAttachmentCount = 1,
+                ColorAttachments = &colorAttachment,
+                DepthAttachment = &depthAttachment,
+            }
+        );
+        commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+        commandBuffer.BindVertexBuffers(0, [vertexBuffer], [new ByteSize64(0)]);
+        commandBuffer.BindIndexBuffer(indexBuffer, new ByteSize64(0), VkIndexType.UInt32);
+
+        // Каждый объект рисуется одним и тем же кубом, меняются только матрица и цвет в push constants.
+        foreach (var item in drawList)
+        {
+            commandBuffer.PushConstants(
+                pipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                new ByteSize(0),
+                item
+            );
+            commandBuffer.DrawIndexed(indexCount, 1, 0, 0, 0);
+        }
+
+        commandBuffer.EndRendering();
+
+        // Перед показом на экране изображение переводится в раскладку «готово к показу».
+        TransitionImage(
+            image,
+            VkImageLayout.ColorAttachmentOptimal,
+            VkImageLayout.PresentSrcKHR,
+            VkPipelineStageFlags.ColorAttachmentOutputBit,
+            VkPipelineStageFlags.BottomOfPipeBit,
+            VkAccessFlags.ColorAttachmentWriteBit,
+            VkAccessFlags.None,
+            colorRange
+        );
+
+        commandBuffer.End();
+
+        var signalSemaphore = renderFinished[imageIndex];
+        queue.Submit(
+            [imageAvailable],
+            [VkPipelineStageFlags.ColorAttachmentOutputBit],
+            [commandBuffer],
+            [signalSemaphore],
+            frameFence
+        );
+
+        queue.PresentKHR(
+            new VkPresentInfoKHR
+            {
+                WaitSemaphoreCount = 1,
+                WaitSemaphores = &signalSemaphore,
+                SwapchainCount = 1,
+                Swapchains = &swapchain,
+                ImageIndices = &imageIndex,
+            }
+        );
+    }
+
+    // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
+    // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.
+    device.WaitIdle();
+    // Сначала уничтожаем представление, затем само изображение.
+    depthView.Dispose();
+    depthImage.Dispose();
+
+    allocator.DestroyBuffer(indexBuffer, indexAllocation);
+    allocator.DestroyBuffer(vertexBuffer, vertexAllocation);
+    device.DestroyVmaAllocator(allocator);
+    device.DestroyFence(frameFence, null);
+    device.DestroySemaphore(imageAvailable, null);
+    foreach (var semaphore in renderFinished)
+        device.DestroySemaphore(semaphore, null);
+    device.DestroyCommandPool(commandPool, null);
+    device.DestroyPipeline(pipeline, null);
+    device.DestroyPipelineLayout(pipelineLayout, null);
+    foreach (var imageView in imageViews)
+        device.DestroyImageView(imageView, null);
+    device.DestroySwapchainKHR(swapchain, null);
+    instance.DestroySurfaceKHR(surface, null);
 }
 
 struct Vertex(float3 position, float3 normal)
