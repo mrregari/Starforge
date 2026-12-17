@@ -76,21 +76,24 @@ public sealed class AdaptiveVoxelBlock
     private readonly Node _root;
     private int _nodeCount = 1;
 
-    public AdaptiveVoxelBlock(Vector3 size, VoxelMaterial material, int maximumDepth = 4,
+    public AdaptiveVoxelBlock(Vector3 size, VoxelMaterial material, int maximumDepth = -1,
         int maximumNodeCount = MaximumSupportedNodeCount)
     {
         if (!IsPositiveFinite(size.X) || !IsPositiveFinite(size.Y) || !IsPositiveFinite(size.Z))
             throw new ArgumentOutOfRangeException(nameof(size), "Block dimensions must be positive finite values.");
         if (!material.IsValid)
             throw new ArgumentOutOfRangeException(nameof(material), "Voxel material properties are invalid.");
-        if (maximumDepth is < 0 or > MaximumSupportedDepth)
+        if (maximumDepth is < -1 or > MaximumSupportedDepth)
             throw new ArgumentOutOfRangeException(nameof(maximumDepth));
         if (maximumNodeCount is < 1 or > MaximumSupportedNodeCount)
             throw new ArgumentOutOfRangeException(nameof(maximumNodeCount));
 
         Size = size;
         Material = material;
-        MaximumDepth = maximumDepth;
+        // By default, stop at one-world-unit voxels. A caller may explicitly request finer detail.
+        float smallestDimension = Math.Min(size.X, Math.Min(size.Y, size.Z));
+        int naturalDepth = Math.Max(0, (int)MathF.Floor(MathF.Log2(smallestDimension)));
+        MaximumDepth = maximumDepth < 0 ? Math.Min(naturalDepth, MaximumSupportedDepth) : maximumDepth;
         MaximumNodeCount = maximumNodeCount;
         float volume = size.X * size.Y * size.Z;
         float maxIntegrity = volume * material.IntegrityPerUnitVolume;
