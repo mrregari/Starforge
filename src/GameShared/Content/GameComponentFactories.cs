@@ -8,12 +8,16 @@ namespace GameShared.Content;
 /// <summary>Регистрация фабрик игровых компонентов, доступных в YAML-прототипах.</summary>
 public static class GameComponentFactories
 {
-    /// <summary>Создаёт реестр компонентов базовой игры. Моды смогут добавлять свои фабрики позднее.</summary>
-    public static ComponentFactoryRegistry CreateDefault()
+    /// <summary>
+    /// Создаёт реестр компонентов базовой игры и позволяет игровым модулям зарегистрировать дополнительные типы.
+    /// Callback вызывается после регистрации встроенных компонентов, но до загрузки и проверки YAML.
+    /// </summary>
+    public static ComponentFactoryRegistry CreateDefault(Action<ComponentFactoryRegistry>? configure = null)
     {
         var registry = new ComponentFactoryRegistry();
         registry.Register("transform", CreateTransform);
         registry.Register("shipBlock", CreateShipBlock);
+        configure?.Invoke(registry);
         return registry;
     }
 
