@@ -17,6 +17,18 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - Remaining mass and center of mass are calculated from surviving material, so asymmetric damage shifts the block's physical center.
 - A per-block subdivision reserve is shared by the entire descendant tree. Every successful split consumes one reserve point, so child fragments cannot each reset or multiply the original budget. Multiple blocks can also share a thread-safe `SubdivisionBudgetPool` to enforce a structure-wide reserve. A separate node-allocation cap and maximum depth provide hard safety limits.
 
+## BlockStructure integration
+
+`BlockStructure` now owns one `AdaptiveVoxelBlock` for each occupied grid cell. The structure creates a shared `SubdivisionBudgetPool` (default capacity: 32,768 split operations) and passes it to every cell, so a large ship cannot multiply the reserve by simply containing more blocks. The default minimum fragment size is 0.125 world units and can be configured when constructing a structure.
+
+Damage can be applied directly with a normalized cell-local hit point or through `DamageBlockFromRay`. The latter converts the structure raycast's grid-space hit point into [0,1] block-local coordinates. Only the fragment containing that point loses integrity. The legacy integer `Block.Health` field is updated as a rounded-up compatibility summary for existing UI/gameplay code.
+
+`StructureStats.TotalMass` and `CenterOfMass` now use the remaining fragment volume and each adaptive block's local center of mass. `TryGetAdaptiveBlock` exposes surviving leaf snapshots to later rendering and collision work. Removing or replacing a grid block also removes its adaptive tree.
+
+The shared damage entry point in `BlockConnectivitySystem.DamageBlockFromRay` additionally runs the existing disconnected-section cleanup when an entire grid cell is destroyed.
+
+Current limitation of this integration: the coarse `BlockWorld.Raycast` still chooses the grid cell before inspecting its internal fragments. A hit inside a previously destroyed fragment is rejected by the adaptive occupancy check, but the ray is not yet continued through the hole or intersected against the remaining fragment AABBs. Exact fragment ray traversal, collision meshes, client replication, and persistence remain follow-up work.
+
 ## Material model
 
 `VoxelMaterial` currently contains:
@@ -39,9 +51,9 @@ The threshold is a tuning parameter, not a universal material constant. Weapon e
 
 ## Integration roadmap
 
-1. **Geometry kernel (current stage):** lazy adaptive subdivision tree, localized damage, manual split, arbitrary positive dimensions, per-axis minimum fragment size, shared subdivision reserve, hard node/depth limits, material properties, integrity/volume/mass accounting, and unit tests.
-2. **Ship structure integration:** store adaptive geometry per placed block, preserve existing unit-cell ships, and make structure mass/center of mass account for surviving voxel volume.
-3. **Impact pipeline:** map world-space ray/projectile contacts to normalized block-local coordinates; add impact radius/area and weapon/material response.
+1. **Geometry kernel (complete in PR #16):** lazy adaptive subdivision tree, localized damage, manual split, arbitrary positive dimensions, per-axis minimum fragment size, shared subdivision reserve, hard node/depth limits, material properties, integrity/volume/mass accounting, and unit tests.
+2. **Ship structure integration (implemented in this PR):** store adaptive geometry per placed block, preserve existing unit-cell ships, share one subdivision reserve across the structure, and make structure mass/center of mass account for surviving voxel volume.
+3. **Impact pipeline (point-hit foundation implemented):** map structure raycast contacts to normalized block-local coordinates and apply localized damage. Remaining: continue ray traversal through holes, projectile collision contacts, impact radius/area, and weapon/material response.
 4. **Builder integration:** select a block region and subdivide it deliberately; add merge/coalesce and repair operations.
 5. **Rendering and collision:** generate/batch surfaces from surviving leaves, remove internal faces, and build collision data from changed regions only.
 6. **Networking and persistence:** server-authoritative damage commands and compact deterministic fracture deltas; version blueprint serialization.
