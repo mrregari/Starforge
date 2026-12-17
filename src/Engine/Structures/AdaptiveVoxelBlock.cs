@@ -88,7 +88,8 @@ public sealed class AdaptiveVoxelBlock
         int maximumDepth = -1,
         int maximumNodeCount = MaximumSupportedNodeCount,
         int maximumSubdivisionBudget = MaximumSupportedSubdivisionBudget,
-        float minimumFragmentSize = 1f)
+        float minimumFragmentSize = 1f,
+        SubdivisionBudgetPool? sharedSubdivisionBudgetPool = null)
     {
         if (!IsPositiveFinite(size.X) || !IsPositiveFinite(size.Y) || !IsPositiveFinite(size.Z))
             throw new ArgumentOutOfRangeException(nameof(size), "Block dimensions must be positive finite values.");
@@ -120,6 +121,7 @@ public sealed class AdaptiveVoxelBlock
         MaximumNodeCount = maximumNodeCount;
         SubdivisionBudget = maximumSubdivisionBudget;
         _remainingSubdivisionBudget = maximumSubdivisionBudget;
+        SharedSubdivisionBudgetPool = sharedSubdivisionBudgetPool;
 
         float volume = size.X * size.Y * size.Z;
         float maxIntegrity = volume * material.IntegrityPerUnitVolume;
@@ -137,6 +139,8 @@ public sealed class AdaptiveVoxelBlock
     public int MaximumNodeCount { get; }
     public int SubdivisionBudget { get; }
     public int RemainingSubdivisionBudget => _remainingSubdivisionBudget;
+    /// <summary>Optional budget shared by multiple blocks in one structure or simulation scope.</summary>
+    public SubdivisionBudgetPool? SharedSubdivisionBudgetPool { get; }
     public int NodeCount => _nodeCount;
     public float TotalVolume => Size.X * Size.Y * Size.Z;
     public float RemainingVolume => MeasureRemainingNormalizedVolume(_root) * TotalVolume;
@@ -272,6 +276,8 @@ public sealed class AdaptiveVoxelBlock
 
         // The node budget is a hard allocation guard; the subdivision budget is the gameplay/detail reserve.
         if (_nodeCount > MaximumNodeCount - childCount)
+            return false;
+        if (SharedSubdivisionBudgetPool is not null && !SharedSubdivisionBudgetPool.TryConsume())
             return false;
 
         Vector3 childSize = new(
