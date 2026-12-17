@@ -1,3 +1,5 @@
+using Engine.Prototypes;
+
 namespace Engine.Entities;
 
 /// <summary>
