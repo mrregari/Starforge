@@ -19,7 +19,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 
 ## BlockStructure integration
 
-`BlockStructure` now owns one `AdaptiveVoxelBlock` for each occupied grid cell. The structure creates a shared `SubdivisionBudgetPool` (default capacity: 32,768 split operations) and passes it to every cell, so a large ship cannot multiply the reserve by simply containing more blocks. The default minimum fragment size is 0.125 world units and can be configured when constructing a structure.
+`BlockStructure` lazily owns an `AdaptiveVoxelBlock` for each cell that has received localized damage or explicit builder subdivision. Untouched cells remain compact `Block` values in the dense grid and do not allocate tree nodes. The structure creates a shared `SubdivisionBudgetPool` (default capacity: 32,768 split operations) and passes it to every cell, so a large ship cannot multiply the reserve by simply containing more blocks. The default minimum fragment size is 0.125 world units and can be configured when constructing a structure.
 
 Damage can be applied directly with a normalized cell-local hit point or through `DamageBlockFromRay`. The latter converts the structure raycast's grid-space hit point into [0,1] block-local coordinates. Only the fragment containing that point loses integrity. The legacy integer `Block.Health` field is updated as a rounded-up compatibility summary for existing UI/gameplay code.
 
