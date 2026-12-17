@@ -109,6 +109,30 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntitySystemRunner_CanCancelSpawnBeforeCommit()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
+        Entity? spawned = null;
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new MutatingEntitySystem((world, _) =>
+        {
+            spawned = world.Spawn("ship_scout");
+            Assert.True(world.Remove(spawned.Id));
+            Assert.Equal(1, world.Count);
+        }));
+
+        runner.Update(manager, 1f);
+
+        Assert.Equal(1, manager.Count);
+        Assert.Same(initial, manager.Get(initial.Id));
+        Assert.NotNull(spawned);
+        Assert.False(manager.TryGet(spawned!.Id, out _));
+    }
+
+    [Fact]
     public void EntitySystemRunner_AppliesDeferredChangesWhenSystemThrows()
     {
         var (prototypes, factories) = CreateContent();
