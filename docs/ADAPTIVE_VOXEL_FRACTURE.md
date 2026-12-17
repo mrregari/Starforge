@@ -10,7 +10,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - A split creates eight equal 3D octants. In a side/top view this appears as four quadrants; the full volume has eight children.
 - A damage event carries a normalized local hit point and incoming damage.
 - Material hardness reduces effective damage.
-- If effective damage reaches the node's fracture threshold, only that node is split. The same impact follows the child containing the hit point and may split it again.
+- If an impact would push a node's remaining integrity past its fracture threshold, only that node is split. This means repeated small hits can eventually fracture a region too. The same impact follows the child containing the hit point and may split it again.
 - At the deepest permitted level, damage reduces that leaf's integrity. A leaf whose integrity reaches zero is removed from the surviving geometry.
 - Manual builder subdivision uses the same tree and splits only the leaf selected by a normalized point.
 - Splitting distributes current and maximum integrity evenly across children. It therefore conserves integrity, volume, and mass until material is actually destroyed.
