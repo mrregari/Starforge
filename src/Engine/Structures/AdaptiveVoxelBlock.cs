@@ -110,8 +110,12 @@ public sealed class AdaptiveVoxelBlock
         // The longest axis determines the safety depth. Individual axes stop splitting as soon
         // as their own world-space size reaches MinimumFragmentSize.
         float longestDimension = Math.Max(size.X, Math.Max(size.Y, size.Z));
-        int naturalDepth = Math.Max(0, (int)Math.Ceiling(Math.Log2(longestDimension / minimumFragmentSize)));
-        MaximumDepth = maximumDepth < 0 ? Math.Min(naturalDepth, MaximumSupportedDepth) : maximumDepth;
+        double requiredDepth = Math.Ceiling(
+            Math.Log2((double)longestDimension) - Math.Log2((double)minimumFragmentSize));
+        int naturalDepth = requiredDepth >= MaximumSupportedDepth
+            ? MaximumSupportedDepth
+            : Math.Max(0, (int)requiredDepth);
+        MaximumDepth = maximumDepth < 0 ? naturalDepth : maximumDepth;
 
         MaximumNodeCount = maximumNodeCount;
         SubdivisionBudget = maximumSubdivisionBudget;
