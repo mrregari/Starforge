@@ -12,3 +12,4 @@ components:
       mass: "100"
       linearVelocity: "0,0,0"
       angularVelocity: "0,0,0"
+  - type: shipControl
