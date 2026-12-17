@@ -112,6 +112,21 @@ public sealed class AdaptiveVoxelBlock
     public float MaxIntegrity => _root.MaxIntegrity;
     public float RemainingIntegrity => MeasureRemainingIntegrity(_root);
     public float Mass => RemainingVolume * Material.Density;
+    public Vector3 CenterOfMass
+    {
+        get
+        {
+            float remainingNormalizedVolume = MeasureRemainingNormalizedVolume(_root);
+            if (remainingNormalizedVolume <= 0f)
+                return Vector3.Zero;
+
+            Vector3 normalizedCenter = MeasureWeightedNormalizedCenter(_root) / remainingNormalizedVolume;
+            return new Vector3(
+                normalizedCenter.X * Size.X,
+                normalizedCenter.Y * Size.Y,
+                normalizedCenter.Z * Size.Z);
+        }
+    }
     public bool IsDestroyed => RemainingVolume <= 0f;
     public int LeafCount => CountLeaves(_root);
     public int SplitNodeCount => CountSplitNodes(_root);
@@ -268,6 +283,22 @@ public sealed class AdaptiveVoxelBlock
         foreach (Node child in children)
             volume += MeasureRemainingNormalizedVolume(child);
         return volume;
+    }
+
+    private static Vector3 MeasureWeightedNormalizedCenter(Node node)
+    {
+        if (node.Removed)
+            return Vector3.Zero;
+        if (node.Children is not { } children)
+        {
+            float volume = NormalizedVolume(node.Size);
+            return (node.Min + node.Size * 0.5f) * volume;
+        }
+
+        Vector3 weightedCenter = Vector3.Zero;
+        foreach (Node child in children)
+            weightedCenter += MeasureWeightedNormalizedCenter(child);
+        return weightedCenter;
     }
 
     private static float MeasureRemainingIntegrity(Node node)
