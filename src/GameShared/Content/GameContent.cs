@@ -7,9 +7,11 @@ namespace GameShared.Content;
 public sealed class GameContent(
     PrototypeManager prototypes,
     BlockRegistry blocks,
+    ComponentFactoryRegistry componentFactories,
     string hash)
 {
     public PrototypeManager Prototypes { get; } = prototypes;
     public BlockRegistry Blocks { get; } = blocks;
+    public EntityFactory Entities { get; } = new(prototypes, componentFactories);
     public string Hash { get; } = hash;
 }
