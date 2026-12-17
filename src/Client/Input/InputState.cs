@@ -1,5 +1,6 @@
 using System.Numerics;
 using Brutal.GlfwApi;
+using GameShared.Components;
 
 namespace Starforge.Client;
 
@@ -84,6 +85,20 @@ public sealed class InputState
         if (_heldKeys.Contains(GlfwKey.LeftShift)) direction.Y -= 1f;
         return direction;
     }
+
+    /// <summary>Состояние осей корабля: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.</summary>
+    public ShipControlState GetShipControlState()
+    {
+        float throttle = Axis(GlfwKey.I, GlfwKey.K);
+        float yaw = Axis(GlfwKey.L, GlfwKey.J);
+        float pitch = Axis(GlfwKey.Up, GlfwKey.Down);
+        float roll = Axis(GlfwKey.E, GlfwKey.Q);
+        return new ShipControlState(throttle, pitch, yaw, roll);
+    }
+
+    private float Axis(GlfwKey positive, GlfwKey negative) =>
+        (_heldKeys.Contains(positive) ? 1f : 0f)
+        - (_heldKeys.Contains(negative) ? 1f : 0f);
 
     /// <summary>Возвращает накопленное смещение мыши и обнуляет его.</summary>
     public (float X, float Y) ConsumeMouseDelta()
