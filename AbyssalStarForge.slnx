@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Client/Client.csproj" />
     <Project Path="src/Engine/Engine.csproj" />
+    <Project Path="src/GameShared/GameShared.csproj" />
     <Project Path="src/Server/Server.csproj" />
   </Folder>
 </Solution>

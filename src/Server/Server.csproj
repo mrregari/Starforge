@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Engine\Engine.csproj" />
+    <ProjectReference Include="..\GameShared\GameShared.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

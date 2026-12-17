@@ -13,6 +13,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using Engine;
+using GameShared.Content;
 using Starforge.Client;
 
 if (!Glfw.Init())
@@ -168,7 +169,8 @@ static unsafe void Run()
     );
 
     // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
-    var scene = new ShipBuilderScene(ContentLoader.LoadBlocks());
+    var content = ContentLoader.Load();
+    var scene = new ShipBuilderScene(content.Blocks);
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];

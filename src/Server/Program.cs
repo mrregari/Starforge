@@ -1,5 +1,9 @@
 ﻿using System.Diagnostics;
 using Engine;
+using GameShared.Content;
+
+var content = ContentLoader.Load();
+Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
 
 var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
