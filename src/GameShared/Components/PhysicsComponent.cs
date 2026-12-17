@@ -6,14 +6,13 @@ namespace GameShared.Components;
 /// <summary>Кинематическое движение сущности: линейная и угловая скорость в мировых координатах.</summary>
 public sealed class PhysicsComponent : IComponent
 {
+    private Vector3 _linearVelocity;
+    private Vector3 _angularVelocity;
+
     public PhysicsComponent(float mass, Vector3 linearVelocity, Vector3 angularVelocity)
     {
         if (!float.IsFinite(mass) || mass <= 0f)
             throw new ArgumentOutOfRangeException(nameof(mass), "Масса должна быть положительным конечным числом.");
-        if (!IsFinite(linearVelocity))
-            throw new ArgumentOutOfRangeException(nameof(linearVelocity), "Линейная скорость должна содержать конечные числа.");
-        if (!IsFinite(angularVelocity))
-            throw new ArgumentOutOfRangeException(nameof(angularVelocity), "Угловая скорость должна содержать конечные числа.");
 
         Mass = mass;
         LinearVelocity = linearVelocity;
@@ -21,9 +20,35 @@ public sealed class PhysicsComponent : IComponent
     }
 
     public float Mass { get; }
-    public Vector3 LinearVelocity { get; set; }
-    public Vector3 AngularVelocity { get; set; }
 
-    private static bool IsFinite(Vector3 value) =>
-        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+    public Vector3 LinearVelocity
+    {
+        get => _linearVelocity;
+        set
+        {
+            ValidateVelocity(value, nameof(value));
+            _linearVelocity = value;
+        }
+    }
+
+    public Vector3 AngularVelocity
+    {
+        get => _angularVelocity;
+        set
+        {
+            ValidateVelocity(value, nameof(value));
+            _angularVelocity = value;
+        }
+    }
+
+    private static void ValidateVelocity(Vector3 value, string parameterName)
+    {
+        if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || !float.IsFinite(value.Z)
+            || !float.IsFinite(value.LengthSquared()))
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                "Скорость должна содержать конечные значения с конечной длиной вектора.");
+        }
+    }
 }
