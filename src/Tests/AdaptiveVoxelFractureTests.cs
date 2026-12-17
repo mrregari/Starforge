@@ -18,12 +18,24 @@ public sealed class AdaptiveVoxelFractureTests
         var block = new AdaptiveVoxelBlock(new Vector3(4f), StandardMaterial);
 
         Assert.Equal(1, block.LeafCount);
+        Assert.Equal(2, block.MaximumDepth);
         Assert.Equal(0, block.SplitNodeCount);
         Assert.Equal(64f, block.TotalVolume);
         Assert.Equal(128f, block.Mass);
         Assert.Equal(64f, block.MaxIntegrity);
         Assert.Equal(64f, block.RemainingIntegrity);
         Assert.Equal(64f, Assert.Single(block.GetLeaves()).Volume);
+    }
+
+
+    [Fact]
+    public void DefaultDepthStopsAtOneWorldUnitForUnitSizedBlocks()
+    {
+        var block = new AdaptiveVoxelBlock(Vector3.One, StandardMaterial);
+
+        Assert.Equal(0, block.MaximumDepth);
+        Assert.False(block.TrySplitAt(new Vector3(0.5f)));
+        Assert.Equal(1, block.LeafCount);
     }
 
     [Fact]
