@@ -219,6 +219,7 @@ public sealed class ShipBuilderScene
                 }
 
                 _entityRevision = message.EntityRevision;
+                Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;
             }
 

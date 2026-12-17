@@ -124,6 +124,8 @@ public sealed class TcpGameServer(
             BlockStructure privateWorld = createSandbox();
             EntityManager entities = content.CreateEntityManager();
             Entity scout = entities.Spawn("ship_scout");
+            // Размещаем ECS-прокси рядом со стартовым кораблём, чтобы он не совпадал с его центральным блоком.
+            scout.GetComponent<TransformComponent>().Position = new Vector3(8f, 0f, 0f);
             EntitySystemRunner systems = content.CreateSystemRunner();
             connection = new ClientConnection(client, reader, writer, privateWorld, entities, systems);
             Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
