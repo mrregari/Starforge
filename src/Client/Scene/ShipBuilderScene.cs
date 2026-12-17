@@ -8,6 +8,9 @@ using Engine.Scene;
 using Engine.Ships;
 using Engine.Structures;
 using Engine.World;
+using Starforge.Client.Networking;
+using GameShared.Content;
+using GameShared.Networking;
 
 namespace Starforge.Client;
 
@@ -50,6 +53,8 @@ public sealed class ShipBuilderScene
     private readonly BlockRegistry _registry;
     private readonly List<BlockStructure> _structures = [];
     private readonly Mesh _cube = Mesh.CreateCube(1f);
+    private readonly TcpGameClient? _networkClient;
+    private long _worldRevision = -1;
 
     private float _droneAngle;
     private float _inspectAngle;
@@ -58,18 +63,18 @@ public sealed class ShipBuilderScene
     private BlockStructure? _targetStructure;
     private BlockRaycastHit _target;
 
-    public ShipBuilderScene(BlockRegistry registry)
+    public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
         _registry = registry;
+        _networkClient = networkClient;
         if (registry.Buildable.Count == 0)
             throw new InvalidOperationException("Нет ни одного блока, доступного для стройки (buildable: true).");
 
-        Ship = new Ship("Корабль", 21, 13, 31, registry);
+        Ship = StarterShipFactory.Create(registry);
         Drone = new BlockStructure("Дрон", 9, 3, 5, registry);
         Camera = new FreeCamera { Position = new Vector3(0f, 5f, 18f), Pitch = -0.25f };
         SelectedBlock = registry.Buildable[0];
 
-        BuildStarterShip();
         BuildDrone();
 
         _structures.Add(Ship);
@@ -80,7 +85,7 @@ public sealed class ShipBuilderScene
         PrintStats();
     }
 
-    public Ship Ship { get; }
+    public BlockStructure Ship { get; }
 
     /// <summary>Дрон: ещё одна структура из блоков. Он тоже собран из блоков, и по нему можно стрелять.</summary>
     public BlockStructure Drone { get; }
@@ -117,6 +122,8 @@ public sealed class ShipBuilderScene
     /// <summary>Обработка ввода и действий игрока. Вызывается каждый кадр.</summary>
     public void Update(InputState input, float deltaSeconds)
     {
+        ApplyNetworkMessages();
+
         var (mouseX, mouseY) = input.ConsumeMouseDelta();
         Camera.Rotate(mouseX, mouseY);
         Camera.Move(input.GetMoveDirection(), deltaSeconds);
@@ -135,7 +142,7 @@ public sealed class ShipBuilderScene
             Console.WriteLine(_inspect ? "Осмотр: корабль вращается" : "Осмотр выключен");
         }
 
-        if (_inspect)
+        if (_inspect && _networkClient is null)
         {
             _inspectAngle += 0.5f * deltaSeconds;
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
@@ -144,20 +151,82 @@ public sealed class ShipBuilderScene
         // Что находится под прицелом: ближайший блок среди всех структур.
         FindTarget();
 
-        // Стройка работает только с кораблём игрока.
-        if (input.ConsumeRemoveClick() && _targetStructure == Ship
-            && GameShared.Systems.BlockConnectivitySystem.TryRemove(Ship, Camera.Position, Camera.Forward, Reach, out _))
-            PrintStats();
+        // В сетевом режиме клиент только отправляет команды; локальное состояние меняется
+        // исключительно после получения снимка, сформированного авторитетным сервером.
+        if (input.ConsumeRemoveClick() && _targetStructure == Ship)
+        {
+            if (_networkClient is not null)
+                _networkClient.SendRemove(Camera.Position, Camera.Forward);
+            else if (GameShared.Systems.BlockConnectivitySystem.TryRemove(
+                Ship, Camera.Position, Camera.Forward, Reach, out _))
+                PrintStats();
+        }
 
-        if (input.ConsumePlaceClick() && _targetStructure == Ship
-            && GameShared.Systems.BlockConnectivitySystem.TryPlace(Ship, Camera.Position, Camera.Forward, Reach, SelectedBlock.Id, out _))
-            PrintStats();
+        if (input.ConsumePlaceClick() && _targetStructure == Ship)
+        {
+            if (_networkClient is not null)
+                _networkClient.SendPlace(Camera.Position, Camera.Forward, SelectedBlock.Id);
+            else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
+                Ship, Camera.Position, Camera.Forward, Reach, SelectedBlock.Id, out _))
+                PrintStats();
+        }
 
         // Выстрел бьёт по ближайшему блоку любой структуры, в том числе по своему кораблю.
         if (input.ConsumeFire())
             Fire();
 
         FindTarget();
+    }
+
+    private void ApplyNetworkMessages()
+    {
+        if (_networkClient is null)
+            return;
+
+        while (_networkClient.TryDequeueMessage(out var message))
+        {
+            if (message.Type == NetworkMessageTypes.ConnectionClosed)
+            {
+                Console.WriteLine(message.Message);
+                continue;
+            }
+
+            if (message.Type == NetworkMessageTypes.CommandResult)
+            {
+                Console.WriteLine(message.Accepted
+                    ? $"Сервер: {message.Message}"
+                    : $"Команда отклонена: {message.Message}");
+                continue;
+            }
+
+            if (message.Type != NetworkMessageTypes.WorldSnapshot
+                || message.Revision <= _worldRevision
+                || message.Blocks is null)
+                continue;
+
+            // Сначала очищаем локальную сетку, затем применяем полный подтверждённый снимок.
+            var grid = Ship.Grid;
+            for (int z = 0; z < grid.SizeZ; z++)
+            for (int y = 0; y < grid.SizeY; y++)
+            for (int x = 0; x < grid.SizeX; x++)
+                grid.RemoveBlock(x, y, z);
+
+            foreach (var state in message.Blocks)
+            {
+                if (!grid.IsInside(state.X, state.Y, state.Z)
+                    || state.BlockId == 0
+                    || _registry.Find(state.BlockId) is null
+                    || state.Health == 0)
+                    continue;
+
+                grid.SetBlock(state.X, state.Y, state.Z,
+                    new Block(state.BlockId, state.Health));
+            }
+
+            Ship.Refresh();
+            _worldRevision = message.Revision;
+            PrintStats();
+        }
     }
 
     /// <summary>Шаг симуляции с фиксированным интервалом.</summary>
@@ -267,6 +336,10 @@ public sealed class ShipBuilderScene
 
         var structure = _targetStructure;
         var hit = _target;
+        // В сетевом режиме повреждение собственного корабля также должно быть серверным.
+        // Команды урона появятся отдельным этапом; не допускаем локального расхождения состояния.
+        if (_networkClient is not null && structure == Ship)
+            return;
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
@@ -295,35 +368,6 @@ public sealed class ShipBuilderScene
             $"Блоков: {s.BlockCount}, масса: {s.TotalMass:F1}, " +
             $"центр масс: ({s.CenterOfMass.X:F2}; {s.CenterOfMass.Y:F2}; {s.CenterOfMass.Z:F2}), " +
             $"прочность: {s.TotalHealth}/{s.MaxHealth}, не связано с мостиком: {s.DisconnectedCount}");
-    }
-
-    /// <summary>Небольшой стартовый корабль: корпус, мостик в центре, реактор, двигатели сзади, орудия спереди.</summary>
-    private void BuildStarterShip()
-    {
-        int cx = Ship.Core.X, cy = Ship.Core.Y, cz = Ship.Core.Z;
-
-        // Корпус 3x1x7 вдоль оси Z; нос корабля направлен в сторону -Z. Центральная ячейка занята мостиком.
-        for (int z = cz - 3; z <= cz + 3; z++)
-        for (int x = cx - 1; x <= cx + 1; x++)
-        {
-            if ((x, cy, z) != Ship.Core)
-                Ship.PlaceBlockAt(x, cy, z, HullPrototype);
-        }
-
-        // Крылья.
-        for (int z = cz; z <= cz + 1; z++)
-        for (int dx = 2; dx <= 3; dx++)
-        {
-            Ship.PlaceBlockAt(cx - dx, cy, z, HullPrototype);
-            Ship.PlaceBlockAt(cx + dx, cy, z, HullPrototype);
-        }
-
-        // Реактор над мостиком, двигатели в корме, орудия в носу.
-        Ship.PlaceBlockAt(cx, cy + 1, cz + 1, ReactorPrototype);
-        for (int x = cx - 1; x <= cx + 1; x++)
-            Ship.PlaceBlockAt(x, cy, cz + 4, EnginePrototype);
-        Ship.PlaceBlockAt(cx - 1, cy, cz - 4, WeaponPrototype);
-        Ship.PlaceBlockAt(cx + 1, cy, cz - 4, WeaponPrototype);
     }
 
     /// <summary>Дрон: тоже структура из блоков (корпус, две панели из корпуса, орудие спереди).</summary>

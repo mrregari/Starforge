@@ -185,7 +185,7 @@ static unsafe void Run(string[] args)
             .GetAwaiter().GetResult();
     }
     using var activeConnection = networkClient;
-    var scene = new ShipBuilderScene(content.Blocks);
+    var scene = new ShipBuilderScene(content.Blocks, networkClient);
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];

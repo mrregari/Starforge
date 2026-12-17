@@ -1,29 +1,54 @@
+using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using GameShared.Networking;
 
 namespace Starforge.Client.Networking;
 
-/// <summary>TCP-подключение клиента и согласование версии протокола и игрового контента.</summary>
+/// <summary>TCP-клиент: handshake, очередь исходящих команд и приём авторитетных сообщений сервера.</summary>
 public sealed class TcpGameClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly TcpClient _client;
+    private readonly StreamReader _reader;
+    private readonly StreamWriter _writer;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Channel<ClientCommand> _outgoing = Channel.CreateUnbounded<ClientCommand>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly ConcurrentQueue<ServerMessage> _incoming = new();
+    private readonly Task _sendTask;
+    private readonly Task _receiveTask;
+    private long _nextRequestId;
+    private int _disconnectReported;
+    private int _disposed;
 
-    private TcpGameClient(TcpClient client) => _client = client;
+    private TcpGameClient(TcpClient client, StreamReader reader, StreamWriter writer)
+    {
+        _client = client;
+        _reader = reader;
+        _writer = writer;
+        var token = _shutdown.Token;
+        _sendTask = SendLoopAsync(token);
+        _receiveTask = ReceiveLoopAsync(token);
+    }
 
     public static async Task<TcpGameClient> ConnectAsync(string host, int port, string contentHash)
     {
         var client = new TcpClient { NoDelay = true };
+        StreamReader? reader = null;
+        StreamWriter? writer = null;
+
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await client.ConnectAsync(host, port, timeout.Token);
 
             NetworkStream stream = client.GetStream();
-            using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
-            await using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+            reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
+            writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
                 AutoFlush = true
             };
@@ -42,14 +67,124 @@ public sealed class TcpGameClient : IDisposable
                 throw new InvalidOperationException($"Сервер отклонил подключение: {response.Message}");
 
             Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message}");
-            return new TcpGameClient(client);
+            return new TcpGameClient(client, reader, writer);
         }
         catch
         {
+            writer?.Dispose();
+            reader?.Dispose();
             client.Dispose();
             throw;
         }
     }
 
-    public void Dispose() => _client.Dispose();
+    public bool SendPlace(Vector3 origin, Vector3 direction, ushort blockId) =>
+        TrySend(NetworkMessageTypes.PlaceBlock, origin, direction, blockId);
+
+    public bool SendRemove(Vector3 origin, Vector3 direction) =>
+        TrySend(NetworkMessageTypes.RemoveBlock, origin, direction, 0);
+
+    public bool TryDequeueMessage(out ServerMessage message) =>
+        _incoming.TryDequeue(out message!);
+
+    private bool TrySend(string type, Vector3 origin, Vector3 direction, ushort blockId)
+    {
+        if (_shutdown.IsCancellationRequested
+            || !IsFinite(origin)
+            || !IsFinite(direction)
+            || direction.LengthSquared() < 1e-8f)
+            return false;
+
+        var command = new ClientCommand(
+            type,
+            Interlocked.Increment(ref _nextRequestId),
+            origin.X, origin.Y, origin.Z,
+            direction.X, direction.Y, direction.Z,
+            blockId);
+
+        return _outgoing.Writer.TryWrite(command);
+    }
+
+    private async Task SendLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await foreach (var command in _outgoing.Reader.ReadAllAsync(cancellationToken))
+            {
+                string json = JsonSerializer.Serialize(command, JsonOptions);
+                await _writer.WriteLineAsync(json);
+                await _writer.FlushAsync(cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+        {
+            ReportDisconnected($"Ошибка отправки: {exception.Message}");
+        }
+    }
+
+    private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                string? line = await _reader.ReadLineAsync(cancellationToken);
+                if (line is null)
+                {
+                    ReportDisconnected("Сервер закрыл соединение.");
+                    return;
+                }
+
+                if (line.Length > 1_048_576)
+                {
+                    ReportDisconnected("Сервер прислал слишком большое сообщение.");
+                    return;
+                }
+
+                var message = JsonSerializer.Deserialize<ServerMessage>(line, JsonOptions);
+                if (message is null)
+                {
+                    ReportDisconnected("Сервер прислал пустое сетевое сообщение.");
+                    return;
+                }
+
+                _incoming.Enqueue(message);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (JsonException exception)
+        {
+            ReportDisconnected($"Некорректное сообщение сервера: {exception.Message}");
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+        {
+            ReportDisconnected($"Соединение потеряно: {exception.Message}");
+        }
+    }
+
+    private void ReportDisconnected(string message)
+    {
+        if (Interlocked.Exchange(ref _disconnectReported, 1) != 0)
+            return;
+
+        _incoming.Enqueue(new ServerMessage(NetworkMessageTypes.ConnectionClosed, Message: message));
+        _outgoing.Writer.TryComplete();
+        _shutdown.Cancel();
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _outgoing.Writer.TryComplete();
+        _shutdown.Cancel();
+        _writer.Dispose();
+        _reader.Dispose();
+        _client.Dispose();
+    }
 }
