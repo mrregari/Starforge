@@ -114,6 +114,21 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(64f, block.GetLeaves().Sum(leaf => leaf.MaxIntegrity));
     }
 
+
+    [Fact]
+    public void DestroyedCornerMovesCenterOfMassAwayFromTheMissingMaterial()
+    {
+        var block = new AdaptiveVoxelBlock(new Vector3(4f), StandardMaterial, maximumDepth: 2);
+        Assert.Equal(new Vector3(2f), block.CenterOfMass);
+
+        block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 4f);
+
+        float expectedAxis = (128f - 0.5f) / 63f;
+        Assert.InRange(block.CenterOfMass.X, expectedAxis - 0.0001f, expectedAxis + 0.0001f);
+        Assert.InRange(block.CenterOfMass.Y, expectedAxis - 0.0001f, expectedAxis + 0.0001f);
+        Assert.InRange(block.CenterOfMass.Z, expectedAxis - 0.0001f, expectedAxis + 0.0001f);
+    }
+
     [Fact]
     public void HarderMaterialReducesEffectiveDamageAndFractureDepth()
     {
