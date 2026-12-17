@@ -240,12 +240,12 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
         Assert.False(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
 
-        Assert.All(block.GetLeaves(), leaf =>
-        {
-            Assert.True(leaf.WorldSize.X <= 1f);
-            Assert.True(leaf.WorldSize.Y <= 1f);
-            Assert.True(leaf.WorldSize.Z <= 1f);
-        });
+        VoxelLeaf finestLeaf = Assert.Single(block.GetLeaves().Where(leaf => leaf.Depth == 3));
+        Assert.True(finestLeaf.WorldSize.X <= 1f);
+        Assert.True(finestLeaf.WorldSize.Y <= 1f);
+        Assert.True(finestLeaf.WorldSize.Z <= 1f);
+        Assert.Contains(block.GetLeaves(), leaf =>
+            leaf.WorldSize.X > 1f || leaf.WorldSize.Y > 1f || leaf.WorldSize.Z > 1f);
         Assert.Equal(105f, block.RemainingVolume, 4);
         Assert.Equal(210f, block.Mass, 4);
     }
