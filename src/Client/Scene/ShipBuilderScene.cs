@@ -199,24 +199,48 @@ public sealed class ShipBuilderScene
                 continue;
             }
 
-            if (message.Type != NetworkMessageTypes.WorldSnapshot
-                || message.Revision <= _worldRevision
-                || message.Blocks is null)
+            if (message.Blocks is null || message.Revision <= _worldRevision)
                 continue;
 
-            // Сначала очищаем локальную сетку, затем применяем полный подтверждённый снимок.
             var grid = Ship.Grid;
-            for (int z = 0; z < grid.SizeZ; z++)
-            for (int y = 0; y < grid.SizeY; y++)
-            for (int x = 0; x < grid.SizeX; x++)
-                grid.RemoveBlock(x, y, z);
+            if (message.Type == NetworkMessageTypes.WorldSnapshot)
+            {
+                // Начальный снимок полностью заменяет локальное представление песочницы.
+                for (int z = 0; z < grid.SizeZ; z++)
+                for (int y = 0; y < grid.SizeY; y++)
+                for (int x = 0; x < grid.SizeX; x++)
+                    grid.RemoveBlock(x, y, z);
+            }
+            else if (message.Type == NetworkMessageTypes.WorldDelta)
+            {
+                // TCP сохраняет порядок. Пропуск revision означает рассинхронизацию, поэтому
+                // не применяем частичное обновление поверх неизвестного состояния.
+                if (message.Revision != _worldRevision + 1)
+                {
+                    Console.WriteLine(
+                        $"Пропущено обновление мира: ожидалась revision {_worldRevision + 1}, получена {message.Revision}.");
+                    continue;
+                }
+            }
+            else
+            {
+                continue;
+            }
 
             foreach (var state in message.Blocks)
             {
-                if (!grid.IsInside(state.X, state.Y, state.Z)
-                    || state.BlockId == 0
-                    || _registry.Find(state.BlockId) is null
-                    || state.Health == 0)
+                if (!grid.IsInside(state.X, state.Y, state.Z))
+                    continue;
+
+                if (state.BlockId == 0)
+                {
+                    // В delta пустая ячейка является явной командой удаления.
+                    if (message.Type == NetworkMessageTypes.WorldDelta)
+                        grid.RemoveBlock(state.X, state.Y, state.Z);
+                    continue;
+                }
+
+                if (_registry.Find(state.BlockId) is null || state.Health == 0)
                     continue;
 
                 grid.SetBlock(state.X, state.Y, state.Z,
