@@ -1,5 +1,7 @@
+using Engine.Entities;
 using Engine.Prototypes;
 using Engine.Structures;
+using GameShared.Systems;
 
 namespace GameShared.Content;
 
@@ -14,4 +16,15 @@ public sealed class GameContent(
     public BlockRegistry Blocks { get; } = blocks;
     public EntityFactory Entities { get; } = new(prototypes, componentFactories);
     public string Hash { get; } = hash;
+
+    /// <summary>Создаёт независимый менеджер сущностей для отдельного игрового мира.</summary>
+    public EntityManager CreateEntityManager() => new(Entities);
+
+    /// <summary>Создаёт набор базовых систем симуляции в правильном порядке.</summary>
+    public EntitySystemRunner CreateSystemRunner()
+    {
+        var runner = new EntitySystemRunner();
+        runner.Add(new KinematicMovementSystem());
+        return runner;
+    }
 }

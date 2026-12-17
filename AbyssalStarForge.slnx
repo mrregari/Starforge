@@ -4,5 +4,6 @@
     <Project Path="src/Engine/Engine.csproj" />
     <Project Path="src/GameShared/GameShared.csproj" />
     <Project Path="src/Server/Server.csproj" />
+    <Project Path="src/Tests/Tests.csproj" />
   </Folder>
 </Solution>
