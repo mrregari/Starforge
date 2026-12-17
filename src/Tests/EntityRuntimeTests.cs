@@ -90,4 +90,25 @@ public sealed class EntityRuntimeTests
 
         Assert.Equal(new Vector3(2f, 2f, 3f), scout.GetComponent<TransformComponent>().Position);
     }
+
+    [Fact]
+    public void GameComponentFactories_AcceptsCustomComponentRegistration()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: mod_entity
+            components:
+              - type: marker
+            """);
+
+        var factories = GameComponentFactories.CreateDefault(registry =>
+            registry.Register("marker", _ => new MarkerComponent()));
+
+        factories.ValidateAll(prototypes);
+        var entity = new EntityFactory(prototypes, factories).Create("mod_entity");
+
+        Assert.True(entity.HasComponent<MarkerComponent>());
+    }
+
+    private sealed class MarkerComponent : IComponent;
 }
