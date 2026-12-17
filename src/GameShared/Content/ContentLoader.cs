@@ -18,7 +18,7 @@ public static class ContentLoader
             throw new DirectoryNotFoundException($"Не найден каталог прототипов: {prototypesPath}");
 
         var prototypes = new PrototypeManager();
-        var componentFactories = ComponentFactoryRegistry.CreateDefault();
+        var componentFactories = GameComponentFactories.CreateDefault();
         int baseCount = prototypes.LoadDirectory(prototypesPath, validate: componentFactories.ValidateAll);
         Console.WriteLine($"Прототипы: загружено файлов базовой игры: {baseCount}");
 
