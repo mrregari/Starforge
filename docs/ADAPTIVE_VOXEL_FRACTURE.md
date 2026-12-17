@@ -4,7 +4,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 
 ## Current implementation
 
-`Engine.Structures.AdaptiveVoxelBlock` stores a block as a lazily expanded octree:
+`Engine.Structures.AdaptiveVoxelBlock` stores a block as a lazily expanded adaptive subdivision tree:
 
 - A new block is one leaf node, regardless of its physical dimensions.
 - A split divides only axes whose world-space size exceeds the configured minimum fragment size. Depending on the shape, one split creates 2, 4, or 8 children. This supports non-uniform dimensions such as 1×2×7 without slicing the already-thin axis.
