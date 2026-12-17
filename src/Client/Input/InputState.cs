@@ -18,6 +18,8 @@ public sealed class InputState
     private bool _rightMouseDown;
     private bool _placeClicked;
     private bool _selectClicked;
+    private bool _selectConnectedGroup;
+    private bool _addToSelection;
     private bool _removeSelection;
     private bool _copySelection;
     private bool _pasteSelection;
@@ -72,7 +74,13 @@ public sealed class InputState
         if (button == GlfwMouseButton.Left)
             _placeClicked = true;
         else if (button == GlfwMouseButton.Middle)
+        {
             _selectClicked = true;
+            // Фиксируем модификаторы в момент клика: пользователь может отпустить
+            // клавишу до того, как игровой цикл обработает событие.
+            _selectConnectedGroup = IsShiftDown();
+            _addToSelection = IsControlDown();
+        }
     }
 
     public void OnScroll(double verticalOffset)
@@ -137,11 +145,14 @@ public sealed class InputState
         return result;
     }
 
-    public bool ConsumeSelectClick(out bool selectConnectedGroup)
+    public bool ConsumeSelectClick(out bool selectConnectedGroup, out bool addToSelection)
     {
         bool result = _selectClicked;
-        selectConnectedGroup = result && IsShiftDown();
+        selectConnectedGroup = result && _selectConnectedGroup;
+        addToSelection = result && _addToSelection;
         _selectClicked = false;
+        _selectConnectedGroup = false;
+        _addToSelection = false;
         return result;
     }
 
