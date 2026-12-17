@@ -27,6 +27,36 @@ public sealed class ComponentFactoryRegistry
         return factory(definition.Properties);
     }
 
+    /// <summary>
+    /// Проверяет каждый компонент каждого прототипа, включая абстрактные.
+    /// Выявляет неизвестные типы, неизвестные свойства и некорректные значения до запуска игры.
+    /// Фабрики компонентов должны создавать объекты без побочных эффектов.
+    /// </summary>
+    public void ValidateAll(PrototypeManager prototypes)
+    {
+        ArgumentNullException.ThrowIfNull(prototypes);
+
+        foreach (string prototypeId in prototypes.Ids.Order(StringComparer.Ordinal))
+        {
+            PrototypeDefinition prototype = prototypes.Get(prototypeId);
+            foreach (PrototypeComponentDefinition component in prototype.Components)
+            {
+                try
+                {
+                    _ = Create(component);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException
+                    and not StackOverflowException
+                    and not AccessViolationException)
+                {
+                    throw new InvalidDataException(
+                        $"Ошибка в прототипе «{prototype.Id}», компоненте «{component.Type}»: {exception.Message}",
+                        exception);
+                }
+            }
+        }
+    }
+
     /// <summary>Регистрирует компоненты, необходимые для прототипов корабельных блоков.</summary>
     public static ComponentFactoryRegistry CreateDefault()
     {

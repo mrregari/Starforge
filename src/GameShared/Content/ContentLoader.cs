@@ -18,7 +18,8 @@ public static class ContentLoader
             throw new DirectoryNotFoundException($"Не найден каталог прототипов: {prototypesPath}");
 
         var prototypes = new PrototypeManager();
-        int baseCount = prototypes.LoadDirectory(prototypesPath);
+        var componentFactories = ComponentFactoryRegistry.CreateDefault();
+        int baseCount = prototypes.LoadDirectory(prototypesPath, validate: componentFactories.ValidateAll);
         Console.WriteLine($"Прототипы: загружено файлов базовой игры: {baseCount}");
 
         string modsRoot = Path.Combine(root, "Mods");
@@ -33,7 +34,10 @@ public static class ContentLoader
                 // Ошибка отдельного мода не должна ломать загрузку остального контента.
                 try
                 {
-                    int count = prototypes.LoadDirectory(modPrototypes, allowOverrides: true);
+                    int count = prototypes.LoadDirectory(
+                        modPrototypes,
+                        allowOverrides: true,
+                        validate: componentFactories.ValidateAll);
                     Console.WriteLine($"Мод «{Path.GetFileName(mod)}»: загружено файлов: {count}");
                 }
                 catch (Exception exception)
@@ -43,7 +47,7 @@ public static class ContentLoader
             }
         }
 
-        var blocks = BlockRegistry.Build(prototypes, ComponentFactoryRegistry.CreateDefault());
+        var blocks = BlockRegistry.Build(prototypes, componentFactories);
         string hash = ContentHash.Compute(prototypes);
 
         Console.WriteLine($"Типов блоков: {blocks.All.Count}, доступно для стройки: {blocks.Buildable.Count}");
