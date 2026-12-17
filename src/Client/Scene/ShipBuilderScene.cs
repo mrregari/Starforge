@@ -108,7 +108,7 @@ public sealed class ShipBuilderScene
 
     public FreeCamera Camera { get; }
 
-    /// <summary>Тип блока, который ставится правой кнопкой мыши.</summary>
+    /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
     public BlockDefinition SelectedBlock { get; private set; }
 
     public int CubeIndexCount => _cube.IndexCount;
