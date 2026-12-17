@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Networking;
 using GameShared.Systems;
 
@@ -197,7 +198,7 @@ public sealed class TcpGameServer(
 
         // Реплицируем только владельцу этой песочницы. Общей рассылки здесь намеренно нет.
         if (accepted)
-            await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
     private bool TryExecuteCommand(BlockStructure world, ClientCommand command, out string message)
@@ -269,6 +270,9 @@ public sealed class TcpGameServer(
         for (int x = 0; x < world.Grid.SizeX; x++)
         {
             var block = world.Grid.GetBlock(x, y, z);
+            int index = GetBlockIndex(world, x, y, z);
+            connection.LastSentBlocks[index] = block;
+
             if (!block.IsAir)
                 blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
         }
@@ -278,6 +282,38 @@ public sealed class TcpGameServer(
             Revision: connection.Revision,
             Blocks: blocks.ToArray());
     }
+
+    /// <summary>
+    /// Сравнивает текущее состояние с последним отправленным и передаёт только изменившиеся ячейки.
+    /// Пустой BlockId=0 означает удаление блока. Полный проход по сетке пока оставлен намеренно:
+    /// он прост и надёжен, а объём сетевого сообщения зависит только от реальных изменений.
+    /// </summary>
+    private static ServerMessage CreateWorldDelta(ClientConnection connection)
+    {
+        var world = connection.World;
+        var changes = new List<BlockState>();
+
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            int index = GetBlockIndex(world, x, y, z);
+            var current = world.Grid.GetBlock(x, y, z);
+            if (current == connection.LastSentBlocks[index])
+                continue;
+
+            changes.Add(new BlockState(x, y, z, current.Id, current.Health));
+            connection.LastSentBlocks[index] = current;
+        }
+
+        return new ServerMessage(
+            NetworkMessageTypes.WorldDelta,
+            Revision: connection.Revision,
+            Blocks: changes.ToArray());
+    }
+
+    private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
+        x + world.Grid.SizeX * (y + world.Grid.SizeY * z);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -319,6 +355,7 @@ public sealed class TcpGameServer(
         private int _disposed;
 
         public BlockStructure World { get; } = world;
+        public Block[] LastSentBlocks { get; } = new Block[world.Grid.BlockCount];
         public long Revision { get; set; }
 
         public async Task SendAsync(ServerMessage message, CancellationToken cancellationToken)
