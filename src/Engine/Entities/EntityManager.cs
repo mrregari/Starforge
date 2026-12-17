@@ -38,13 +38,18 @@ public sealed class EntityManager(EntityFactory factory)
     public Entity Spawn(string prototypeId)
     {
         Entity entity = _factory.Create(prototypeId);
-        if (_entities.ContainsKey(entity.Id) || !_pendingSpawnIds.Add(entity.Id))
+        if (_entities.ContainsKey(entity.Id) || _pendingSpawnIds.Contains(entity.Id))
             throw new InvalidOperationException($"Сущность с идентификатором {entity.Id} уже существует в этом мире.");
 
         if (_isUpdating)
+        {
+            _pendingSpawnIds.Add(entity.Id);
             _pendingSpawns.Add(entity);
+        }
         else
+        {
             _entities.Add(entity.Id, entity);
+        }
 
         return entity;
     }
