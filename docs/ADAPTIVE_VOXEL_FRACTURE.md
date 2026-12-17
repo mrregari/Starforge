@@ -15,7 +15,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - Manual builder subdivision uses the same tree and splits only the leaf selected by a normalized point.
 - Splitting distributes current and maximum integrity evenly across children. It therefore conserves integrity, volume, and mass until material is actually destroyed.
 - Remaining mass and center of mass are calculated from surviving material, so asymmetric damage shifts the block's physical center.
-- A per-block subdivision reserve is shared by the entire descendant tree. Every successful split consumes one reserve point, so child fragments cannot each reset or multiply the original budget. A separate node-allocation cap and maximum depth provide hard safety limits.
+- A per-block subdivision reserve is shared by the entire descendant tree. Every successful split consumes one reserve point, so child fragments cannot each reset or multiply the original budget. Multiple blocks can also share a thread-safe `SubdivisionBudgetPool` to enforce a structure-wide reserve. A separate node-allocation cap and maximum depth provide hard safety limits.
 
 ## Material model
 
@@ -33,7 +33,7 @@ The threshold is a tuning parameter, not a universal material constant. Weapon e
 - No voxel tree is allocated until a block is split.
 - Only the impacted branch is expanded by a point impact.
 - Leaves and internal nodes are plain data objects, not ECS entities.
-- Every block has a shared subdivision reserve (default 8,191 split operations), a hard node budget (65,535 allocated nodes), and a maximum depth of 8. The reserve is consumed by the tree as a whole, not independently by every child.
+- Every block has a shared subdivision reserve (default 8,191 split operations), a hard node budget (65,535 allocated nodes), and a maximum depth of 8. The reserve is consumed by the tree as a whole, not independently by every child. Blocks belonging to the same structure may receive the same thread-safe `SubdivisionBudgetPool` to cap their combined refinement.
 - Default subdivision targets one-world-unit fragments on each axis independently. Non-power-of-two dimensions are supported; callers can configure a different minimum fragment size and a separate maximum depth.
 - Rendering, collision, persistence, and networking should consume leaf snapshots or compact tree deltas, not traverse the tree every frame without a reason.
 
