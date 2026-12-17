@@ -19,11 +19,17 @@ public sealed class ShipControlSystem : IEntitySystem
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
 
-        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent, ShipControlComponent>())
+        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
+            if (!entity.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                || control is null)
+            {
+                continue;
+            }
+
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
-            ShipControlState input = entity.GetComponent<ShipControlComponent>().Input;
+            ShipControlState input = control.Input;
 
             // Локальное направление вперёд в Starforge — отрицательная ось Z.
             Vector3 localVelocity = new(0f, 0f, -input.Throttle * MaximumForwardSpeed);
