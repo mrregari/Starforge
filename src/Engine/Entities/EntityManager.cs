@@ -38,6 +38,28 @@ public sealed class EntityManager
             ? entity
             : throw new KeyNotFoundException($"Сущность {entityId} не найдена в этом мире.");
 
+    /// <summary>Перебирает сущности, содержащие указанный компонент.</summary>
+    public IEnumerable<Entity> Query<TComponent>() where TComponent : class, IComponent
+    {
+        foreach (Entity entity in _entities.Values)
+        {
+            if (entity.HasComponent<TComponent>())
+                yield return entity;
+        }
+    }
+
+    /// <summary>Перебирает сущности, содержащие оба указанных компонента.</summary>
+    public IEnumerable<Entity> Query<TFirst, TSecond>()
+        where TFirst : class, IComponent
+        where TSecond : class, IComponent
+    {
+        foreach (Entity entity in _entities.Values)
+        {
+            if (entity.HasComponent<TFirst>() && entity.HasComponent<TSecond>())
+                yield return entity;
+        }
+    }
+
     /// <summary>Удаляет сущность из мира. Возвращает false, если такой сущности нет.</summary>
     public bool Remove(long entityId) => _entities.Remove(entityId);
 
