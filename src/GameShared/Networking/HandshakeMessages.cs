@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 2;
+    public const int Version = 3;
 }
 
 public static class NetworkMessageTypes
@@ -11,6 +11,7 @@ public static class NetworkMessageTypes
     public const string PlaceBlock = "placeBlock";
     public const string RemoveBlock = "removeBlock";
     public const string WorldSnapshot = "worldSnapshot";
+    public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
     public const string ConnectionClosed = "connectionClosed";
 }
