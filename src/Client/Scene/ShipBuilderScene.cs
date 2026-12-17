@@ -55,6 +55,8 @@ public sealed class ShipBuilderScene
     private readonly Mesh _cube = Mesh.CreateCube(1f);
     private readonly TcpGameClient? _networkClient;
     private long _worldRevision = -1;
+    private long _entityRevision = -1;
+    private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
 
     private float _droneAngle;
     private float _inspectAngle;
@@ -122,6 +124,9 @@ public sealed class ShipBuilderScene
     /// <summary>Обработка ввода и действий игрока. Вызывается каждый кадр.</summary>
     public void Update(InputState input, float deltaSeconds)
     {
+        foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+            entity.Advance(deltaSeconds);
+
         ApplyNetworkMessages();
 
         var (mouseX, mouseY) = input.ConsumeMouseDelta();
@@ -196,6 +201,65 @@ public sealed class ShipBuilderScene
                 Console.WriteLine(message.Accepted
                     ? $"Сервер: {message.Message}"
                     : $"Команда отклонена: {message.Message}");
+                continue;
+            }
+
+            if (message.Type == NetworkMessageTypes.EntitySnapshot)
+            {
+                if (message.Entities is null || message.EntityRevision <= _entityRevision)
+                    continue;
+
+                _networkEntities.Clear();
+                foreach (EntityTransformState state in message.Entities)
+                {
+                    if (!state.IsValid)
+                        continue;
+
+                    _networkEntities[state.EntityId] = new EntityTransformInterpolator(state);
+                }
+
+                _entityRevision = message.EntityRevision;
+                continue;
+            }
+
+            if (message.Type == NetworkMessageTypes.EntityDelta)
+            {
+                if (message.EntityRevision <= _entityRevision)
+                    continue;
+
+                if (_entityRevision < 0 || message.EntityRevision != _entityRevision + 1)
+                {
+                    Console.WriteLine(
+                        $"Пропущено обновление ECS: ожидалась revision {_entityRevision + 1}, получена {message.EntityRevision}.");
+                    continue;
+                }
+
+                if (message.RemovedEntityIds is not null)
+                {
+                    foreach (long entityId in message.RemovedEntityIds)
+                        _networkEntities.Remove(entityId);
+                }
+
+                if (message.Entities is not null)
+                {
+                    foreach (EntityTransformState state in message.Entities)
+                    {
+                        if (!state.IsValid)
+                            continue;
+
+                        if (_networkEntities.TryGetValue(state.EntityId, out EntityTransformInterpolator? interpolator)
+                            && string.Equals(interpolator.Current.PrototypeId, state.PrototypeId, StringComparison.Ordinal))
+                        {
+                            interpolator.Push(state);
+                        }
+                        else
+                        {
+                            _networkEntities[state.EntityId] = new EntityTransformInterpolator(state);
+                        }
+                    }
+                }
+
+                _entityRevision = message.EntityRevision;
                 continue;
             }
 
@@ -275,6 +339,22 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
+
+        // ECS-сущности пока отображаются простыми кубами-прокси; их Transform приходит от сервера.
+        foreach (EntityTransformInterpolator interpolator in _networkEntities.Values)
+        {
+            EntityTransformState state = interpolator.Current;
+            var model = Matrix4x4.CreateScale(state.Scale.ToVector3())
+                * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
+                * Matrix4x4.CreateTranslation(state.Position.ToVector3());
+
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(0.2f, 0.75f, 1f, 1f),
+                LightTint = new Vector4(LightDirection, 0.25f),
+            });
+        }
 
         // Точка прицела: маленький белый куб перед камерой.
         var crosshair = Matrix4x4.CreateScale(0.004f)
