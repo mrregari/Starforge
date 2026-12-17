@@ -121,6 +121,27 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Throws<ArgumentOutOfRangeException>(() => block.ApplyDamage(Vector3.Zero, float.NaN));
     }
 
+
+    [Fact]
+    public void NodeBudgetPreventsUnboundedSubdivision()
+    {
+        var block = new AdaptiveVoxelBlock(
+            new Vector3(4f),
+            StandardMaterial,
+            maximumDepth: 8,
+            maximumNodeCount: 9);
+
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.False(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.Equal(9, block.NodeCount);
+        Assert.Equal(8, block.LeafCount);
+
+        // A hit still damages the coarse leaf if the allocation budget prevents further refinement.
+        VoxelDamageResult result = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 1f);
+        Assert.Equal(0, result.NodesSplit);
+        Assert.Equal(9, block.NodeCount);
+    }
+
     [Fact]
     public void DestroyedLeafIsRemovedFromMassAndFurtherHitsDoNothing()
     {
