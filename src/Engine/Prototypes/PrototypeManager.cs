@@ -10,6 +10,8 @@ public sealed class PrototypeManager
     private readonly Dictionary<string, PrototypeDefinition> _resolved = new(StringComparer.Ordinal);
     private readonly IDeserializer _deserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
+        .WithDuplicateKeyChecking()
+        .WithMaximumRecursion(64)
         .Build();
 
     public int Count => _documents.Count;
