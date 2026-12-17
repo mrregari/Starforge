@@ -39,12 +39,12 @@ public static class AdaptiveVoxelMeshBuilder
         foreach (VoxelLeaf leaf in leaves)
         {
             Vector3 min = leaf.NormalizedMin * leaf.BlockSize, max = min + leaf.WorldSize;
-            Emit(min, max, maxX, Face.PositiveX);
-            Emit(min, max, minX, Face.NegativeX);
-            Emit(min, max, maxY, Face.PositiveY);
-            Emit(min, max, minY, Face.NegativeY);
-            Emit(min, max, maxZ, Face.PositiveZ);
-            Emit(min, max, minZ, Face.NegativeZ);
+            Emit(min, max, minX, Face.PositiveX);
+            Emit(min, max, maxX, Face.NegativeX);
+            Emit(min, max, minY, Face.PositiveY);
+            Emit(min, max, maxY, Face.NegativeY);
+            Emit(min, max, minZ, Face.PositiveZ);
+            Emit(min, max, maxZ, Face.NegativeZ);
         }
         return vertices.Count == 0 ? null : new Mesh(vertices, indices);
 
