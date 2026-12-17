@@ -172,6 +172,8 @@ public sealed class BlockStructureFractureTests
     {
         var structure = CreateStructure(minimumFragmentSize: 0.5f);
         Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(2, 0, 0, new Vector3(0.1f), 20f));
+        // Destroy the second half along X as well, creating a complete tunnel through the cell.
+        Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(2, 0, 0, new Vector3(0.9f, 0.1f, 0.1f), 20f));
         Assert.True(structure.Raycast(new Vector3(4f, -0.4f, -0.4f), -Vector3.UnitX, 10f, out BlockRaycastHit hit));
         Assert.Equal(1, hit.X);
         Assert.Equal(0, hit.Y);
