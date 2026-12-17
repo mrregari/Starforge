@@ -9,34 +9,62 @@ namespace Engine.Entities;
 public sealed class EntityManager(EntityFactory factory)
 {
     private readonly Dictionary<long, Entity> _entities = [];
+    private readonly List<Entity> _pendingSpawns = [];
+    private readonly HashSet<long> _pendingSpawnIds = [];
+    private readonly HashSet<long> _pendingRemovals = [];
+    private int _pendingExistingRemovalCount;
+    private bool _isUpdating;
 
     private readonly EntityFactory _factory =
         factory ?? throw new ArgumentNullException(nameof(factory));
 
-    /// <summary>Количество активных сущностей.</summary>
-    public int Count => _entities.Count;
+    /// <summary>Количество активных сущностей (без ожидающих удаления).</summary>
+    public int Count => _entities.Count - _pendingExistingRemovalCount;
 
-    /// <summary>Активные сущности. Коллекцию нельзя изменять через это свойство.</summary>
-    public IEnumerable<Entity> All => _entities.Values;
+    /// <summary>Активные сущности. Отложенные удаления не включаются.</summary>
+    public IEnumerable<Entity> All
+    {
+        get
+        {
+            foreach (Entity entity in _entities.Values)
+            {
+                if (!_pendingRemovals.Contains(entity.Id))
+                    yield return entity;
+            }
+        }
+    }
 
     /// <summary>Создаёт сущность по прототипу и добавляет её в этот мир.</summary>
     public Entity Spawn(string prototypeId)
     {
         Entity entity = _factory.Create(prototypeId);
-        if (!_entities.TryAdd(entity.Id, entity))
+        if (_entities.ContainsKey(entity.Id) || !_pendingSpawnIds.Add(entity.Id))
             throw new InvalidOperationException($"Сущность с идентификатором {entity.Id} уже существует в этом мире.");
+
+        if (_isUpdating)
+            _pendingSpawns.Add(entity);
+        else
+            _entities.Add(entity.Id, entity);
 
         return entity;
     }
 
     /// <summary>Возвращает сущность по идентификатору или false, если она не существует в этом мире.</summary>
-    public bool TryGet(long entityId, out Entity? entity) =>
-        _entities.TryGetValue(entityId, out entity);
+    public bool TryGet(long entityId, out Entity? entity)
+    {
+        if (_pendingRemovals.Contains(entityId))
+        {
+            entity = null;
+            return false;
+        }
+
+        return _entities.TryGetValue(entityId, out entity);
+    }
 
     /// <summary>Возвращает сущность по идентификатору.</summary>
     public Entity Get(long entityId) =>
-        _entities.TryGetValue(entityId, out Entity? entity)
-            ? entity
+        TryGet(entityId, out Entity? entity)
+            ? entity!
             : throw new KeyNotFoundException($"Сущность {entityId} не найдена в этом мире.");
 
     /// <summary>Перебирает сущности, содержащие указанный компонент.</summary>
@@ -44,7 +72,7 @@ public sealed class EntityManager(EntityFactory factory)
     {
         foreach (Entity entity in _entities.Values)
         {
-            if (entity.HasComponent<TComponent>())
+            if (!_pendingRemovals.Contains(entity.Id) && entity.HasComponent<TComponent>())
                 yield return entity;
         }
     }
@@ -56,14 +84,85 @@ public sealed class EntityManager(EntityFactory factory)
     {
         foreach (Entity entity in _entities.Values)
         {
-            if (entity.HasComponent<TFirst>() && entity.HasComponent<TSecond>())
+            if (!_pendingRemovals.Contains(entity.Id)
+                && entity.HasComponent<TFirst>()
+                && entity.HasComponent<TSecond>())
+            {
                 yield return entity;
+            }
         }
     }
 
-    /// <summary>Удаляет сущность из мира. Возвращает false, если такой сущности нет.</summary>
-    public bool Remove(long entityId) => _entities.Remove(entityId);
+    /// <summary>
+    /// Удаляет сущность. Во время шага симуляции удаление откладывается до его завершения,
+    /// чтобы системы могли безопасно изменять состав мира во время Query.
+    /// </summary>
+    public bool Remove(long entityId)
+    {
+        bool existsInWorld = _entities.ContainsKey(entityId);
+        bool exists = existsInWorld || _pendingSpawnIds.Contains(entityId);
+        if (!exists || !_pendingRemovals.Add(entityId))
+            return false;
 
-    /// <summary>Удаляет все сущности из мира.</summary>
-    public void Clear() => _entities.Clear();
+        if (existsInWorld)
+            _pendingExistingRemovalCount++;
+
+        if (!_isUpdating)
+            ApplyPendingChanges();
+
+        return true;
+    }
+
+    /// <summary>Удаляет все сущности из мира. Во время шага симуляции вызов запрещён.</summary>
+    public void Clear()
+    {
+        if (_isUpdating)
+            throw new InvalidOperationException("Нельзя очищать EntityManager во время шага симуляции.");
+
+        _entities.Clear();
+        _pendingSpawns.Clear();
+        _pendingSpawnIds.Clear();
+        _pendingRemovals.Clear();
+        _pendingExistingRemovalCount = 0;
+    }
+
+    internal void BeginSimulationStep()
+    {
+        if (_isUpdating)
+            throw new InvalidOperationException("Шаг симуляции EntityManager уже выполняется.");
+
+        _isUpdating = true;
+    }
+
+    internal void EndSimulationStep()
+    {
+        if (!_isUpdating)
+            throw new InvalidOperationException("Шаг симуляции EntityManager не был запущен.");
+
+        try
+        {
+            ApplyPendingChanges();
+        }
+        finally
+        {
+            _isUpdating = false;
+        }
+    }
+
+    private void ApplyPendingChanges()
+    {
+        foreach (Entity entity in _pendingSpawns)
+        {
+            _entities.TryAdd(entity.Id, entity);
+            _pendingSpawnIds.Remove(entity.Id);
+        }
+
+        _pendingSpawns.Clear();
+
+        foreach (long entityId in _pendingRemovals)
+            _entities.Remove(entityId);
+
+        _pendingRemovals.Clear();
+        _pendingExistingRemovalCount = 0;
+    }
 }

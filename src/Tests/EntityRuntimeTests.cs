@@ -83,6 +83,78 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntitySystemRunner_DefersSpawnAndRemoveUntilStepEnds()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
+        Entity? spawned = null;
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new MutatingEntitySystem((world, entity) =>
+        {
+            spawned = world.Spawn("ship_scout");
+            Assert.False(world.TryGet(spawned.Id, out _));
+            Assert.True(world.Remove(entity.Id));
+            Assert.False(world.TryGet(entity.Id, out _));
+            Assert.Empty(world.Query<TransformComponent, PhysicsComponent>());
+        }));
+
+        runner.Update(manager, 1f);
+
+        Assert.Equal(1, manager.Count);
+        Assert.False(manager.TryGet(initial.Id, out _));
+        Assert.NotNull(spawned);
+        Assert.Same(spawned, manager.Get(spawned!.Id));
+    }
+
+    [Fact]
+    public void EntitySystemRunner_CanCancelSpawnBeforeCommit()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
+        Entity? spawned = null;
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new MutatingEntitySystem((world, _) =>
+        {
+            spawned = world.Spawn("ship_scout");
+            Assert.True(world.Remove(spawned.Id));
+            Assert.Equal(1, world.Count);
+        }));
+
+        runner.Update(manager, 1f);
+
+        Assert.Equal(1, manager.Count);
+        Assert.Same(initial, manager.Get(initial.Id));
+        Assert.NotNull(spawned);
+        Assert.False(manager.TryGet(spawned!.Id, out _));
+    }
+
+    [Fact]
+    public void EntitySystemRunner_AppliesDeferredChangesWhenSystemThrows()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
+        var runner = new EntitySystemRunner();
+        Entity? spawned = null;
+
+        runner.Add(new MutatingEntitySystem((world, _) =>
+        {
+            spawned = world.Spawn("ship_scout");
+            throw new InvalidOperationException("test failure");
+        }));
+
+        Assert.Throws<InvalidOperationException>(() => runner.Update(manager, 1f));
+        Assert.NotNull(spawned);
+        Assert.Same(spawned, manager.Get(spawned!.Id));
+        Assert.Equal(2, manager.Count);
+        Assert.Same(initial, manager.Get(initial.Id));
+    }
+
+    [Fact]
     public void EntityManager_RejectsAbstractPrototypeAndRemovesEntities()
     {
         var (prototypes, factories) = CreateContent();
@@ -128,6 +200,15 @@ public sealed class EntityRuntimeTests
         var entity = new EntityFactory(prototypes, factories).Create("mod_entity");
 
         Assert.True(entity.HasComponent<MarkerComponent>());
+    }
+
+    private sealed class MutatingEntitySystem(Action<EntityManager, Entity> action) : Engine.Entities.IEntitySystem
+    {
+        public void Update(EntityManager entities, float deltaSeconds)
+        {
+            foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
+                action(entities, entity);
+        }
     }
 
     private sealed class MarkerComponent : IComponent { }

@@ -27,7 +27,15 @@ public sealed class EntitySystemRunner
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds), "Время шага должно быть конечным и неотрицательным.");
 
-        for (int i = 0; i < _systems.Count; i++)
-            _systems[i].Update(entities, deltaSeconds);
+        entities.BeginSimulationStep();
+        try
+        {
+            for (int i = 0; i < _systems.Count; i++)
+                _systems[i].Update(entities, deltaSeconds);
+        }
+        finally
+        {
+            entities.EndSimulationStep();
+        }
     }
 }
