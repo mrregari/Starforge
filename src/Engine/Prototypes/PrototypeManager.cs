@@ -21,7 +21,7 @@ public sealed class PrototypeManager
     /// Загружает все .yml и .yaml из каталога и его подкаталогов.
     /// Для каталога модификации передайте allowOverrides=true, чтобы заменить прототипы базовой игры.
     /// </summary>
-    public int LoadDirectory(string directoryPath, bool allowOverrides = false)
+    public int LoadDirectory(string directoryPath, bool allowOverrides = false, Action<PrototypeManager>? validate = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
         if (!Directory.Exists(directoryPath))
@@ -59,6 +59,7 @@ public sealed class PrototypeManager
         try
         {
             ValidateAll();
+            validate?.Invoke(this);
         }
         catch
         {
