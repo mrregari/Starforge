@@ -54,17 +54,13 @@ public sealed class BlockStructureFractureTests
     }
 
     [Fact]
-    public void BlockStructure_CreatesAdaptiveGeometryForEveryOccupiedCell()
+    public void UntouchedGridCellsRemainCompactUntilAdaptiveDataIsNeeded()
     {
         var structure = CreateStructure();
 
-        Assert.True(structure.TryGetAdaptiveBlock(0, 0, 0, out AdaptiveVoxelBlock left));
-        Assert.True(structure.TryGetAdaptiveBlock(1, 0, 0, out AdaptiveVoxelBlock core));
-        Assert.True(structure.TryGetAdaptiveBlock(2, 0, 0, out AdaptiveVoxelBlock right));
-
-        Assert.Equal(1f, left.TotalVolume);
-        Assert.Equal(10f, core.Mass);
-        Assert.Equal(2f, right.Mass);
+        Assert.False(structure.TryGetAdaptiveBlock(0, 0, 0, out _));
+        Assert.False(structure.TryGetAdaptiveBlock(1, 0, 0, out _));
+        Assert.False(structure.TryGetAdaptiveBlock(2, 0, 0, out _));
         Assert.Equal(14f, structure.Stats.TotalMass);
         Assert.Equal(300, structure.Stats.MaxHealth);
         Assert.Equal(300, structure.Stats.TotalHealth);
