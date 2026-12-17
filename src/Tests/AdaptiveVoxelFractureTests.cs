@@ -210,4 +210,103 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(0, later.LeavesDestroyed);
         Assert.Equal(0f, later.EffectiveDamage);
     }
+
+    [Fact]
+    public void NonUniformBlock_SplitsOnlyAxesAboveMinimumFragmentSize()
+    {
+        var block = new AdaptiveVoxelBlock(new Vector3(1f, 2f, 7f), StandardMaterial);
+
+        Assert.Equal(3, block.MaximumDepth);
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+
+        Assert.Equal(4, block.LeafCount);
+        Assert.All(block.GetLeaves(), leaf =>
+        {
+            Assert.Equal(1f, leaf.WorldSize.X);
+            Assert.Equal(1f, leaf.WorldSize.Y);
+            Assert.Equal(3.5f, leaf.WorldSize.Z);
+        });
+        Assert.Equal(14f, block.RemainingVolume);
+        Assert.Equal(28f, block.Mass);
+    }
+
+    [Fact]
+    public void NonPowerOfTwoDimensions_ReachConfiguredMinimumFragmentSize()
+    {
+        var block = new AdaptiveVoxelBlock(new Vector3(3f, 5f, 7f), StandardMaterial);
+
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.False(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+
+        Assert.All(block.GetLeaves(), leaf =>
+        {
+            Assert.True(leaf.WorldSize.X <= 1f);
+            Assert.True(leaf.WorldSize.Y <= 1f);
+            Assert.True(leaf.WorldSize.Z <= 1f);
+        });
+        Assert.Equal(105f, block.RemainingVolume, 4);
+        Assert.Equal(210f, block.Mass, 4);
+    }
+
+    [Fact]
+    public void SubdivisionBudget_IsSharedByAllDescendantsAndStopsFurtherSplits()
+    {
+        var block = new AdaptiveVoxelBlock(
+            new Vector3(4f),
+            StandardMaterial,
+            maximumDepth: 8,
+            maximumSubdivisionBudget: 2);
+
+        Assert.Equal(2, block.RemainingSubdivisionBudget);
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.Equal(1, block.RemainingSubdivisionBudget);
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.Equal(0, block.RemainingSubdivisionBudget);
+
+        Assert.False(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.False(block.TrySplitAt(new Vector3(0.9f, 0.9f, 0.9f)));
+        Assert.Equal(2, block.SplitNodeCount);
+        Assert.Equal(0, block.RemainingSubdivisionBudget);
+        Assert.Equal(64f, block.RemainingVolume);
+        Assert.Equal(128f, block.Mass);
+    }
+
+    [Fact]
+    public void ZeroSubdivisionBudget_DamagesCoarseLeafWithoutAllocatingChildren()
+    {
+        var block = new AdaptiveVoxelBlock(
+            new Vector3(4f),
+            StandardMaterial,
+            maximumDepth: 8,
+            maximumSubdivisionBudget: 0);
+
+        VoxelDamageResult result = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 100f);
+
+        Assert.Equal(0, result.NodesSplit);
+        Assert.Equal(1, block.LeafCount);
+        Assert.Equal(1, block.NodeCount);
+        Assert.Equal(0, block.RemainingSubdivisionBudget);
+        Assert.True(block.IsDestroyed);
+    }
+
+    [Fact]
+    public void CustomMinimumFragmentSize_ControlsSubdivisionResolution()
+    {
+        var block = new AdaptiveVoxelBlock(
+            new Vector3(8f, 2f, 1f),
+            StandardMaterial,
+            minimumFragmentSize: 0.5f);
+
+        Assert.True(block.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.All(block.GetLeaves(), leaf =>
+        {
+            Assert.Equal(4f, leaf.WorldSize.X);
+            Assert.Equal(1f, leaf.WorldSize.Y);
+            Assert.Equal(1f, leaf.WorldSize.Z);
+        });
+        Assert.Equal(4, block.LeafCount);
+        Assert.Equal(16f, block.RemainingSubdivisionBudget);
+    }
 }
