@@ -34,6 +34,7 @@ The threshold is a tuning parameter, not a universal material constant. Weapon e
 - Only the impacted branch is expanded by a point impact.
 - Leaves and internal nodes are plain data objects, not ECS entities.
 - Every block has a hard node budget; the default is 65,535 allocated nodes and the maximum depth is 8.
+- Default subdivision stops at one-world-unit fragments: a 4×4×4 block naturally gets two subdivision levels (4→2→1). Callers may explicitly opt into finer fragments.
 - Rendering, collision, persistence, and networking should consume leaf snapshots or compact tree deltas, not traverse the tree every frame without a reason.
 
 ## Integration roadmap
