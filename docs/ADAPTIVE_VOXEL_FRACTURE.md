@@ -14,6 +14,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - At the deepest permitted level, damage reduces that leaf's integrity. A leaf whose integrity reaches zero is removed from the surviving geometry.
 - Manual builder subdivision uses the same tree and splits only the leaf selected by a normalized point.
 - Splitting distributes current and maximum integrity evenly across children. It therefore conserves integrity, volume, and mass until material is actually destroyed.
+- Remaining mass and center of mass are calculated from surviving material, so asymmetric damage shifts the block's physical center.
 - A per-block node budget and maximum depth prevent unbounded subdivision.
 
 ## Material model
