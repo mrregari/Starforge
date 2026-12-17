@@ -170,12 +170,7 @@ public class BlockStructure : SceneObject
         if (Registry.Find(removed.Block.Id)?.IsCore == true)
             return false;
 
-        if (!Grid.RemoveBlock(removed.X, removed.Y, removed.Z))
-            return false;
-
-        _blockParameters.Remove(Index(removed.X, removed.Y, removed.Z));
-        Recalculate();
-        return true;
+        return RemoveBlocks([(removed.X, removed.Y, removed.Z)], notifyDestroyed: false) > 0;
     }
 
     /// <summary>
@@ -209,6 +204,42 @@ public class BlockStructure : SceneObject
         Recalculate();
         BlockDestroyed?.Invoke(new BlockDestroyedInfo(x, y, z, block, wasCore));
         return DamageOutcome.Destroyed;
+    }
+
+    /// <summary>Удаляет несколько блоков за один пересчёт связности.</summary>
+    public int RemoveBlocks(IReadOnlyList<(int X, int Y, int Z)> positions, bool notifyDestroyed = true)
+    {
+        ArgumentNullException.ThrowIfNull(positions);
+
+        var removedBlocks = new List<BlockDestroyedInfo>(positions.Count);
+        foreach (var (x, y, z) in positions)
+        {
+            if (!Grid.IsInside(x, y, z))
+                continue;
+
+            var block = Grid.GetBlock(x, y, z);
+            if (block.IsAir || !Grid.RemoveBlock(x, y, z))
+                continue;
+
+            _blockParameters.Remove(Index(x, y, z));
+            bool wasCore = (x, y, z) == Core;
+            if (wasCore)
+                IsDestroyed = true;
+
+            removedBlocks.Add(new BlockDestroyedInfo(x, y, z, block, wasCore));
+        }
+
+        if (removedBlocks.Count == 0)
+            return 0;
+
+        Recalculate();
+        if (notifyDestroyed)
+        {
+            foreach (var info in removedBlocks)
+                BlockDestroyed?.Invoke(info);
+        }
+
+        return removedBlocks.Count;
     }
 
     /// <summary>Пересчитывает сводку после прямых изменений сетки.</summary>

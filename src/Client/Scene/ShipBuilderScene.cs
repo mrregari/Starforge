@@ -146,11 +146,11 @@ public sealed class ShipBuilderScene
 
         // Стройка работает только с кораблём игрока.
         if (input.ConsumeRemoveClick() && _targetStructure == Ship
-            && Ship.TryRemove(Camera.Position, Camera.Forward, Reach, out _))
+            && GameShared.Systems.BlockConnectivitySystem.TryRemove(Ship, Camera.Position, Camera.Forward, Reach, out _))
             PrintStats();
 
         if (input.ConsumePlaceClick() && _targetStructure == Ship
-            && Ship.TryPlace(Camera.Position, Camera.Forward, Reach, SelectedBlock.Id, out _))
+            && GameShared.Systems.BlockConnectivitySystem.TryPlace(Ship, Camera.Position, Camera.Forward, Reach, SelectedBlock.Id, out _))
             PrintStats();
 
         // Выстрел бьёт по ближайшему блоку любой структуры, в том числе по своему кораблю.
@@ -270,7 +270,7 @@ public sealed class ShipBuilderScene
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
-        var outcome = structure.DamageBlock(hit.X, hit.Y, hit.Z, ShotDamage);
+        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlock(structure, hit.X, hit.Y, hit.Z, ShotDamage);
         switch (outcome)
         {
             case DamageOutcome.Damaged:
