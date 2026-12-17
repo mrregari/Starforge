@@ -87,6 +87,25 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void FreeCamera_ClampsZoomAndPitchToFiniteOrbit()
+    {
+        var camera = new FreeCamera();
+        camera.BeginOrbit(Vector3.Zero, 10f);
+
+        camera.Zoom(10_000f);
+        Assert.Equal(3f, camera.OrbitDistance, 3);
+
+        camera.Zoom(-10_000f);
+        Assert.Equal(250f, camera.OrbitDistance, 3);
+
+        camera.Rotate(0f, -100_000f);
+        Assert.InRange(camera.Pitch, -1.553344f, 1.553344f);
+        Assert.True(float.IsFinite(camera.Position.X));
+        Assert.True(float.IsFinite(camera.Position.Y));
+        Assert.True(float.IsFinite(camera.Position.Z));
+    }
+
+    [Fact]
     public void BlockStructure_PlacesConnectedBatchAtomically()
     {
         BlockRegistry registry = CreateRegistry();
