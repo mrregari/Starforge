@@ -95,7 +95,7 @@ public sealed class ShipBuilderScene
         PrintStats();
 
         Console.WriteLine("Редактор: ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
-        Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить к выделению; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полётный ввод пока отдельно: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
@@ -483,6 +483,12 @@ public sealed class ShipBuilderScene
 
         if (!selectConnectedGroup)
         {
+            if (addToSelection && _selectedBlocks.Remove(anchor))
+            {
+                Console.WriteLine($"Блок снят с выделения. Осталось: {_selectedBlocks.Count}.");
+                return;
+            }
+
             if (_selectedBlocks.Count >= BlockStructure.MaximumBatchPlacementCount
                 && !_selectedBlocks.Contains(anchor))
             {
@@ -525,7 +531,15 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        _selectedBlocks.UnionWith(group);
+        if (addToSelection && group.All(_selectedBlocks.Contains))
+        {
+            _selectedBlocks.ExceptWith(group);
+        }
+        else
+        {
+            _selectedBlocks.UnionWith(group);
+        }
+
         Console.WriteLine($"Выделено блоков: {_selectedBlocks.Count}.");
     }
 
