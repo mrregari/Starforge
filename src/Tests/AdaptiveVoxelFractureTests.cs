@@ -313,4 +313,43 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(8, block.LeafCount);
         Assert.Equal(8190, block.RemainingSubdivisionBudget);
     }
+
+    [Fact]
+    public void SharedSubdivisionPool_LimitsSplitsAcrossMultipleBlocks()
+    {
+        var pool = new SubdivisionBudgetPool(capacity: 1);
+        var first = new AdaptiveVoxelBlock(
+            new Vector3(4f),
+            StandardMaterial,
+            sharedSubdivisionBudgetPool: pool);
+        var second = new AdaptiveVoxelBlock(
+            new Vector3(4f),
+            StandardMaterial,
+            sharedSubdivisionBudgetPool: pool);
+
+        Assert.True(first.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.Equal(0, pool.Remaining);
+        Assert.Equal(1, pool.Consumed);
+
+        Assert.False(second.TrySplitAt(new Vector3(0.1f, 0.1f, 0.1f)));
+        Assert.Equal(1, first.SplitNodeCount);
+        Assert.Equal(0, second.SplitNodeCount);
+        Assert.Equal(1, second.LeafCount);
+        Assert.Equal(0, second.RemainingSubdivisionBudget);
+        Assert.Equal(0, pool.Remaining);
+    }
+
+    [Fact]
+    public void SharedSubdivisionPool_RejectsInvalidCapacityAndConsumption()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SubdivisionBudgetPool(-1));
+
+        var pool = new SubdivisionBudgetPool(2);
+        Assert.Throws<ArgumentOutOfRangeException>(() => pool.TryConsume(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pool.TryConsume(-1));
+        Assert.True(pool.TryConsume(2));
+        Assert.False(pool.TryConsume());
+        Assert.Equal(0, pool.Remaining);
+        Assert.Equal(2, pool.Consumed);
+    }
 }
