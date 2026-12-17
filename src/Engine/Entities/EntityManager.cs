@@ -17,11 +17,21 @@ public sealed class EntityManager(EntityFactory factory)
     private readonly EntityFactory _factory =
         factory ?? throw new ArgumentNullException(nameof(factory));
 
-    /// <summary>Количество активных сущностей.</summary>
-    public int Count => _entities.Count;
+    /// <summary>Количество активных сущностей (без ожидающих удаления).</summary>
+    public int Count => _entities.Count - _pendingRemovals.Count;
 
-    /// <summary>Активные сущности. Коллекцию нельзя изменять через это свойство.</summary>
-    public IEnumerable<Entity> All => _entities.Values;
+    /// <summary>Активные сущности. Отложенные удаления не включаются.</summary>
+    public IEnumerable<Entity> All
+    {
+        get
+        {
+            foreach (Entity entity in _entities.Values)
+            {
+                if (!_pendingRemovals.Contains(entity.Id))
+                    yield return entity;
+            }
+        }
+    }
 
     /// <summary>Создаёт сущность по прототипу и добавляет её в этот мир.</summary>
     public Entity Spawn(string prototypeId)
@@ -52,8 +62,8 @@ public sealed class EntityManager(EntityFactory factory)
 
     /// <summary>Возвращает сущность по идентификатору.</summary>
     public Entity Get(long entityId) =>
-        _entities.TryGetValue(entityId, out Entity? entity)
-            ? entity
+        TryGet(entityId, out Entity? entity)
+            ? entity!
             : throw new KeyNotFoundException($"Сущность {entityId} не найдена в этом мире.");
 
     /// <summary>Перебирает сущности, содержащие указанный компонент.</summary>
@@ -61,7 +71,7 @@ public sealed class EntityManager(EntityFactory factory)
     {
         foreach (Entity entity in _entities.Values)
         {
-            if (entity.HasComponent<TComponent>())
+            if (!_pendingRemovals.Contains(entity.Id) && entity.HasComponent<TComponent>())
                 yield return entity;
         }
     }
@@ -73,8 +83,12 @@ public sealed class EntityManager(EntityFactory factory)
     {
         foreach (Entity entity in _entities.Values)
         {
-            if (entity.HasComponent<TFirst>() && entity.HasComponent<TSecond>())
+            if (!_pendingRemovals.Contains(entity.Id)
+                && entity.HasComponent<TFirst>()
+                && entity.HasComponent<TSecond>())
+            {
                 yield return entity;
+            }
         }
     }
 
