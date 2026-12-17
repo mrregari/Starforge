@@ -61,6 +61,28 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(7, block.GetLeaves().Count(leaf => leaf.Depth == 2));
     }
 
+
+    [Fact]
+    public void RepeatedSmallHitsEventuallyFractureTheAccumulatedDamageRegion()
+    {
+        var block = new AdaptiveVoxelBlock(new Vector3(4f), StandardMaterial, maximumDepth: 3);
+
+        for (int i = 0; i < 3; i++)
+        {
+            VoxelDamageResult lightHit = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 1f);
+            Assert.Equal(0, lightHit.NodesSplit);
+        }
+
+        Assert.Equal(1, block.LeafCount);
+
+        VoxelDamageResult fractureHit = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 1f);
+
+        Assert.True(fractureHit.NodesSplit > 0);
+        Assert.Equal(1, fractureHit.LeavesDestroyed);
+        Assert.True(block.LeafCount > 1);
+        Assert.True(block.RemainingVolume < block.TotalVolume);
+    }
+
     [Fact]
     public void BuilderCanManuallySplitOnlyTheSelectedRegion()
     {
