@@ -10,12 +10,15 @@ using GameShared.Systems;
 
 namespace Starforge.Server.Networking;
 
-/// <summary>Авторитетный TCP-сервер: проверяет игровые команды и рассылает снимки корабля.</summary>
+/// <summary>
+/// Авторитетный TCP-сервер. Каждое подключение получает отдельный экземпляр строительной песочницы:
+/// команды и снимки одного игрока никогда не попадают в соединения других игроков.
+/// </summary>
 public sealed class TcpGameServer(
     IPAddress address,
     int port,
     string contentHash,
-    BlockStructure world) : IAsyncDisposable
+    Func<BlockStructure> createSandbox) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 16_384;
@@ -23,11 +26,9 @@ public sealed class TcpGameServer(
 
     private readonly TcpListener _listener = new(address, port);
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly SemaphoreSlim _worldLock = new(1, 1);
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private long _nextClientId;
-    private long _worldRevision;
     private Task? _acceptTask;
 
     public void Start()
@@ -35,6 +36,7 @@ public sealed class TcpGameServer(
         if (_acceptTask is not null)
             throw new InvalidOperationException("TCP-сервер уже запущен.");
 
+        ArgumentNullException.ThrowIfNull(createSandbox);
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
         Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
@@ -50,6 +52,7 @@ public sealed class TcpGameServer(
                 long clientId = Interlocked.Increment(ref _nextClientId);
                 Task task = HandleClientAsync(client, clientId, cancellationToken);
                 _clientTasks[clientId] = task;
+
                 // Обработчик может завершиться до регистрации задачи, если клиент закрыл сокет сразу.
                 if (task.IsCompleted)
                     _clientTasks.TryRemove(clientId, out _);
@@ -109,22 +112,16 @@ public sealed class TcpGameServer(
             }
 
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
-            connection = new ClientConnection(client, reader, writer);
 
-            // Снимок отправляется до регистрации клиента. Пока держим блокировку мира,
-            // другой клиент не сможет изменить мир между снимком и регистрацией.
-            await _worldLock.WaitAsync(serverToken);
-            try
-            {
-                await connection.SendAsync(CreateWorldSnapshot(), serverToken);
-                _clients[clientId] = connection;
-            }
-            finally
-            {
-                _worldLock.Release();
-            }
+            // Важно: фабрика вызывается для каждого подключения отдельно.
+            // Никакая другая сессия не получает ссылку на эту структуру.
+            BlockStructure privateWorld = createSandbox();
+            connection = new ClientConnection(client, reader, writer, privateWorld);
 
-            Console.WriteLine($"Клиент подключён: {remote} (id {clientId})");
+            await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
+            _clients[clientId] = connection;
+
+            Console.WriteLine($"Игрок {clientId} подключён ({remote}). Личная песочница открыта.");
 
             while (true)
             {
@@ -134,7 +131,7 @@ public sealed class TcpGameServer(
 
                 if (line.Length > MaxIncomingLineLength)
                 {
-                    Console.WriteLine($"Клиент {clientId} отключён: слишком длинная команда.");
+                    Console.WriteLine($"Игрок {clientId} отключён: слишком длинная команда.");
                     break;
                 }
 
@@ -151,7 +148,7 @@ public sealed class TcpGameServer(
         }
         catch (JsonException)
         {
-            Console.WriteLine($"Клиент {clientId} отключён: некорректный JSON.");
+            Console.WriteLine($"Игрок {clientId} отключён: некорректный JSON.");
         }
         catch (Exception exception) when (
             exception is IOException or SocketException or ObjectDisposedException)
@@ -161,7 +158,7 @@ public sealed class TcpGameServer(
         catch (OperationCanceledException) when (serverToken.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            Console.WriteLine($"Ошибка клиента {clientId}: {exception}");
+            Console.WriteLine($"Ошибка сессии игрока {clientId}: {exception}");
         }
         finally
         {
@@ -176,7 +173,7 @@ public sealed class TcpGameServer(
             }
 
             _clientTasks.TryRemove(clientId, out _);
-            Console.WriteLine($"Клиент отключён: {clientId}");
+            Console.WriteLine($"Личная песочница игрока {clientId} закрыта.");
         }
     }
 
@@ -185,46 +182,25 @@ public sealed class TcpGameServer(
         ClientCommand command,
         CancellationToken cancellationToken)
     {
-        ServerMessage result;
-        ServerMessage? snapshot = null;
+        bool accepted = TryExecuteCommand(sender.World, command, out string message);
+        if (accepted)
+            sender.Revision++;
 
-        await _worldLock.WaitAsync(cancellationToken);
-        try
-        {
-            bool accepted = TryExecuteCommand(command, out string message);
-            if (accepted)
-            {
-                _worldRevision++;
-                snapshot = CreateWorldSnapshot();
-            }
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
 
-            result = new ServerMessage(
-                NetworkMessageTypes.CommandResult,
-                command.RequestId,
-                accepted,
-                message,
-                _worldRevision);
-        }
-        finally
-        {
-            _worldLock.Release();
-        }
+        await sender.SendAsync(result, cancellationToken);
 
-        try
-        {
-            await sender.SendAsync(result, cancellationToken);
-        }
-        catch (Exception exception) when (
-            exception is IOException or SocketException or ObjectDisposedException)
-        {
-            // Команда уже могла изменить мир. Отключение отправителя не должно отменять репликацию остальным.
-        }
-
-        if (snapshot is not null)
-            await BroadcastSnapshotAsync(snapshot, cancellationToken);
+        // Реплицируем только владельцу этой песочницы. Общей рассылки здесь намеренно нет.
+        if (accepted)
+            await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
     }
 
-    private bool TryExecuteCommand(ClientCommand command, out string message)
+    private bool TryExecuteCommand(BlockStructure world, ClientCommand command, out string message)
     {
         message = "Неизвестный тип команды.";
         if (command.RequestId <= 0)
@@ -264,7 +240,7 @@ public sealed class TcpGameServer(
                 return false;
             }
 
-            message = "Блок установлен сервером.";
+            message = "Блок установлен в личной песочнице.";
             return true;
         }
 
@@ -276,16 +252,18 @@ public sealed class TcpGameServer(
                 return false;
             }
 
-            message = "Блок удалён сервером.";
+            message = "Блок удалён из личной песочницы.";
             return true;
         }
 
         return false;
     }
 
-    private ServerMessage CreateWorldSnapshot()
+    private static ServerMessage CreateWorldSnapshot(ClientConnection connection)
     {
+        var world = connection.World;
         var blocks = new List<BlockState>(world.Stats.BlockCount);
+
         for (int z = 0; z < world.Grid.SizeZ; z++)
         for (int y = 0; y < world.Grid.SizeY; y++)
         for (int x = 0; x < world.Grid.SizeX; x++)
@@ -297,25 +275,8 @@ public sealed class TcpGameServer(
 
         return new ServerMessage(
             NetworkMessageTypes.WorldSnapshot,
-            Revision: _worldRevision,
+            Revision: connection.Revision,
             Blocks: blocks.ToArray());
-    }
-
-    private async Task BroadcastSnapshotAsync(ServerMessage snapshot, CancellationToken cancellationToken)
-    {
-        foreach (var pair in _clients.ToArray())
-        {
-            try
-            {
-                await pair.Value.SendAsync(snapshot, cancellationToken);
-            }
-            catch (Exception exception) when (
-                exception is IOException or SocketException or ObjectDisposedException)
-            {
-                if (_clients.TryRemove(pair.Key, out var disconnected))
-                    disconnected.Dispose();
-            }
-        }
     }
 
     private static bool IsFinite(Vector3 value) =>
@@ -345,17 +306,20 @@ public sealed class TcpGameServer(
             catch (OperationCanceledException) { }
         }
 
-        _worldLock.Dispose();
         _shutdown.Dispose();
     }
 
     private sealed class ClientConnection(
         TcpClient client,
         StreamReader reader,
-        StreamWriter writer) : IDisposable
+        StreamWriter writer,
+        BlockStructure world) : IDisposable
     {
         private readonly SemaphoreSlim _writeLock = new(1, 1);
         private int _disposed;
+
+        public BlockStructure World { get; } = world;
+        public long Revision { get; set; }
 
         public async Task SendAsync(ServerMessage message, CancellationToken cancellationToken)
         {
