@@ -65,7 +65,7 @@ public static class GameComponentFactories
 
         public Vector3 ReadVector3(string key, Vector3 fallback)
         {
-            if (!TryRead(key, out string? value))
+            if (!TryRead(key, out string value))
                 return fallback;
 
             string[] parts = value.Split(',');
@@ -77,7 +77,7 @@ public static class GameComponentFactories
 
         public ushort UInt16(string key, ushort fallback)
         {
-            if (!TryRead(key, out string? value))
+            if (!TryRead(key, out string value))
                 return fallback;
             if (ushort.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort result))
                 return result;
@@ -86,7 +86,7 @@ public static class GameComponentFactories
 
         public int Int32(string key, int fallback)
         {
-            if (!TryRead(key, out string? value))
+            if (!TryRead(key, out string value))
                 return fallback;
             if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result))
                 return result;
@@ -95,14 +95,14 @@ public static class GameComponentFactories
 
         public float Single(string key, float fallback)
         {
-            if (!TryRead(key, out string? value))
+            if (!TryRead(key, out string value))
                 return fallback;
             return ParseFloat(value, key);
         }
 
         public bool Boolean(string key, bool fallback)
         {
-            if (!TryRead(key, out string? value))
+            if (!TryRead(key, out string value))
                 return fallback;
             if (bool.TryParse(value, out bool result))
                 return result;
@@ -116,16 +116,19 @@ public static class GameComponentFactories
                 throw Invalid(unknown, "неизвестное свойство");
         }
 
-        private bool TryRead(string key, out string? value)
+        private bool TryRead(string key, out string value)
         {
             if (properties.TryGetValue(key, out string? found))
             {
                 _used.Add(key);
+                if (found is null)
+                    throw Invalid(key, "значение не может быть null");
+
                 value = found;
                 return true;
             }
 
-            value = null;
+            value = string.Empty;
             return false;
         }
 

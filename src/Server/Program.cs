@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using Engine;
 using GameShared.Content;
@@ -11,7 +11,7 @@ Console.WriteLine($"Сервер использует контент SHA-256: {c
 await using var networkServer = new TcpGameServer(
     IPAddress.Any,
     7777,
-    content.Hash,
+    content,
     () => StarterShipFactory.Create(content.Blocks));
 networkServer.Start();
 
@@ -33,6 +33,7 @@ while (running)
     double now = sw.Elapsed.TotalSeconds;
     loop.Advance(now - last, step =>
     {
+        networkServer.Update((float)step);
         if (loop.Tick % 60 == 0)
             Console.WriteLine($"server tick {loop.Tick}");
     });

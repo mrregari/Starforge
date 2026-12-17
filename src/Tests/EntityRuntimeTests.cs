@@ -63,6 +63,26 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntityManager_InstancesKeepEntitiesIsolated()
+    {
+        var (prototypes, factories) = CreateContent();
+        var factory = new EntityFactory(prototypes, factories);
+        var firstWorld = new EntityManager(factory);
+        var secondWorld = new EntityManager(factory);
+
+        Entity firstScout = firstWorld.Spawn("ship_scout");
+        Entity secondScout = secondWorld.Spawn("ship_scout");
+
+        Assert.NotEqual(firstScout.Id, secondScout.Id);
+        Assert.Equal(1, firstWorld.Count);
+        Assert.Equal(1, secondWorld.Count);
+        Assert.True(firstWorld.TryGet(firstScout.Id, out _));
+        Assert.False(secondWorld.TryGet(firstScout.Id, out _));
+        Assert.True(secondWorld.TryGet(secondScout.Id, out _));
+        Assert.False(firstWorld.TryGet(secondScout.Id, out _));
+    }
+
+    [Fact]
     public void EntityManager_RejectsAbstractPrototypeAndRemovesEntities()
     {
         var (prototypes, factories) = CreateContent();

@@ -4,8 +4,10 @@ using System.Net.Sockets;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using Engine.Entities;
 using Engine.Structures;
 using Engine.World;
+using GameShared.Content;
 using GameShared.Networking;
 using GameShared.Systems;
 
@@ -18,7 +20,7 @@ namespace Starforge.Server.Networking;
 public sealed class TcpGameServer(
     IPAddress address,
     int port,
-    string contentHash,
+    GameContent content,
     Func<BlockStructure> createSandbox) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
@@ -37,6 +39,7 @@ public sealed class TcpGameServer(
         if (_acceptTask is not null)
             throw new InvalidOperationException("TCP-сервер уже запущен.");
 
+        ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(createSandbox);
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
@@ -89,7 +92,7 @@ public sealed class TcpGameServer(
 
             ClientHandshake? request = JsonSerializer.Deserialize<ClientHandshake>(line, JsonOptions);
             bool protocolMatches = request?.ProtocolVersion == NetworkProtocol.Version;
-            bool contentMatches = string.Equals(request?.ContentHash, contentHash, StringComparison.Ordinal);
+            bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
 
             string message = !protocolMatches
                 ? "Несовместимая версия сетевого протокола."
@@ -100,7 +103,7 @@ public sealed class TcpGameServer(
             var response = new ServerHandshakeResponse(
                 protocolMatches && contentMatches,
                 NetworkProtocol.Version,
-                contentHash,
+                content.Hash,
                 message);
 
             await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
@@ -117,7 +120,11 @@ public sealed class TcpGameServer(
             // Важно: фабрика вызывается для каждого подключения отдельно.
             // Никакая другая сессия не получает ссылку на эту структуру.
             BlockStructure privateWorld = createSandbox();
-            connection = new ClientConnection(client, reader, writer, privateWorld);
+            EntityManager entities = content.CreateEntityManager();
+            Entity scout = entities.Spawn("ship_scout");
+            EntitySystemRunner systems = content.CreateSystemRunner();
+            connection = new ClientConnection(client, reader, writer, privateWorld, entities, systems);
+            Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
 
             await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
             _clients[clientId] = connection;
@@ -175,6 +182,26 @@ public sealed class TcpGameServer(
 
             _clientTasks.TryRemove(clientId, out _);
             Console.WriteLine($"Личная песочница игрока {clientId} закрыта.");
+        }
+    }
+
+    /// <summary>Обновляет ECS каждого активного игрока одним фиксированным шагом симуляции.</summary>
+    public void Update(float deltaSeconds)
+    {
+        if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
+            throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
+
+        foreach (ClientConnection connection in _clients.Values)
+        {
+            try
+            {
+                connection.Systems.Update(connection.Entities, deltaSeconds);
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"ECS-сессия отключена из-за ошибки симуляции: {exception}");
+                connection.Dispose();
+            }
         }
     }
 
@@ -349,12 +376,16 @@ public sealed class TcpGameServer(
         TcpClient client,
         StreamReader reader,
         StreamWriter writer,
-        BlockStructure world) : IDisposable
+        BlockStructure world,
+        EntityManager entities,
+        EntitySystemRunner systems) : IDisposable
     {
         private readonly SemaphoreSlim _writeLock = new(1, 1);
         private int _disposed;
 
         public BlockStructure World { get; } = world;
+        public EntityManager Entities { get; } = entities;
+        public EntitySystemRunner Systems { get; } = systems;
         public Block[] LastSentBlocks { get; } = new Block[world.Grid.BlockCount];
         public long Revision { get; set; }
 
