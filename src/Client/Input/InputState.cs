@@ -1,13 +1,9 @@
-using System.Numerics;
 using Brutal.GlfwApi;
 using GameShared.Components;
 
 namespace Starforge.Client;
 
-/// <summary>
-/// Собирает события клавиатуры и мыши от GLFW и отдаёт их игровому коду в удобном виде.
-/// Это единственное место клиента, которое знает, как называются клавиши GLFW.
-/// </summary>
+/// <summary>Собирает ввод GLFW и разделяет управление камерой, редактором и кораблём.</summary>
 public sealed class InputState
 {
     private readonly HashSet<GlfwKey> _heldKeys = [];
@@ -17,14 +13,18 @@ public sealed class InputState
     private double _lastCursorY;
     private float _mouseDeltaX;
     private float _mouseDeltaY;
+    private float _scrollDelta;
 
-    private bool _removeClicked;
+    private bool _rightMouseDown;
     private bool _placeClicked;
+    private bool _selectClicked;
+    private bool _removeSelection;
+    private bool _copySelection;
+    private bool _pasteSelection;
     private int _blockSelection;
     private bool _toggleInspect;
     private bool _fire;
 
-    /// <summary>Вызывается из события OnKey окна.</summary>
     public void OnKey(GlfwKey key, GlfwKeyAction action)
     {
         if (action == GlfwKeyAction.Press)
@@ -35,8 +35,13 @@ public sealed class InputState
                 _toggleInspect = true;
             else if (key == GlfwKey.F)
                 _fire = true;
+            else if (key == GlfwKey.Delete)
+                _removeSelection = true;
+            else if (IsControlDown() && key == GlfwKey.C)
+                _copySelection = true;
+            else if (IsControlDown() && key == GlfwKey.V)
+                _pasteSelection = true;
 
-            // Цифры 1-9 выбирают тип блока для установки.
             if (key >= GlfwKey.Number1 && key <= GlfwKey.Number9)
                 _blockSelection = key - GlfwKey.Number0;
         }
@@ -46,22 +51,38 @@ public sealed class InputState
         }
     }
 
-    /// <summary>Вызывается из события OnMouseButton окна.</summary>
     public void OnMouseButton(GlfwMouseButton button, GlfwButtonAction action)
     {
-        if (action != GlfwButtonAction.Press)
+        bool pressed = action == GlfwButtonAction.Press;
+
+        if (button == GlfwMouseButton.Right)
+        {
+            _rightMouseDown = pressed;
+            if (!pressed)
+            {
+                _mouseDeltaX = 0f;
+                _mouseDeltaY = 0f;
+            }
+            return;
+        }
+
+        if (!pressed)
             return;
 
         if (button == GlfwMouseButton.Left)
-            _removeClicked = true;
-        else if (button == GlfwMouseButton.Right)
             _placeClicked = true;
+        else if (button == GlfwMouseButton.Middle)
+            _selectClicked = true;
     }
 
-    /// <summary>Вызывается из события OnCursorPos окна. Накапливает смещение мыши с прошлого кадра.</summary>
+    public void OnScroll(double verticalOffset)
+    {
+        if (double.IsFinite(verticalOffset))
+            _scrollDelta += (float)Math.Clamp(verticalOffset, -20d, 20d);
+    }
+
     public void OnCursorPos(double x, double y)
     {
-        // Первое событие даёт только начальную точку, иначе камера резко дёрнется.
         if (_hasCursor)
         {
             _mouseDeltaX += (float)(x - _lastCursorX);
@@ -73,20 +94,7 @@ public sealed class InputState
         _hasCursor = true;
     }
 
-    /// <summary>Направление движения камеры: X вправо, Y вверх, Z вперёд (как ждёт FreeCamera.Move).</summary>
-    public Vector3 GetMoveDirection()
-    {
-        var direction = Vector3.Zero;
-        if (_heldKeys.Contains(GlfwKey.W)) direction.Z += 1f;
-        if (_heldKeys.Contains(GlfwKey.S)) direction.Z -= 1f;
-        if (_heldKeys.Contains(GlfwKey.D)) direction.X += 1f;
-        if (_heldKeys.Contains(GlfwKey.A)) direction.X -= 1f;
-        if (_heldKeys.Contains(GlfwKey.Space)) direction.Y += 1f;
-        if (_heldKeys.Contains(GlfwKey.LeftShift)) direction.Y -= 1f;
-        return direction;
-    }
-
-    /// <summary>Состояние осей корабля: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.</summary>
+    /// <summary>Оси управления кораблём: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.</summary>
     public ShipControlState GetShipControlState()
     {
         float throttle = Axis(GlfwKey.I, GlfwKey.K);
@@ -100,24 +108,28 @@ public sealed class InputState
         (_heldKeys.Contains(positive) ? 1f : 0f)
         - (_heldKeys.Contains(negative) ? 1f : 0f);
 
-    /// <summary>Возвращает накопленное смещение мыши и обнуляет его.</summary>
-    public (float X, float Y) ConsumeMouseDelta()
+    private bool IsControlDown() =>
+        _heldKeys.Contains(GlfwKey.LeftControl) || _heldKeys.Contains(GlfwKey.RightControl);
+
+    private bool IsShiftDown() =>
+        _heldKeys.Contains(GlfwKey.LeftShift) || _heldKeys.Contains(GlfwKey.RightShift);
+
+    /// <summary>Возвращает смещение мыши только во время удержания ПКМ.</summary>
+    public (float X, float Y) ConsumeOrbitDelta()
     {
-        var delta = (_mouseDeltaX, _mouseDeltaY);
+        var delta = _rightMouseDown ? (_mouseDeltaX, _mouseDeltaY) : (0f, 0f);
         _mouseDeltaX = 0f;
         _mouseDeltaY = 0f;
         return delta;
     }
 
-    /// <summary>true один раз после нажатия левой кнопки мыши (удалить блок).</summary>
-    public bool ConsumeRemoveClick()
+    public float ConsumeZoomDelta()
     {
-        bool result = _removeClicked;
-        _removeClicked = false;
+        float result = _scrollDelta;
+        _scrollDelta = 0f;
         return result;
     }
 
-    /// <summary>true один раз после нажатия правой кнопки мыши (поставить блок).</summary>
     public bool ConsumePlaceClick()
     {
         bool result = _placeClicked;
@@ -125,7 +137,35 @@ public sealed class InputState
         return result;
     }
 
-    /// <summary>Номер блока 1-9, выбранный цифровой клавишей, или 0, если выбора не было.</summary>
+    public bool ConsumeSelectClick(out bool selectConnectedGroup)
+    {
+        bool result = _selectClicked;
+        selectConnectedGroup = result && IsShiftDown();
+        _selectClicked = false;
+        return result;
+    }
+
+    public bool ConsumeRemoveClick()
+    {
+        bool result = _removeSelection;
+        _removeSelection = false;
+        return result;
+    }
+
+    public bool ConsumeCopySelection()
+    {
+        bool result = _copySelection;
+        _copySelection = false;
+        return result;
+    }
+
+    public bool ConsumePasteSelection()
+    {
+        bool result = _pasteSelection;
+        _pasteSelection = false;
+        return result;
+    }
+
     public int ConsumeBlockSelection()
     {
         int result = _blockSelection;
@@ -133,7 +173,6 @@ public sealed class InputState
         return result;
     }
 
-    /// <summary>true один раз после нажатия R (включить или выключить вращение корабля для осмотра).</summary>
     public bool ConsumeToggleInspect()
     {
         bool result = _toggleInspect;
@@ -141,7 +180,6 @@ public sealed class InputState
         return result;
     }
 
-    /// <summary>true один раз после нажатия F (выстрел: нанести урон блоку под прицелом).</summary>
     public bool ConsumeFire()
     {
         bool result = _fire;
