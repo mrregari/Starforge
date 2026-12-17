@@ -1,3 +1,4 @@
+using Engine.Entities;
 using Engine.Prototypes;
 using Engine.Structures;
 
@@ -14,4 +15,7 @@ public sealed class GameContent(
     public BlockRegistry Blocks { get; } = blocks;
     public EntityFactory Entities { get; } = new(prototypes, componentFactories);
     public string Hash { get; } = hash;
+
+    /// <summary>Создаёт независимый менеджер сущностей, использующий прототипы этого набора контента.</summary>
+    public EntityManager CreateEntityManager() => new(Entities);
 }
