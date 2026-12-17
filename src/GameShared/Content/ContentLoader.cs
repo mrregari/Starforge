@@ -53,7 +53,7 @@ public static class ContentLoader
         Console.WriteLine($"Типов блоков: {blocks.All.Count}, доступно для стройки: {blocks.Buildable.Count}");
         Console.WriteLine($"SHA-256 контента: {hash}");
 
-        return new GameContent(prototypes, blocks, hash);
+        return new GameContent(prototypes, blocks, componentFactories, hash);
     }
 
     private static string FindContentRoot()
