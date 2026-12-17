@@ -26,7 +26,7 @@ public sealed class PhysicsComponent : IComponent
         get => _linearVelocity;
         set
         {
-            ValidateVelocity(value, nameof(value));
+            ValidateVelocity(value, nameof(LinearVelocity));
             _linearVelocity = value;
         }
     }
@@ -36,7 +36,7 @@ public sealed class PhysicsComponent : IComponent
         get => _angularVelocity;
         set
         {
-            ValidateVelocity(value, nameof(value));
+            ValidateVelocity(value, nameof(AngularVelocity));
             _angularVelocity = value;
         }
     }
