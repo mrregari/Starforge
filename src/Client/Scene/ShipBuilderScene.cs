@@ -95,7 +95,7 @@ public sealed class ShipBuilderScene
         PrintStats();
 
         Console.WriteLine("Редактор: ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
-        Console.WriteLine("Shift + СКМ — выбрать связанную группу того же типа; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить к выделению; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полётный ввод пока отдельно: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
