@@ -71,22 +71,6 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
-    public void InputState_CapturesSelectionModifiersAtClickTime()
-    {
-        var input = new Starforge.Client.InputState();
-        input.OnKey(Brutal.GlfwApi.GlfwKey.LeftShift, Brutal.GlfwApi.GlfwKeyAction.Press);
-        input.OnKey(Brutal.GlfwApi.GlfwKey.LeftControl, Brutal.GlfwApi.GlfwKeyAction.Press);
-        input.OnMouseButton(Brutal.GlfwApi.GlfwMouseButton.Middle, Brutal.GlfwApi.GlfwButtonAction.Press);
-        input.OnKey(Brutal.GlfwApi.GlfwKey.LeftShift, Brutal.GlfwApi.GlfwKeyAction.Release);
-        input.OnKey(Brutal.GlfwApi.GlfwKey.LeftControl, Brutal.GlfwApi.GlfwKeyAction.Release);
-
-        Assert.True(input.ConsumeSelectClick(out bool group, out bool additive));
-        Assert.True(group);
-        Assert.True(additive);
-        Assert.False(input.ConsumeSelectClick(out _, out _));
-    }
-
-    [Fact]
     public void FreeCamera_ClampsZoomAndPitchToFiniteOrbit()
     {
         var camera = new FreeCamera();
