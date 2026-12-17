@@ -66,6 +66,11 @@ public sealed class ShipBuilderScene
 
     private BlockStructure? _targetStructure;
     private BlockRaycastHit _target;
+    private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
+    private (int X, int Y, int Z) _selectionAnchor;
+    private ClipboardBlock[]? _clipboard;
+
+    private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
 
     public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
@@ -76,7 +81,8 @@ public sealed class ShipBuilderScene
 
         Ship = StarterShipFactory.Create(registry);
         Drone = new BlockStructure("Дрон", 9, 3, 5, registry);
-        Camera = new FreeCamera { Position = new Vector3(0f, 5f, 18f), Pitch = -0.25f };
+        Camera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
+        Camera.BeginOrbit(Ship.Transform.Position, 18f);
         SelectedBlock = registry.Buildable[0];
 
         BuildDrone();
@@ -88,8 +94,11 @@ public sealed class ShipBuilderScene
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         PrintStats();
 
+        Console.WriteLine("Редактор: ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
+        Console.WriteLine("Shift + СКМ — выбрать связанную группу того же типа; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
-            Console.WriteLine("Управление кораблём: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
+            Console.WriteLine("Полётный ввод пока отдельно: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
     }
 
     public BlockStructure Ship { get; }
@@ -144,9 +153,12 @@ public sealed class ShipBuilderScene
             }
         }
 
-        var (mouseX, mouseY) = input.ConsumeMouseDelta();
+        // Строительная камера всегда смотрит на центр корабля. ПКМ вращает её по орбите,
+        // колесо меняет дистанцию; WASD больше не используется для перемещения камеры.
+        Camera.SetOrbitTarget(Ship.Transform.Position);
+        var (mouseX, mouseY) = input.ConsumeOrbitDelta();
         Camera.Rotate(mouseX, mouseY);
-        Camera.Move(input.GetMoveDirection(), deltaSeconds);
+        Camera.Zoom(input.ConsumeZoomDelta());
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
         int selection = input.ConsumeBlockSelection();
@@ -168,20 +180,23 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
-        // Что находится под прицелом: ближайший блок среди всех структур.
+        // Луч из центра экрана определяет блок под курсором-прицелом.
         FindTarget();
 
-        // В сетевом режиме клиент только отправляет команды; локальное состояние меняется
-        // исключительно после получения снимка, сформированного авторитетным сервером.
-        if (input.ConsumeRemoveClick() && _targetStructure == Ship)
-        {
-            if (_networkClient is not null)
-                _networkClient.SendRemove(Camera.Position, Camera.Forward);
-            else if (GameShared.Systems.BlockConnectivitySystem.TryRemove(
-                Ship, Camera.Position, Camera.Forward, Reach, out _))
-                PrintStats();
-        }
+        if (input.ConsumeSelectClick(out bool selectGroup))
+            SelectTarget(selectGroup);
 
+        if (input.ConsumeCopySelection())
+            CopySelection();
+
+        if (input.ConsumeRemoveClick())
+            RemoveSelection();
+
+        if (input.ConsumePasteSelection())
+            PasteSelection();
+
+        // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
+        // чтобы ПКМ можно было использовать для вращения строительной камеры.
         if (input.ConsumePlaceClick() && _targetStructure == Ship)
         {
             if (_networkClient is not null)
@@ -407,18 +422,19 @@ public sealed class ShipBuilderScene
             float healthFraction = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
 
-            // Подсветка: блок под прицелом светлеет сильнее, блок без связи с мостиком слегка выбелен.
-            float tint = 0f;
-            if (!structure.IsConnected(x, y, z))
-                tint = 0.55f;
-            if (structure == _targetStructure && _target.X == x && _target.Y == y && _target.Z == z)
-                tint = 0.45f;
+            // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
+            bool selected = structure == Ship && _selectedBlocks.Contains((x, y, z));
+            bool targeted = structure == _targetStructure && _target.X == x && _target.Y == y && _target.Z == z;
+            float tint = !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
+            Vector3 blockColor = definition.Color * brightness;
+            if (selected)
+                blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
 
             var model = Matrix4x4.CreateTranslation(structure.CellToLocal(x, y, z)) * structureMatrix;
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(definition.Color * brightness, 1f),
+                Color = new Vector4(blockColor, 1f),
                 LightTint = new Vector4(lightInStructure, tint),
             });
         }
@@ -447,6 +463,181 @@ public sealed class ShipBuilderScene
                 _target = hit;
             }
         }
+    }
+
+    private void SelectTarget(bool selectConnectedGroup)
+    {
+        _selectedBlocks.Clear();
+        if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+        {
+            Console.WriteLine("Выделение снято.");
+            return;
+        }
+
+        _selectionAnchor = (_target.X, _target.Y, _target.Z);
+        ushort blockId = _target.Block.Id;
+        if (!selectConnectedGroup)
+        {
+            _selectedBlocks.Add(_selectionAnchor);
+            Console.WriteLine($"Выделен блок ({_target.X}, {_target.Y}, {_target.Z}).");
+            return;
+        }
+
+        var pending = new Queue<(int X, int Y, int Z)>();
+        pending.Enqueue(_selectionAnchor);
+        _selectedBlocks.Add(_selectionAnchor);
+
+        while (pending.Count > 0 && _selectedBlocks.Count <= BlockStructure.MaximumBatchPlacementCount)
+        {
+            var current = pending.Dequeue();
+            foreach (var next in NeighborsOf(current))
+            {
+                if (!Ship.Grid.IsInside(next.X, next.Y, next.Z)
+                    || Ship.Grid.GetBlock(next.X, next.Y, next.Z).Id != blockId
+                    || !_selectedBlocks.Add(next))
+                    continue;
+
+                pending.Enqueue(next);
+            }
+        }
+
+        if (_selectedBlocks.Count > BlockStructure.MaximumBatchPlacementCount)
+        {
+            _selectedBlocks.Clear();
+            _selectedBlocks.Add(_selectionAnchor);
+            Console.WriteLine("Группа слишком большая для одной пакетной операции; выделен только блок под прицелом.");
+            return;
+        }
+
+        Console.WriteLine($"Выделена группа: {_selectedBlocks.Count} блок(ов) типа {blockId}.");
+    }
+
+    private static IEnumerable<(int X, int Y, int Z)> NeighborsOf((int X, int Y, int Z) cell)
+    {
+        yield return (cell.X + 1, cell.Y, cell.Z);
+        yield return (cell.X - 1, cell.Y, cell.Z);
+        yield return (cell.X, cell.Y + 1, cell.Z);
+        yield return (cell.X, cell.Y - 1, cell.Z);
+        yield return (cell.X, cell.Y, cell.Z + 1);
+        yield return (cell.X, cell.Y, cell.Z - 1);
+    }
+
+    private void CopySelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу средней кнопкой мыши.");
+            return;
+        }
+
+        _clipboard = _selectedBlocks
+            .Where(cell => cell != Ship.Core)
+            .Select(cell =>
+            {
+                var block = Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z);
+                return new ClipboardBlock(
+                    cell.X - _selectionAnchor.X,
+                    cell.Y - _selectionAnchor.Y,
+                    cell.Z - _selectionAnchor.Z,
+                    block.Id);
+            })
+            .Where(block => block.BlockId != 0)
+            .ToArray();
+
+        Console.WriteLine(_clipboard.Length == 0
+            ? "В буфере нет копируемых блоков (ядро корабля копировать нельзя)."
+            : $"Скопировано блоков: {_clipboard.Length}. Наведи прицел на грань и нажми Ctrl+V.");
+    }
+
+    private void RemoveSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Нет выделенных блоков. Выбери блок средней кнопкой мыши.");
+            return;
+        }
+
+        BlockEdit[] edits = _selectedBlocks
+            .Where(cell => cell != Ship.Core && !Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir)
+            .Select(cell => new BlockEdit(cell.X, cell.Y, cell.Z, 0))
+            .ToArray();
+
+        if (edits.Length == 0)
+        {
+            Console.WriteLine("Ядро корабля нельзя удалить.");
+            return;
+        }
+
+        bool queued;
+        if (_networkClient is not null)
+        {
+            queued = _networkClient.SendBatchEdits(edits);
+        }
+        else
+        {
+            int removed = Ship.RemoveBlocks(
+                edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
+                notifyDestroyed: false);
+            GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
+            queued = removed > 0;
+            if (queued)
+                PrintStats();
+        }
+
+        if (queued)
+        {
+            _selectedBlocks.Clear();
+            Console.WriteLine($"Отправлено удаление блоков: {edits.Length}.");
+        }
+        else
+        {
+            Console.WriteLine("Не удалось удалить выделение: операция отклонена или соединение недоступно.");
+        }
+    }
+
+    private void PasteSelection()
+    {
+        if (_clipboard is not { Length: > 0 })
+        {
+            Console.WriteLine("Буфер обмена пуст.");
+            return;
+        }
+
+        if (_targetStructure != Ship)
+        {
+            Console.WriteLine("Для вставки наведи прицел на блок своего корабля.");
+            return;
+        }
+
+        int anchorX = _target.X + (int)_target.Normal.X;
+        int anchorY = _target.Y + (int)_target.Normal.Y;
+        int anchorZ = _target.Z + (int)_target.Normal.Z;
+        BlockEdit[] edits = _clipboard
+            .Select(block => new BlockEdit(
+                anchorX + block.X,
+                anchorY + block.Y,
+                anchorZ + block.Z,
+                block.BlockId))
+            .ToArray();
+
+        bool queued;
+        if (_networkClient is not null)
+        {
+            queued = _networkClient.SendBatchEdits(edits);
+        }
+        else
+        {
+            GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
+            queued = Ship.TryPlaceBlocks(edits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray());
+            if (queued)
+                PrintStats();
+        }
+
+        Console.WriteLine(queued
+            ? $"Отправлена вставка группы: {edits.Length} блок(ов)."
+            : "Вставка не выполнена: группа должна помещаться в пустые ячейки и соединяться с ядром.");
     }
 
     private void Fire()
