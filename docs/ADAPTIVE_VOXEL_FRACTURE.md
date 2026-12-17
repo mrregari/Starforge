@@ -23,7 +23,7 @@ Adaptive voxel fracture is a foundational part of Starforge's ship geometry mode
 - `Density`: mass per world-volume unit.
 - `Hardness`: divisor applied to incoming damage.
 - `IntegrityPerUnitVolume`: maximum integrity per world-volume unit.
-- `FractureThreshold`: fraction of a node's maximum integrity at which a hit starts subdividing that node.
+- `FractureThreshold`: fraction of maximum integrity that defines the reserve; subdivision starts when an impact would push the current leaf below that reserve.
 
 The threshold is a tuning parameter, not a universal material constant. Weapon energy, impact area, projectile type, and armor angle will be incorporated by the combat/impact layer before it calls this geometry primitive.
 
