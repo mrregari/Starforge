@@ -3,13 +3,14 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 5;
+    public const int Version = 6;
 }
 
 public static class NetworkMessageTypes
 {
     public const string PlaceBlock = "placeBlock";
     public const string RemoveBlock = "removeBlock";
+    public const string BatchEditBlocks = "batchEditBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -40,6 +41,19 @@ public sealed record ClientCommand(
     float DirectionY,
     float DirectionZ,
     ushort BlockId);
+
+/// <summary>Одно изменение ячейки: BlockId=0 означает удаление, ненулевой Id — установку.</summary>
+public readonly record struct BlockEdit(int X, int Y, int Z, ushort BlockId);
+
+/// <summary>Атомарная пакетная команда редактора для копирования/удаления группы блоков.</summary>
+public sealed record ClientBlockBatchCommand(string Type, long RequestId, BlockEdit[]? Edits)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.BatchEditBlocks
+        && RequestId > 0
+        && Edits is { Length: > 0 and <= 256 }
+        && (Edits.All(edit => edit.BlockId == 0) || Edits.All(edit => edit.BlockId != 0));
+}
 
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>
 public readonly record struct BlockState(int X, int Y, int Z, ushort BlockId, ushort Health);
