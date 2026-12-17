@@ -180,12 +180,61 @@ public class BlockStructure : SceneObject
         return true;
     }
 
-    /// <summary>Ищет блок на луче. Координаты результата это координаты ячейки сетки.</summary>
+    /// <summary>Ищет ближайшую поверхность, продолжая луч сквозь разрушенные области ячеек.</summary>
     public bool Raycast(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit hit)
     {
         hit = default;
-        return ToGridRay(worldOrigin, worldDirection, out var origin, out var direction)
-            && Grid.Raycast(origin, direction, reach, out hit);
+        if (!float.IsFinite(reach) || reach < 0f
+            || !ToGridRay(worldOrigin, worldDirection, out Vector3 origin, out Vector3 direction))
+            return false;
+
+        float travelled = 0f;
+        const float advanceEpsilon = 1e-4f;
+        while (travelled <= reach)
+        {
+            Vector3 rayOrigin = origin + direction * travelled;
+            float remaining = reach - travelled;
+            if (!Grid.Raycast(rayOrigin, direction, remaining, out BlockRaycastHit cellHit))
+                return false;
+
+            int index = Index(cellHit.X, cellHit.Y, cellHit.Z);
+            if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
+            {
+                hit = cellHit with
+                {
+                    Point = origin + direction * (travelled + cellHit.Distance),
+                    Distance = travelled + cellHit.Distance
+                };
+                return true;
+            }
+
+            Vector3 blockOrigin = rayOrigin - new Vector3(cellHit.X, cellHit.Y, cellHit.Z);
+            if (AdaptiveVoxelRaycast.TryRaycast(adaptive, blockOrigin, direction, remaining,
+                    out _, out Vector3 localNormal, out float localDistance))
+            {
+                float totalDistance = travelled + localDistance;
+                hit = new BlockRaycastHit(cellHit.X, cellHit.Y, cellHit.Z,
+                    origin + direction * totalDistance, localNormal, totalDistance, cellHit.Block);
+                return true;
+            }
+
+            float exitDistance = CellExitDistance(rayOrigin, direction, cellHit.X, cellHit.Y, cellHit.Z);
+            if (!float.IsFinite(exitDistance) || exitDistance < 0f)
+                return false;
+            travelled += MathF.Max(cellHit.Distance, exitDistance) + advanceEpsilon;
+        }
+        return false;
+    }
+
+    private static float CellExitDistance(Vector3 origin, Vector3 direction, int x, int y, int z)
+    {
+        float exitX = direction.X > 1e-8f ? (x + 1f - origin.X) / direction.X
+            : direction.X < -1e-8f ? (x - origin.X) / direction.X : float.PositiveInfinity;
+        float exitY = direction.Y > 1e-8f ? (y + 1f - origin.Y) / direction.Y
+            : direction.Y < -1e-8f ? (y - origin.Y) / direction.Y : float.PositiveInfinity;
+        float exitZ = direction.Z > 1e-8f ? (z + 1f - origin.Z) / direction.Z
+            : direction.Z < -1e-8f ? (z - origin.Z) / direction.Z : float.PositiveInfinity;
+        return MathF.Min(exitX, MathF.Min(exitY, exitZ));
     }
 
     /// <summary>Ставит блок на грань существующего блока, на которую смотрит луч. Блок получает полное здоровье.</summary>
