@@ -10,7 +10,7 @@ public sealed class AdaptiveVoxelMeshTests
     [Fact]
     public void SubdividedIntactBlock_EmitsOnlyOuterSurfaceQuads()
     {
-        var block = new AdaptiveVoxelBlock(Vector3.One, new VoxelMaterial(1f, 1f, 100f), maximumDepth: 1);
+        var block = new AdaptiveVoxelBlock(Vector3.One, new VoxelMaterial(1f, 1f, 100f), maximumDepth: 1, minimumFragmentSize: 0.5f);
         Assert.True(block.TrySplitAt(new Vector3(0.25f)));
         Mesh mesh = Assert.IsType<Mesh>(AdaptiveVoxelMeshBuilder.Build(block));
         Assert.Equal(24 * 4, mesh.VertexCount);
