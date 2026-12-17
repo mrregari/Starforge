@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using GameShared.Components;
 using GameShared.Networking;
 
 namespace Starforge.Client.Networking;
@@ -16,12 +17,13 @@ public sealed class TcpGameClient : IDisposable
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Channel<ClientCommand> _outgoing = Channel.CreateUnbounded<ClientCommand>(
+    private readonly Channel<object> _outgoing = Channel.CreateUnbounded<object>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentQueue<ServerMessage> _incoming = new();
     private readonly Task _sendTask;
     private readonly Task _receiveTask;
     private long _nextRequestId;
+    private long _nextShipInputSequence;
     private int _disconnectReported;
     private int _disposed;
 
@@ -84,6 +86,19 @@ public sealed class TcpGameClient : IDisposable
     public bool SendRemove(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.RemoveBlock, origin, direction, 0);
 
+    /// <summary>Отправляет серверу новое состояние органов управления кораблём.</summary>
+    public bool SendShipInput(ShipControlState input)
+    {
+        if (_shutdown.IsCancellationRequested || !input.IsValid)
+            return false;
+
+        var message = new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            Interlocked.Increment(ref _nextShipInputSequence),
+            input);
+        return _outgoing.Writer.TryWrite(message);
+    }
+
     public bool TryDequeueMessage(out ServerMessage message) =>
         _incoming.TryDequeue(out message!);
 
@@ -109,9 +124,9 @@ public sealed class TcpGameClient : IDisposable
     {
         try
         {
-            await foreach (var command in _outgoing.Reader.ReadAllAsync(cancellationToken))
+            await foreach (object message in _outgoing.Reader.ReadAllAsync(cancellationToken))
             {
-                string json = JsonSerializer.Serialize(command, JsonOptions);
+                string json = JsonSerializer.Serialize(message, message.GetType(), JsonOptions);
                 await _writer.WriteLineAsync(json);
                 await _writer.FlushAsync(cancellationToken);
             }

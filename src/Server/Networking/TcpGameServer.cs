@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using Engine.Entities;
 using Engine.Structures;
 using Engine.World;
+using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
 using GameShared.Systems;
@@ -127,7 +128,7 @@ public sealed class TcpGameServer(
             // Размещаем ECS-прокси рядом со стартовым кораблём, чтобы он не совпадал с его центральным блоком.
             scout.GetComponent<TransformComponent>().Position = new Vector3(8f, 0f, 0f);
             EntitySystemRunner systems = content.CreateSystemRunner();
-            connection = new ClientConnection(client, reader, writer, privateWorld, entities, systems);
+            connection = new ClientConnection(client, reader, writer, privateWorld, entities, systems, scout.Id);
             Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
 
             await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
@@ -146,6 +147,24 @@ public sealed class TcpGameServer(
                 {
                     Console.WriteLine($"Игрок {clientId} отключён: слишком длинная команда.");
                     break;
+                }
+
+                using JsonDocument document = JsonDocument.Parse(line);
+                if (!document.RootElement.TryGetProperty("type", out JsonElement typeElement)
+                    || typeElement.ValueKind != JsonValueKind.String)
+                    break;
+
+                string? messageType = typeElement.GetString();
+                if (messageType == NetworkMessageTypes.ShipInput)
+                {
+                    ClientShipInput? shipInput = JsonSerializer.Deserialize<ClientShipInput>(line, JsonOptions);
+                    if (shipInput is null)
+                        break;
+
+                    // Сетевой поток только помещает последний ввод в mailbox.
+                    // Компонент ECS будет изменён исключительно из главного потока симуляции.
+                    connection.TryQueueShipInput(shipInput);
+                    continue;
                 }
 
                 ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
@@ -200,6 +219,15 @@ public sealed class TcpGameServer(
         {
             try
             {
+                if (connection.TryTakeShipInput(out ShipControlState shipInput)
+                    && connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
+                    && controlledShip is not null
+                    && controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                    && control is not null)
+                {
+                    control.SetInput(shipInput);
+                }
+
                 connection.Systems.Update(connection.Entities, deltaSeconds);
                 connection.EntityReplicationElapsed += deltaSeconds;
 
@@ -482,6 +510,9 @@ public sealed class TcpGameServer(
                 SingleWriter = false
             });
         private readonly CancellationTokenSource _sendShutdown = new();
+        private readonly object _shipInputLock = new();
+        private ShipControlState? _pendingShipInput;
+        private long _lastShipInputSequence;
         private int _disposed;
 
         public ClientConnection(
@@ -490,7 +521,8 @@ public sealed class TcpGameServer(
             StreamWriter writer,
             BlockStructure world,
             EntityManager entities,
-            EntitySystemRunner systems)
+            EntitySystemRunner systems,
+            long controlledEntityId)
         {
             _client = client;
             _reader = reader;
@@ -498,6 +530,7 @@ public sealed class TcpGameServer(
             World = world;
             Entities = entities;
             Systems = systems;
+            ControlledEntityId = controlledEntityId;
             LastSentBlocks = new Block[world.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
         }
@@ -505,11 +538,44 @@ public sealed class TcpGameServer(
         public BlockStructure World { get; }
         public EntityManager Entities { get; }
         public EntitySystemRunner Systems { get; }
+        public long ControlledEntityId { get; }
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }
         public long EntityRevision { get; set; }
         public float EntityReplicationElapsed { get; set; }
         public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
+
+        public bool TryQueueShipInput(ClientShipInput message)
+        {
+            if (!message.IsValid)
+                return false;
+
+            lock (_shipInputLock)
+            {
+                if (message.Sequence <= _lastShipInputSequence)
+                    return false;
+
+                _lastShipInputSequence = message.Sequence;
+                _pendingShipInput = message.Input;
+                return true;
+            }
+        }
+
+        public bool TryTakeShipInput(out ShipControlState input)
+        {
+            lock (_shipInputLock)
+            {
+                if (_pendingShipInput is ShipControlState pending)
+                {
+                    input = pending;
+                    _pendingShipInput = null;
+                    return true;
+                }
+            }
+
+            input = ShipControlState.Neutral;
+            return false;
+        }
 
         public ValueTask SendAsync(ServerMessage message, CancellationToken cancellationToken) =>
             _outgoing.Writer.WriteAsync(message, cancellationToken);

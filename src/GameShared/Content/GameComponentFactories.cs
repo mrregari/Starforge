@@ -19,6 +19,7 @@ public static class GameComponentFactories
         registry.Register("transform", CreateTransform);
         registry.Register("shipBlock", CreateShipBlock);
         registry.Register("physics", CreatePhysics);
+        registry.Register("shipControl", CreateShipControl);
         configure?.Invoke(registry);
         return registry;
     }
@@ -57,6 +58,13 @@ public static class GameComponentFactories
         Vector3 angularVelocity = reader.ReadVector3("angularVelocity", Vector3.Zero);
         reader.ThrowIfUnknown();
         return new PhysicsComponent(mass, linearVelocity, angularVelocity);
+    }
+
+    private static ShipControlComponent CreateShipControl(IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("shipControl", properties);
+        reader.ThrowIfUnknown();
+        return new ShipControlComponent();
     }
 
     private sealed class PropertyReader(string componentType, IReadOnlyDictionary<string, string> properties)

@@ -9,6 +9,7 @@ using Engine.Ships;
 using Engine.Structures;
 using Engine.World;
 using Starforge.Client.Networking;
+using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
 
@@ -57,6 +58,7 @@ public sealed class ShipBuilderScene
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
+    private ShipControlState? _lastSentShipInput;
 
     private float _droneAngle;
     private float _inspectAngle;
@@ -85,6 +87,9 @@ public sealed class ShipBuilderScene
         Ship.Parameters.Set("Название", ParameterValue.Text("Первый корабль"));
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         PrintStats();
+
+        if (_networkClient is not null)
+            Console.WriteLine("Управление кораблём: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
     }
 
     public BlockStructure Ship { get; }
@@ -128,6 +133,16 @@ public sealed class ShipBuilderScene
             entity.Advance(deltaSeconds);
 
         ApplyNetworkMessages();
+
+        if (_networkClient is not null)
+        {
+            ShipControlState shipInput = input.GetShipControlState();
+            if (_lastSentShipInput != shipInput)
+            {
+                _networkClient.SendShipInput(shipInput);
+                _lastSentShipInput = shipInput;
+            }
+        }
 
         var (mouseX, mouseY) = input.ConsumeMouseDelta();
         Camera.Rotate(mouseX, mouseY);

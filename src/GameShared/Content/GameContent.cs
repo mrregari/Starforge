@@ -24,6 +24,7 @@ public sealed class GameContent(
     public EntitySystemRunner CreateSystemRunner()
     {
         var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
         runner.Add(new KinematicMovementSystem());
         return runner;
     }
