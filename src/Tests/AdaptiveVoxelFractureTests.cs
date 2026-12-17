@@ -77,7 +77,7 @@ public sealed class AdaptiveVoxelFractureTests
     [Fact]
     public void RepeatedSmallHitsEventuallyFractureTheAccumulatedDamageRegion()
     {
-        var block = new AdaptiveVoxelBlock(new Vector3(4f), StandardMaterial, maximumDepth: 3);
+        var block = new AdaptiveVoxelBlock(new Vector3(4f), StandardMaterial, maximumDepth: 3, minimumFragmentSize: 0.5f);
 
         for (int i = 0; i < 3; i++)
         {
@@ -304,9 +304,9 @@ public sealed class AdaptiveVoxelFractureTests
         {
             Assert.Equal(4f, leaf.WorldSize.X);
             Assert.Equal(1f, leaf.WorldSize.Y);
-            Assert.Equal(1f, leaf.WorldSize.Z);
+            Assert.Equal(0.5f, leaf.WorldSize.Z);
         });
-        Assert.Equal(4, block.LeafCount);
-        Assert.Equal(16f, block.RemainingSubdivisionBudget);
+        Assert.Equal(8, block.LeafCount);
+        Assert.Equal(8190, block.RemainingSubdivisionBudget);
     }
 }
