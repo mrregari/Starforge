@@ -19,7 +19,7 @@ public readonly record struct VoxelMaterial(
         && float.IsFinite(FractureThreshold) && FractureThreshold is > 0f and <= 1f;
 }
 
-/// <summary>A surviving leaf in an adaptive block's octree.</summary>
+/// <summary>A surviving leaf in an adaptive block's subdivision tree.</summary>
 public readonly record struct VoxelLeaf(
     Vector3 NormalizedMin,
     Vector3 NormalizedSize,
@@ -52,15 +52,19 @@ public readonly record struct VoxelDamageResult(
     bool IsDestroyed);
 
 /// <summary>
-/// A compact, lazily subdivided block. The root is one solid volume; only the branch hit by damage
-/// or explicitly selected by a builder is subdivided. Each split creates eight equal 3D octants.
-/// This is data, not an ECS entity per voxel.
+/// A compact, lazily subdivided block. Only the branch hit by damage or explicitly selected by a builder
+/// is expanded. Axes are split independently, so thin and non-uniform blocks do not get needlessly sliced
+/// along an axis that has already reached the minimum fragment size. This is data, not an ECS entity per voxel.
 /// </summary>
 public sealed class AdaptiveVoxelBlock
 {
     public const int MaximumSupportedDepth = 8;
     public const int MaximumSupportedNodeCount = 65_535;
-    private const float MinimumNormalizedVolume = 1e-12f;
+    public const int MaximumSupportedSubdivisionBudget = (MaximumSupportedNodeCount - 1) / 8;
+
+    private const byte SplitX = 1;
+    private const byte SplitY = 2;
+    private const byte SplitZ = 4;
 
     private sealed class Node(Vector3 min, Vector3 size, int depth, float maxIntegrity, float integrity)
     {
@@ -70,14 +74,21 @@ public sealed class AdaptiveVoxelBlock
         public float MaxIntegrity { get; } = maxIntegrity;
         public float Integrity { get; set; } = integrity;
         public bool Removed { get; set; }
+        public byte SplitMask { get; set; }
         public Node[]? Children { get; set; }
     }
 
     private readonly Node _root;
     private int _nodeCount = 1;
+    private int _remainingSubdivisionBudget;
 
-    public AdaptiveVoxelBlock(Vector3 size, VoxelMaterial material, int maximumDepth = -1,
-        int maximumNodeCount = MaximumSupportedNodeCount)
+    public AdaptiveVoxelBlock(
+        Vector3 size,
+        VoxelMaterial material,
+        int maximumDepth = -1,
+        int maximumNodeCount = MaximumSupportedNodeCount,
+        int maximumSubdivisionBudget = MaximumSupportedSubdivisionBudget,
+        float minimumFragmentSize = 1f)
     {
         if (!IsPositiveFinite(size.X) || !IsPositiveFinite(size.Y) || !IsPositiveFinite(size.Z))
             throw new ArgumentOutOfRangeException(nameof(size), "Block dimensions must be positive finite values.");
@@ -87,14 +98,25 @@ public sealed class AdaptiveVoxelBlock
             throw new ArgumentOutOfRangeException(nameof(maximumDepth));
         if (maximumNodeCount is < 1 or > MaximumSupportedNodeCount)
             throw new ArgumentOutOfRangeException(nameof(maximumNodeCount));
+        if (maximumSubdivisionBudget is < 0 or > MaximumSupportedSubdivisionBudget)
+            throw new ArgumentOutOfRangeException(nameof(maximumSubdivisionBudget));
+        if (!IsPositiveFinite(minimumFragmentSize))
+            throw new ArgumentOutOfRangeException(nameof(minimumFragmentSize));
 
         Size = size;
         Material = material;
-        // By default, stop at one-world-unit voxels. A caller may explicitly request finer detail.
-        float smallestDimension = Math.Min(size.X, Math.Min(size.Y, size.Z));
-        int naturalDepth = Math.Max(0, (int)MathF.Floor(MathF.Log2(smallestDimension)));
+        MinimumFragmentSize = minimumFragmentSize;
+
+        // The longest axis determines the safety depth. Individual axes stop splitting as soon
+        // as their own world-space size reaches MinimumFragmentSize.
+        float longestDimension = Math.Max(size.X, Math.Max(size.Y, size.Z));
+        int naturalDepth = Math.Max(0, (int)Math.Ceiling(Math.Log2(longestDimension / minimumFragmentSize)));
         MaximumDepth = maximumDepth < 0 ? Math.Min(naturalDepth, MaximumSupportedDepth) : maximumDepth;
+
         MaximumNodeCount = maximumNodeCount;
+        SubdivisionBudget = maximumSubdivisionBudget;
+        _remainingSubdivisionBudget = maximumSubdivisionBudget;
+
         float volume = size.X * size.Y * size.Z;
         float maxIntegrity = volume * material.IntegrityPerUnitVolume;
         if (!float.IsFinite(maxIntegrity) || maxIntegrity <= 0f)
@@ -106,8 +128,11 @@ public sealed class AdaptiveVoxelBlock
     /// <summary>Physical dimensions in world units.</summary>
     public Vector3 Size { get; }
     public VoxelMaterial Material { get; }
+    public float MinimumFragmentSize { get; }
     public int MaximumDepth { get; }
     public int MaximumNodeCount { get; }
+    public int SubdivisionBudget { get; }
+    public int RemainingSubdivisionBudget => _remainingSubdivisionBudget;
     public int NodeCount => _nodeCount;
     public float TotalVolume => Size.X * Size.Y * Size.Z;
     public float RemainingVolume => MeasureRemainingNormalizedVolume(_root) * TotalVolume;
@@ -136,8 +161,8 @@ public sealed class AdaptiveVoxelBlock
 
     /// <summary>
     /// Applies a localized impact. The hit point uses normalized block-local coordinates [0,1].
-    /// Damage is reduced by material hardness. If the impact would push a node below its remaining-strength
-    /// reserve, only that node is split and the impact continues down the hit branch.
+    /// Material hardness reduces effective damage. When a leaf crosses its fracture reserve, only
+    /// that leaf is subdivided and the impact continues into the child containing the hit point.
     /// </summary>
     public VoxelDamageResult ApplyDamage(Vector3 normalizedHitPoint, float incomingDamage)
     {
@@ -160,7 +185,7 @@ public sealed class AdaptiveVoxelBlock
 
     /// <summary>
     /// Manually subdivides the surviving leaf containing the given normalized point by one level.
-    /// Repeated calls can refine that region without touching its neighbors.
+    /// Repeated calls refine that region without touching its neighbors.
     /// </summary>
     public bool TrySplitAt(Vector3 normalizedPoint)
     {
@@ -208,7 +233,7 @@ public sealed class AdaptiveVoxelBlock
         {
             node.Removed = true;
             destroyedCount++;
-            destroyedNormalizedVolume += node.Size.X * node.Size.Y * node.Size.Z;
+            destroyedNormalizedVolume += NormalizedVolume(node.Size);
         }
     }
 
@@ -220,7 +245,7 @@ public sealed class AdaptiveVoxelBlock
         if (node.Children is { } children)
             return SplitLeafAt(children[GetChildIndex(node, point)], point);
 
-        if (node.Depth >= MaximumDepth || NormalizedVolume(node.Size) <= MinimumNormalizedVolume)
+        if (node.Depth >= MaximumDepth)
             return false;
 
         return Split(node);
@@ -228,36 +253,87 @@ public sealed class AdaptiveVoxelBlock
 
     private bool Split(Node node)
     {
-        if (node.Children is not null || node.Removed || _nodeCount > MaximumNodeCount - 8)
+        if (node.Children is not null || node.Removed || _remainingSubdivisionBudget <= 0)
             return false;
 
-        Vector3 half = node.Size * 0.5f;
-        float childMaxIntegrity = node.MaxIntegrity / 8f;
-        float childIntegrity = node.Integrity / 8f;
-        var children = new Node[8];
+        byte splitMask = GetSplitMask(node.Size);
+        if (splitMask == 0)
+            return false;
 
-        for (int z = 0; z < 2; z++)
-        for (int y = 0; y < 2; y++)
-        for (int x = 0; x < 2; x++)
+        int splitAxes =
+            ((splitMask & SplitX) != 0 ? 1 : 0)
+            + ((splitMask & SplitY) != 0 ? 1 : 0)
+            + ((splitMask & SplitZ) != 0 ? 1 : 0);
+        int childCount = 1 << splitAxes;
+
+        // The node budget is a hard allocation guard; the subdivision budget is the gameplay/detail reserve.
+        if (_nodeCount > MaximumNodeCount - childCount)
+            return false;
+
+        Vector3 childSize = new(
+            (splitMask & SplitX) != 0 ? node.Size.X * 0.5f : node.Size.X,
+            (splitMask & SplitY) != 0 ? node.Size.Y * 0.5f : node.Size.Y,
+            (splitMask & SplitZ) != 0 ? node.Size.Z * 0.5f : node.Size.Z);
+
+        var children = new Node[childCount];
+        float childMaxIntegrity = node.MaxIntegrity / childCount;
+        float childIntegrity = node.Integrity / childCount;
+
+        for (int childIndex = 0; childIndex < childCount; childIndex++)
         {
-            int index = x | (y << 1) | (z << 2);
-            var offset = new Vector3(x * half.X, y * half.Y, z * half.Z);
-            children[index] = new Node(node.Min + offset, half, node.Depth + 1, childMaxIntegrity, childIntegrity);
+            int bit = 0;
+            int x = 0, y = 0, z = 0;
+
+            if ((splitMask & SplitX) != 0) x = (childIndex >> bit++) & 1;
+            if ((splitMask & SplitY) != 0) y = (childIndex >> bit++) & 1;
+            if ((splitMask & SplitZ) != 0) z = (childIndex >> bit) & 1;
+
+            Vector3 offset = new(x * childSize.X, y * childSize.Y, z * childSize.Z);
+            children[childIndex] = new Node(
+                node.Min + offset,
+                childSize,
+                node.Depth + 1,
+                childMaxIntegrity,
+                childIntegrity);
         }
 
+        node.SplitMask = splitMask;
         node.Children = children;
         node.Integrity = 0f;
-        _nodeCount += 8;
+        _nodeCount += childCount;
+        _remainingSubdivisionBudget--;
         return true;
+    }
+
+    private byte GetSplitMask(Vector3 normalizedSize)
+    {
+        byte mask = 0;
+        if (normalizedSize.X * Size.X > MinimumFragmentSize) mask |= SplitX;
+        if (normalizedSize.Y * Size.Y > MinimumFragmentSize) mask |= SplitY;
+        if (normalizedSize.Z * Size.Z > MinimumFragmentSize) mask |= SplitZ;
+        return mask;
     }
 
     private static int GetChildIndex(Node node, Vector3 point)
     {
         Vector3 midpoint = node.Min + node.Size * 0.5f;
-        int x = point.X >= midpoint.X ? 1 : 0;
-        int y = point.Y >= midpoint.Y ? 1 : 0;
-        int z = point.Z >= midpoint.Z ? 1 : 0;
-        return x | (y << 1) | (z << 2);
+        int bit = 0;
+        int index = 0;
+
+        if ((node.SplitMask & SplitX) != 0)
+        {
+            if (point.X >= midpoint.X) index |= 1 << bit;
+            bit++;
+        }
+        if ((node.SplitMask & SplitY) != 0)
+        {
+            if (point.Y >= midpoint.Y) index |= 1 << bit;
+            bit++;
+        }
+        if ((node.SplitMask & SplitZ) != 0 && point.Z >= midpoint.Z)
+            index |= 1 << bit;
+
+        return index;
     }
 
     private void CollectLeaves(Node node, List<VoxelLeaf> leaves)
