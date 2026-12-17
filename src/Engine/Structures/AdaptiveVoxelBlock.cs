@@ -118,8 +118,8 @@ public sealed class AdaptiveVoxelBlock
 
     /// <summary>
     /// Applies a localized impact. The hit point uses normalized block-local coordinates [0,1].
-    /// Damage is reduced by material hardness. If it exceeds a node's fracture threshold, only the
-    /// impacted node is split and the same impact continues down that branch.
+    /// Damage is reduced by material hardness. If the impact would push a node below its remaining-strength
+    /// reserve, only that node is split and the impact continues down the hit branch.
     /// </summary>
     public VoxelDamageResult ApplyDamage(Vector3 normalizedHitPoint, float incomingDamage)
     {
