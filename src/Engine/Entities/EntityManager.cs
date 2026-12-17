@@ -1,0 +1,44 @@
+namespace Engine.Entities;
+
+/// <summary>
+/// Хранит сущности одного игрового мира и управляет их жизненным циклом.
+/// Операции рассчитаны на поток симуляции; синхронизацию между потоками обеспечивает вызывающая сторона.
+/// </summary>
+public sealed class EntityManager
+{
+    private readonly Dictionary<long, Entity> _entities = [];
+
+    /// <summary>Количество активных сущностей.</summary>
+    public int Count => _entities.Count;
+
+    /// <summary>Активные сущности. Коллекцию нельзя изменять через это свойство.</summary>
+    public IEnumerable<Entity> All => _entities.Values;
+
+    /// <summary>Создаёт сущность по прототипу и добавляет её в этот мир.</summary>
+    public Entity Spawn(EntityFactory factory, string prototypeId)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+
+        Entity entity = factory.Create(prototypeId);
+        if (!_entities.TryAdd(entity.Id, entity))
+            throw new InvalidOperationException($"Сущность с идентификатором {entity.Id} уже существует в этом мире.");
+
+        return entity;
+    }
+
+    /// <summary>Возвращает сущность по идентификатору или false, если она не существует в этом мире.</summary>
+    public bool TryGet(long entityId, out Entity? entity) =>
+        _entities.TryGetValue(entityId, out entity);
+
+    /// <summary>Возвращает сущность по идентификатору.</summary>
+    public Entity Get(long entityId) =>
+        _entities.TryGetValue(entityId, out Entity? entity)
+            ? entity
+            : throw new KeyNotFoundException($"Сущность {entityId} не найдена в этом мире.");
+
+    /// <summary>Удаляет сущность из мира. Возвращает false, если такой сущности нет.</summary>
+    public bool Remove(long entityId) => _entities.Remove(entityId);
+
+    /// <summary>Удаляет все сущности из мира.</summary>
+    public void Clear() => _entities.Clear();
+}
