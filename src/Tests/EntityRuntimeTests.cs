@@ -230,6 +230,22 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void ClientShipInput_RoundTripsThroughJson()
+    {
+        var message = new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            17,
+            new ShipControlState(1f, -0.5f, 0.25f, -1f));
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ClientShipInput restored = JsonSerializer.Deserialize<ClientShipInput>(json, options)!;
+
+        Assert.Equal(message, restored);
+        Assert.True(restored.IsValid);
+    }
+
+    [Fact]
     public void ShipControlComponent_RejectsInvalidInputAxes()
     {
         var control = new ShipControlComponent();
