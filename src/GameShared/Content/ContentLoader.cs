@@ -10,7 +10,9 @@ namespace GameShared.Content;
 /// </summary>
 public static class ContentLoader
 {
-    public static GameContent Load(string? contentRoot = null)
+    public static GameContent Load(
+        string? contentRoot = null,
+        Action<ComponentFactoryRegistry>? configureComponentFactories = null)
     {
         string root = contentRoot is null ? FindContentRoot() : Path.GetFullPath(contentRoot);
         string prototypesPath = Path.Combine(root, "Data", "Prototypes");
@@ -18,7 +20,7 @@ public static class ContentLoader
             throw new DirectoryNotFoundException($"Не найден каталог прототипов: {prototypesPath}");
 
         var prototypes = new PrototypeManager();
-        var componentFactories = GameComponentFactories.CreateDefault();
+        var componentFactories = GameComponentFactories.CreateDefault(configureComponentFactories);
         int baseCount = prototypes.LoadDirectory(prototypesPath, validate: componentFactories.ValidateAll);
         Console.WriteLine($"Прототипы: загружено файлов базовой игры: {baseCount}");
 
