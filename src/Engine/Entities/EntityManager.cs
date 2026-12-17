@@ -6,9 +6,12 @@ namespace Engine.Entities;
 /// Хранит сущности одного игрового мира и управляет их жизненным циклом.
 /// Операции рассчитаны на поток симуляции; синхронизацию между потоками обеспечивает вызывающая сторона.
 /// </summary>
-public sealed class EntityManager
+public sealed class EntityManager(EntityFactory factory)
 {
     private readonly Dictionary<long, Entity> _entities = [];
+
+    private readonly EntityFactory _factory =
+        factory ?? throw new ArgumentNullException(nameof(factory));
 
     /// <summary>Количество активных сущностей.</summary>
     public int Count => _entities.Count;
@@ -17,11 +20,9 @@ public sealed class EntityManager
     public IEnumerable<Entity> All => _entities.Values;
 
     /// <summary>Создаёт сущность по прототипу и добавляет её в этот мир.</summary>
-    public Entity Spawn(EntityFactory factory, string prototypeId)
+    public Entity Spawn(string prototypeId)
     {
-        ArgumentNullException.ThrowIfNull(factory);
-
-        Entity entity = factory.Create(prototypeId);
+        Entity entity = _factory.Create(prototypeId);
         if (!_entities.TryAdd(entity.Id, entity))
             throw new InvalidOperationException($"Сущность с идентификатором {entity.Id} уже существует в этом мире.");
 
