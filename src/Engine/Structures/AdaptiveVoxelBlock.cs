@@ -29,8 +29,14 @@ public readonly record struct VoxelLeaf(
     float MaxIntegrity)
 {
     public Vector3 NormalizedCenter => NormalizedMin + NormalizedSize * 0.5f;
-    public Vector3 WorldSize => NormalizedSize * BlockSize;
-    public Vector3 WorldCenter => NormalizedCenter * BlockSize;
+    public Vector3 WorldSize => new(
+        NormalizedSize.X * BlockSize.X,
+        NormalizedSize.Y * BlockSize.Y,
+        NormalizedSize.Z * BlockSize.Z);
+    public Vector3 WorldCenter => new(
+        NormalizedCenter.X * BlockSize.X,
+        NormalizedCenter.Y * BlockSize.Y,
+        NormalizedCenter.Z * BlockSize.Z);
     public float Volume => WorldSize.X * WorldSize.Y * WorldSize.Z;
     public float IntegrityRatio => MaxIntegrity > 0f ? Integrity / MaxIntegrity : 0f;
 }
@@ -165,7 +171,7 @@ public sealed class AdaptiveVoxelBlock
 
         if (node.Children is null
             && node.Depth < MaximumDepth
-            && damage >= node.MaxIntegrity * Material.FractureThreshold
+            && damage >= node.Integrity - node.MaxIntegrity * (1f - Material.FractureThreshold)
             && Split(node))
         {
             splitCount++;
