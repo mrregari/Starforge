@@ -208,7 +208,7 @@ public sealed class EntityRuntimeTests
 
 
     [Fact]
-    public void ShipControlSystem_ConvertsInputIntoServerAuthoritativeMovement()
+    public void ShipControlSystem_AppliesThrustAndAngularAcceleration()
     {
         var (prototypes, factories) = CreateContent();
         var manager = new EntityManager(new EntityFactory(prototypes, factories));
@@ -221,12 +221,38 @@ public sealed class EntityRuntimeTests
         runner.Add(new KinematicMovementSystem());
         runner.Update(manager, 0.5f);
 
+        PhysicsComponent physics = scout.GetComponent<PhysicsComponent>();
         TransformComponent transform = scout.GetComponent<TransformComponent>();
-        Assert.Equal(new Vector3(1f, 2f, -3f), transform.Position);
+
+        Assert.True(physics.LinearVelocity.Z < 0f);
+        Assert.InRange(MathF.Abs(physics.LinearVelocity.Z), 3f, ShipControlSystem.MaximumForwardSpeed);
+        Assert.True(physics.AngularVelocity.Y > 0f);
+        Assert.True(physics.AngularVelocity.Length() <= ShipControlSystem.MaximumAngularSpeed);
         Assert.NotEqual(Quaternion.Identity, transform.Rotation);
-        Assert.Equal(
-            new Vector3(0f, 0f, -ShipControlSystem.MaximumForwardSpeed),
-            scout.GetComponent<PhysicsComponent>().LinearVelocity);
+        Assert.True(transform.Position.Z < 3f);
+    }
+
+    [Fact]
+    public void ShipControlSystem_PreservesInertiaAfterInputIsReleased()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity scout = manager.Spawn("ship_scout");
+        ShipControlComponent control = scout.GetComponent<ShipControlComponent>();
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
+
+        control.SetInput(new ShipControlState(1f, 0f, 0f, 0f));
+        runner.Update(manager, 0.5f);
+        float speedWhileThrusting = scout.GetComponent<PhysicsComponent>().LinearVelocity.Length();
+
+        control.SetInput(ShipControlState.Neutral);
+        runner.Update(manager, 0.5f);
+        float speedAfterRelease = scout.GetComponent<PhysicsComponent>().LinearVelocity.Length();
+
+        Assert.True(speedAfterRelease > 0f);
+        Assert.True(speedAfterRelease < speedWhileThrusting);
     }
 
     [Fact]
