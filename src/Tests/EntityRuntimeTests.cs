@@ -83,6 +83,52 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntitySystemRunner_DefersSpawnAndRemoveUntilStepEnds()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
+        Entity? spawned = null;
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new MutatingEntitySystem(() =>
+        {
+            spawned = manager.Spawn("ship_scout");
+            Assert.False(manager.TryGet(spawned.Id, out _));
+            Assert.True(manager.Remove(initial.Id));
+            Assert.False(manager.TryGet(initial.Id, out _));
+            Assert.Single(manager.Query<TransformComponent, PhysicsComponent>());
+        }));
+
+        runner.Update(manager, 1f);
+
+        Assert.Equal(1, manager.Count);
+        Assert.False(manager.TryGet(initial.Id, out _));
+        Assert.NotNull(spawned);
+        Assert.Same(spawned, manager.Get(spawned!.Id));
+    }
+
+    [Fact]
+    public void EntitySystemRunner_AppliesDeferredChangesWhenSystemThrows()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        var runner = new EntitySystemRunner();
+        Entity? spawned = null;
+
+        runner.Add(new MutatingEntitySystem(() =>
+        {
+            spawned = manager.Spawn("ship_scout");
+            throw new InvalidOperationException("test failure");
+        }));
+
+        Assert.Throws<InvalidOperationException>(() => runner.Update(manager, 1f));
+        Assert.NotNull(spawned);
+        Assert.Same(spawned, manager.Get(spawned!.Id));
+        Assert.Equal(1, manager.Count);
+    }
+
+    [Fact]
     public void EntityManager_RejectsAbstractPrototypeAndRemovesEntities()
     {
         var (prototypes, factories) = CreateContent();
@@ -128,6 +174,11 @@ public sealed class EntityRuntimeTests
         var entity = new EntityFactory(prototypes, factories).Create("mod_entity");
 
         Assert.True(entity.HasComponent<MarkerComponent>());
+    }
+
+    private sealed class MutatingEntitySystem(Action action) : Engine.Entities.IEntitySystem
+    {
+        public void Update(EntityManager entities, float deltaSeconds) => action();
     }
 
     private sealed class MarkerComponent : IComponent { }
