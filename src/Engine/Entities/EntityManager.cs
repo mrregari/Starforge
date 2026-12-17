@@ -12,13 +12,14 @@ public sealed class EntityManager(EntityFactory factory)
     private readonly List<Entity> _pendingSpawns = [];
     private readonly HashSet<long> _pendingSpawnIds = [];
     private readonly HashSet<long> _pendingRemovals = [];
+    private int _pendingExistingRemovalCount;
     private bool _isUpdating;
 
     private readonly EntityFactory _factory =
         factory ?? throw new ArgumentNullException(nameof(factory));
 
     /// <summary>Количество активных сущностей (без ожидающих удаления).</summary>
-    public int Count => _entities.Count - _pendingRemovals.Count;
+    public int Count => _entities.Count - _pendingExistingRemovalCount;
 
     /// <summary>Активные сущности. Отложенные удаления не включаются.</summary>
     public IEnumerable<Entity> All
@@ -92,16 +93,19 @@ public sealed class EntityManager(EntityFactory factory)
         }
     }
 
-    /// <summary>Удаляет сущность из мира. Возвращает false, если такой сущности нет.</summary>
     /// <summary>
     /// Удаляет сущность. Во время шага симуляции удаление откладывается до его завершения,
     /// чтобы системы могли безопасно изменять состав мира во время Query.
     /// </summary>
     public bool Remove(long entityId)
     {
-        bool exists = _entities.ContainsKey(entityId) || _pendingSpawnIds.Contains(entityId);
+        bool existsInWorld = _entities.ContainsKey(entityId);
+        bool exists = existsInWorld || _pendingSpawnIds.Contains(entityId);
         if (!exists || !_pendingRemovals.Add(entityId))
             return false;
+
+        if (existsInWorld)
+            _pendingExistingRemovalCount++;
 
         if (!_isUpdating)
             ApplyPendingChanges();
@@ -119,6 +123,7 @@ public sealed class EntityManager(EntityFactory factory)
         _pendingSpawns.Clear();
         _pendingSpawnIds.Clear();
         _pendingRemovals.Clear();
+        _pendingExistingRemovalCount = 0;
     }
 
     internal void BeginSimulationStep()
@@ -158,5 +163,6 @@ public sealed class EntityManager(EntityFactory factory)
             _entities.Remove(entityId);
 
         _pendingRemovals.Clear();
+        _pendingExistingRemovalCount = 0;
     }
 }
