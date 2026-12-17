@@ -15,6 +15,7 @@ using Brutal.VulkanApi.Vma;
 using Engine;
 using GameShared.Content;
 using Starforge.Client;
+using Starforge.Client.Networking;
 
 if (!Glfw.Init())
 {
@@ -27,14 +28,14 @@ _ = Vulkan.GetInstanceProcAddr;
 
 try
 {
-    Run();
+    Run(args);
 }
 finally
 {
     Glfw.Terminate();
 }
 
-static unsafe void Run()
+static unsafe void Run(string[] args)
 {
     Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
     Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE); // Фиксированный размер окна пока избавляет от пересоздания swapchain.
@@ -170,6 +171,20 @@ static unsafe void Run()
 
     // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
     var content = ContentLoader.Load();
+    TcpGameClient? networkClient = null;
+    if (args.Length > 0)
+    {
+        if (args[0] != "--connect" || args.Length is < 2 or > 3)
+            throw new ArgumentException("Использование: Starforge.Client --connect <host> [port]");
+
+        var port = 7777;
+        if (args.Length == 3 && (!int.TryParse(args[2], out port) || port is < 1 or > 65535))
+            throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
+
+        networkClient = TcpGameClient.ConnectAsync(args[1], port, content.Hash)
+            .GetAwaiter().GetResult();
+    }
+    using var activeConnection = networkClient;
     var scene = new ShipBuilderScene(content.Blocks);
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 

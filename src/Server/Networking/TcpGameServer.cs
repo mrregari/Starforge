@@ -85,6 +85,13 @@ public sealed class TcpGameServer(IPAddress address, int port, string contentHas
                     Console.WriteLine($"Клиент подключён: {remote}");
                 else
                     Console.WriteLine($"Отклонено подключение {remote}: {message}");
+
+                if (!response.Accepted)
+                    return;
+
+                // После handshake держим TCP-соединение открытым для следующих этапов протокола.
+                timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                while (await reader.ReadLineAsync(serverToken) is not null) { }
             }
             catch (OperationCanceledException) when (!serverToken.IsCancellationRequested)
             {
