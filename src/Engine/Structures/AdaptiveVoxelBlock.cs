@@ -19,16 +19,19 @@ public readonly record struct VoxelMaterial(
         && float.IsFinite(FractureThreshold) && FractureThreshold is > 0f and <= 1f;
 }
 
-/// <summary>A surviving leaf in an adaptive block's octree, expressed in block-local normalized coordinates.</summary>
+/// <summary>A surviving leaf in an adaptive block's octree.</summary>
 public readonly record struct VoxelLeaf(
-    Vector3 Min,
-    Vector3 Size,
+    Vector3 NormalizedMin,
+    Vector3 NormalizedSize,
+    Vector3 BlockSize,
     int Depth,
     float Integrity,
     float MaxIntegrity)
 {
-    public Vector3 Center => Min + Size * 0.5f;
-    public float Volume => Size.X * Size.Y * Size.Z;
+    public Vector3 NormalizedCenter => NormalizedMin + NormalizedSize * 0.5f;
+    public Vector3 WorldSize => NormalizedSize * BlockSize;
+    public Vector3 WorldCenter => NormalizedCenter * BlockSize;
+    public float Volume => WorldSize.X * WorldSize.Y * WorldSize.Z;
     public float IntegrityRatio => MaxIntegrity > 0f ? Integrity / MaxIntegrity : 0f;
 }
 
@@ -50,7 +53,7 @@ public readonly record struct VoxelDamageResult(
 public sealed class AdaptiveVoxelBlock
 {
     public const int MaximumSupportedDepth = 8;
-    private const float MinimumVolume = 1e-12f;
+    private const float MinimumNormalizedVolume = 1e-12f;
 
     private sealed class Node(Vector3 min, Vector3 size, int depth, float maxIntegrity, float integrity)
     {
@@ -87,27 +90,16 @@ public sealed class AdaptiveVoxelBlock
 
     /// <summary>Physical dimensions in world units.</summary>
     public Vector3 Size { get; }
-
     public VoxelMaterial Material { get; }
-
     public int MaximumDepth { get; }
-
     public float TotalVolume => Size.X * Size.Y * Size.Z;
-
-    public float RemainingVolume => MeasureRemainingVolume(_root);
-
+    public float RemainingVolume => MeasureRemainingNormalizedVolume(_root) * TotalVolume;
     public float DestroyedVolume => Math.Max(0f, TotalVolume - RemainingVolume);
-
     public float MaxIntegrity => _root.MaxIntegrity;
-
     public float RemainingIntegrity => MeasureRemainingIntegrity(_root);
-
     public float Mass => RemainingVolume * Material.Density;
-
-    public bool IsDestroyed => _root.Removed || RemainingVolume <= MinimumVolume;
-
+    public bool IsDestroyed => RemainingVolume <= 0f;
     public int LeafCount => CountLeaves(_root);
-
     public int SplitNodeCount => CountSplitNodes(_root);
 
     /// <summary>
@@ -129,9 +121,9 @@ public sealed class AdaptiveVoxelBlock
 
         int splitCount = 0;
         int destroyedCount = 0;
-        float destroyedVolume = 0f;
-        ApplyDamage(_root, normalizedHitPoint, effectiveDamage, ref splitCount, ref destroyedCount, ref destroyedVolume);
-        return CreateResult(effectiveDamage, splitCount, destroyedVolume, destroyedCount);
+        float destroyedNormalizedVolume = 0f;
+        ApplyDamage(_root, normalizedHitPoint, effectiveDamage, ref splitCount, ref destroyedCount, ref destroyedNormalizedVolume);
+        return CreateResult(effectiveDamage, splitCount, destroyedNormalizedVolume * TotalVolume, destroyedCount);
     }
 
     /// <summary>
@@ -158,7 +150,7 @@ public sealed class AdaptiveVoxelBlock
         float damage,
         ref int splitCount,
         ref int destroyedCount,
-        ref float destroyedVolume)
+        ref float destroyedNormalizedVolume)
     {
         if (node.Removed)
             return;
@@ -174,7 +166,7 @@ public sealed class AdaptiveVoxelBlock
         if (node.Children is { } children)
         {
             int childIndex = GetChildIndex(node, point);
-            ApplyDamage(children[childIndex], point, damage, ref splitCount, ref destroyedCount, ref destroyedVolume);
+            ApplyDamage(children[childIndex], point, damage, ref splitCount, ref destroyedCount, ref destroyedNormalizedVolume);
             return;
         }
 
@@ -184,7 +176,7 @@ public sealed class AdaptiveVoxelBlock
         {
             node.Removed = true;
             destroyedCount++;
-            destroyedVolume += node.Size.X * node.Size.Y * node.Size.Z;
+            destroyedNormalizedVolume += node.Size.X * node.Size.Y * node.Size.Z;
         }
     }
 
@@ -196,7 +188,7 @@ public sealed class AdaptiveVoxelBlock
         if (node.Children is { } children)
             return SplitLeafAt(children[GetChildIndex(node, point)], point);
 
-        if (node.Depth >= MaximumDepth || node.Size.X * node.Size.Y * node.Size.Z <= MinimumVolume)
+        if (node.Depth >= MaximumDepth || NormalizedVolume(node.Size) <= MinimumNormalizedVolume)
             return false;
 
         Split(node);
@@ -235,14 +227,14 @@ public sealed class AdaptiveVoxelBlock
         return x | (y << 1) | (z << 2);
     }
 
-    private static void CollectLeaves(Node node, List<VoxelLeaf> leaves)
+    private void CollectLeaves(Node node, List<VoxelLeaf> leaves)
     {
         if (node.Removed)
             return;
 
         if (node.Children is not { } children)
         {
-            leaves.Add(new VoxelLeaf(node.Min, node.Size, node.Depth, node.Integrity, node.MaxIntegrity));
+            leaves.Add(new VoxelLeaf(node.Min, node.Size, Size, node.Depth, node.Integrity, node.MaxIntegrity));
             return;
         }
 
@@ -250,16 +242,16 @@ public sealed class AdaptiveVoxelBlock
             CollectLeaves(child, leaves);
     }
 
-    private static float MeasureRemainingVolume(Node node)
+    private static float MeasureRemainingNormalizedVolume(Node node)
     {
         if (node.Removed)
             return 0f;
         if (node.Children is not { } children)
-            return node.Size.X * node.Size.Y * node.Size.Z;
+            return NormalizedVolume(node.Size);
 
         float volume = 0f;
         foreach (Node child in children)
-            volume += MeasureRemainingVolume(child);
+            volume += MeasureRemainingNormalizedVolume(child);
         return volume;
     }
 
@@ -306,6 +298,8 @@ public sealed class AdaptiveVoxelBlock
         float destroyedVolume,
         int destroyedCount = 0) =>
         new(effectiveDamage, RemainingIntegrity, MaxIntegrity, splitCount, destroyedCount, destroyedVolume, IsDestroyed);
+
+    private static float NormalizedVolume(Vector3 size) => size.X * size.Y * size.Z;
 
     private static void ValidateHitPoint(Vector3 point)
     {
