@@ -116,7 +116,7 @@ public class BlockStructure : SceneObject
 
         int index = Index(x, y, z);
         _blockParameters.Remove(index); // старые параметры относились к прежнему блоку
-        _adaptiveBlocks[index] = CreateAdaptiveBlock(definition);
+        _adaptiveBlocks.Remove(index); // untouched blocks stay in the compact grid representation
         Recalculate();
         return true;
     }
@@ -201,7 +201,7 @@ public class BlockStructure : SceneObject
             || !Sandbox.TryPlace(origin, direction, reach, new Block(blockId, definition.MaxHealth), out placed))
             return false;
 
-        _adaptiveBlocks[Index(placed.X, placed.Y, placed.Z)] = CreateAdaptiveBlock(definition);
+        // Adaptive tree is allocated lazily on the first localized hit or builder subdivision.
         Recalculate();
         return true;
     }
