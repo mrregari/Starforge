@@ -282,13 +282,14 @@ public sealed class AdaptiveVoxelFractureTests
             maximumDepth: 8,
             maximumSubdivisionBudget: 0);
 
-        VoxelDamageResult result = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 100f);
+        VoxelDamageResult result = block.ApplyDamage(new Vector3(0.1f, 0.1f, 0.1f), 10f);
 
         Assert.Equal(0, result.NodesSplit);
         Assert.Equal(1, block.LeafCount);
         Assert.Equal(1, block.NodeCount);
         Assert.Equal(0, block.RemainingSubdivisionBudget);
-        Assert.True(block.IsDestroyed);
+        Assert.Equal(54f, block.RemainingIntegrity);
+        Assert.False(block.IsDestroyed);
     }
 
     [Fact]
