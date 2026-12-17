@@ -1,6 +1,6 @@
-﻿// Клиент Starforge: Vulkan-рендер песочницы (блоки, составной объект, свободная камера).
+﻿// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
 // Инициализация Vulkan, swapchain, шейдеры и цикл кадра построены по BRUTAL/samples/Demo/DemoVulkan.cs.
-// Логика мира и камеры лежит в Engine и Scene/SandboxScene.cs, ввод в Input/InputState.cs.
+// Логика мира и камеры лежит в Engine и Scene/ShipBuilderScene.cs, ввод в Input/InputState.cs.
 // Размер окна пока фиксирован: пересоздание swapchain будет добавлено отдельным этапом.
 
 using System.Diagnostics;
@@ -40,7 +40,7 @@ static unsafe void Run()
 
     // Окно объявлено первым, чтобы уничтожить его последним — после поверхности и графических ресурсов.
     using var window = Glfw.CreateWindow(
-        new GlfwWindow.CreateInfo { Title = "Starforge - песочница", Size = new int2(1280, 720) }
+        new GlfwWindow.CreateInfo { Title = "Starforge - стройка корабля", Size = new int2(1280, 720) }
     );
 
     // Ввод: события окна складываются в InputState, игровой код читает их оттуда.
@@ -167,8 +167,8 @@ static unsafe void Run()
         }
     );
 
-    // Сцена-песочница создаёт куб; один и тот же куб рисуется для каждого блока.
-    var scene = new SandboxScene();
+    // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
+    var scene = new ShipBuilderScene(ContentLoader.LoadBlocks());
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];

@@ -1,0 +1,10 @@
+id: block_engine
+parent: base_ship_block
+name: Двигатель
+components:
+  - type: shipBlock
+    properties:
+      mass: "2"
+      maxHealth: "20"
+      color: "0.95,0.55,0.15"
+      sortOrder: "20"

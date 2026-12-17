@@ -1,0 +1,10 @@
+id: block_hull
+parent: base_ship_block
+name: Корпус
+components:
+  - type: shipBlock
+    properties:
+      mass: "1"
+      maxHealth: "30"
+      color: "0.55,0.60,0.68"
+      sortOrder: "10"

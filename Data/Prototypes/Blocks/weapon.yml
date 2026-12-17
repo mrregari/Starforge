@@ -1,0 +1,10 @@
+id: block_weapon
+parent: base_ship_block
+name: Орудие
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "20"
+      color: "0.85,0.25,0.25"
+      sortOrder: "40"

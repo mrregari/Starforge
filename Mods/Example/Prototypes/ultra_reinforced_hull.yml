@@ -1,0 +1,10 @@
+id: example_ultra_reinforced_hull
+parent: block_hull
+name: Ультра Усиленный корпус
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "120"
+      color: "0.40,0.50,0.70"
+      sortOrder: "15"

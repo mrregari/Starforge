@@ -1,0 +1,17 @@
+id: base_ship_block
+abstract: true
+name: Базовый блок корабля
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: shipBlock
+    properties:
+      mass: "1"
+      maxHealth: "20"
+      isCore: "false"
+      buildable: "true"
+      color: "0.8,0.8,0.8"
+      sortOrder: "100"

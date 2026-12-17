@@ -20,6 +20,8 @@ public sealed class InputState
     private bool _removeClicked;
     private bool _placeClicked;
     private int _blockSelection;
+    private bool _toggleInspect;
+    private bool _fire;
 
     /// <summary>Вызывается из события OnKey окна.</summary>
     public void OnKey(GlfwKey key, GlfwKeyAction action)
@@ -27,6 +29,11 @@ public sealed class InputState
         if (action == GlfwKeyAction.Press)
         {
             _heldKeys.Add(key);
+
+            if (key == GlfwKey.R)
+                _toggleInspect = true;
+            else if (key == GlfwKey.F)
+                _fire = true;
 
             // Цифры 1-9 выбирают тип блока для установки.
             if (key >= GlfwKey.Number1 && key <= GlfwKey.Number9)
@@ -108,6 +115,22 @@ public sealed class InputState
     {
         int result = _blockSelection;
         _blockSelection = 0;
+        return result;
+    }
+
+    /// <summary>true один раз после нажатия R (включить или выключить вращение корабля для осмотра).</summary>
+    public bool ConsumeToggleInspect()
+    {
+        bool result = _toggleInspect;
+        _toggleInspect = false;
+        return result;
+    }
+
+    /// <summary>true один раз после нажатия F (выстрел: нанести урон блоку под прицелом).</summary>
+    public bool ConsumeFire()
+    {
+        bool result = _fire;
+        _fire = false;
         return result;
     }
 }

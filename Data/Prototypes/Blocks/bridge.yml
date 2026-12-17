@@ -1,0 +1,12 @@
+id: block_bridge
+parent: base_ship_block
+name: Мостик
+components:
+  - type: shipBlock
+    properties:
+      mass: "2"
+      maxHealth: "60"
+      isCore: "true"
+      buildable: "false"
+      color: "0.25,0.75,0.90"
+      sortOrder: "0"

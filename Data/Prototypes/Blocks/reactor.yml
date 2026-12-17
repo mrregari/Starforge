@@ -1,0 +1,10 @@
+id: block_reactor
+parent: base_ship_block
+name: Реактор
+components:
+  - type: shipBlock
+    properties:
+      mass: "3"
+      maxHealth: "15"
+      color: "0.30,0.80,0.40"
+      sortOrder: "30"
