@@ -121,6 +121,29 @@ public class BlockStructure : SceneObject
         return true;
     }
 
+    /// <summary>
+    /// Builder hook: subdivides only the selected surviving fragment inside one grid cell.
+    /// The operation consumes the same structure-wide reserve as impact-driven subdivision.
+    /// </summary>
+    public bool TrySubdivideBlockAt(int x, int y, int z, Vector3 normalizedPoint)
+    {
+        if (!Grid.IsInside(x, y, z) || Grid.GetBlock(x, y, z).IsAir)
+            return false;
+
+        int index = Index(x, y, z);
+        if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
+        {
+            BlockDefinition? definition = Registry.Find(Grid.GetBlock(x, y, z).Id);
+            if (definition is null)
+                return false;
+
+            adaptive = CreateAdaptiveBlock(definition);
+            _adaptiveBlocks[index] = adaptive;
+        }
+
+        return adaptive.TrySplitAt(normalizedPoint);
+    }
+
     /// <summary>Получает адаптивную геометрию блока для рендера, коллизий и отладки.</summary>
     public bool TryGetAdaptiveBlock(int x, int y, int z, out AdaptiveVoxelBlock adaptiveBlock)
     {
