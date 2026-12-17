@@ -11,7 +11,6 @@ public sealed class PrototypeManager
     private readonly IDeserializer _deserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .WithDuplicateKeyChecking()
-        .WithMaximumRecursion(64)
         .Build();
 
     public int Count => _documents.Count;
