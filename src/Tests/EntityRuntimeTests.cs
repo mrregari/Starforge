@@ -91,13 +91,13 @@ public sealed class EntityRuntimeTests
         Entity? spawned = null;
 
         var runner = new EntitySystemRunner();
-        runner.Add(new MutatingEntitySystem(() =>
+        runner.Add(new MutatingEntitySystem((world, entity) =>
         {
-            spawned = manager.Spawn("ship_scout");
-            Assert.False(manager.TryGet(spawned.Id, out _));
-            Assert.True(manager.Remove(initial.Id));
-            Assert.False(manager.TryGet(initial.Id, out _));
-            Assert.Empty(manager.Query<TransformComponent, PhysicsComponent>());
+            spawned = world.Spawn("ship_scout");
+            Assert.False(world.TryGet(spawned.Id, out _));
+            Assert.True(world.Remove(entity.Id));
+            Assert.False(world.TryGet(entity.Id, out _));
+            Assert.Empty(world.Query<TransformComponent, PhysicsComponent>());
         }));
 
         runner.Update(manager, 1f);
@@ -113,19 +113,21 @@ public sealed class EntityRuntimeTests
     {
         var (prototypes, factories) = CreateContent();
         var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity initial = manager.Spawn("ship_scout");
         var runner = new EntitySystemRunner();
         Entity? spawned = null;
 
-        runner.Add(new MutatingEntitySystem(() =>
+        runner.Add(new MutatingEntitySystem((world, _) =>
         {
-            spawned = manager.Spawn("ship_scout");
+            spawned = world.Spawn("ship_scout");
             throw new InvalidOperationException("test failure");
         }));
 
         Assert.Throws<InvalidOperationException>(() => runner.Update(manager, 1f));
         Assert.NotNull(spawned);
         Assert.Same(spawned, manager.Get(spawned!.Id));
-        Assert.Equal(1, manager.Count);
+        Assert.Equal(2, manager.Count);
+        Assert.Same(initial, manager.Get(initial.Id));
     }
 
     [Fact]
@@ -176,9 +178,13 @@ public sealed class EntityRuntimeTests
         Assert.True(entity.HasComponent<MarkerComponent>());
     }
 
-    private sealed class MutatingEntitySystem(Action action) : Engine.Entities.IEntitySystem
+    private sealed class MutatingEntitySystem(Action<EntityManager, Entity> action) : Engine.Entities.IEntitySystem
     {
-        public void Update(EntityManager entities, float deltaSeconds) => action();
+        public void Update(EntityManager entities, float deltaSeconds)
+        {
+            foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
+                action(entities, entity);
+        }
     }
 
     private sealed class MarkerComponent : IComponent { }
