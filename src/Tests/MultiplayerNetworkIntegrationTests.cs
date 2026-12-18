@@ -3,8 +3,10 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Engine.Structures;
+using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
+using GameShared.World;
 using Starforge.Server.Networking;
 using Xunit;
 
@@ -90,6 +92,85 @@ public sealed class MultiplayerNetworkIntegrationTests
                     ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true,
             NetworkTimeout);
         Assert.Equal(3, publishedGeometry.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+
+        // The second player can now move the published ship through server-authoritative
+        // input. The first client must receive a changed Transform through EntityDelta.
+        EntityTransformState initialSecondTransform =
+            secondEntities.Entities.Single(entity => entity.EntityId == secondEntityId);
+        await second.SendAsync(new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            Sequence: 1,
+            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f)));
+
+        ServerMessage movement = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity =>
+                    entity.EntityId == secondEntityId
+                    && entity.Position.Z < initialSecondTransform.Position.Z - 0.001f) == true,
+            NetworkTimeout);
+        EntityTransformState movedSecondTransform =
+            movement.Entities!.Single(entity => entity.EntityId == secondEntityId);
+        Assert.True(movedSecondTransform.Position.Z < initialSecondTransform.Position.Z);
+
+        // Both clients leave their private Builder rooms before a sector transition.
+        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
+        ServerMessage firstPublishResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage firstGeometryForSecond = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShips?.Any(ship =>
+                    ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
+            NetworkTimeout);
+        Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
+
+        // A logical sector transition changes interest membership, not local Transform.
+        await second.SendAsync(new ClientSectorTransition(
+            NetworkMessageTypes.ChangeSector,
+            RequestId: 77,
+            TargetX: 1,
+            TargetY: 0,
+            TargetZ: 0));
+
+        ServerMessage secondSectorSnapshot = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        Assert.True(secondSectorSnapshot.ControlledSector.HasValue);
+        Assert.Equal(new SectorCoordinates(1, 0, 0), secondSectorSnapshot.ControlledSector.Value);
+        Assert.Single(secondSectorSnapshot.Entities!);
+        ServerMessage secondSectorResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 77,
+            NetworkTimeout);
+        Assert.True(secondSectorResult.Accepted, secondSectorResult.Message);
+
+        ServerMessage leftOldSector = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemovedEntityIds?.Contains(secondEntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(secondEntityId, leftOldSector.RemovedEntityIds!);
+
+        await first.SendAsync(new ClientSectorTransition(
+            NetworkMessageTypes.ChangeSector,
+            RequestId: 78,
+            TargetX: 1,
+            TargetY: 0,
+            TargetZ: 0));
+
+        ServerMessage firstSectorSnapshot = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        Assert.Equal(new SectorCoordinates(1, 0, 0), firstSectorSnapshot.ControlledSector!.Value);
+        Assert.Equal(2, firstSectorSnapshot.Entities!.Length);
+        ServerMessage firstSectorResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 78,
+            NetworkTimeout);
+        Assert.True(firstSectorResult.Accepted, firstSectorResult.Message);
+
+        ServerMessage enteredNewInterestSet = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == firstEntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(enteredNewInterestSet.Entities!, entity => entity.EntityId == firstEntityId);
 
         // Closing the second socket removes its network entity from the first player's
         // interest set; the first player receives a despawn delta.
