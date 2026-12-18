@@ -438,7 +438,7 @@ public sealed class SectorPersistenceTests
         var stableDestinationManager = new SectorRuntimeManager(galaxy, content);
         SectorRuntime stableDestination = stableDestinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         SectorSnapshotService.Restore(decodedV4, stableDestination, content);
-        Assert.Equal(2, Assert.Single(stableDestination.Entities)
+        Assert.Equal(2, Assert.Single(stableDestination.Entities.All)
             .GetComponent<ShipStructureComponent>().Structure.Stats.BlockCount);
 
         BlockCellSnapshot[] legacyBlocks = currentStructure.Blocks
@@ -455,7 +455,7 @@ public sealed class SectorPersistenceTests
         var legacyDestinationManager = new SectorRuntimeManager(galaxy, content);
         SectorRuntime legacyDestination = legacyDestinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         SectorSnapshotService.Restore(decodedV3, legacyDestination, content);
-        Assert.Equal(2, Assert.Single(legacyDestination.Entities)
+        Assert.Equal(2, Assert.Single(legacyDestination.Entities.All)
             .GetComponent<ShipStructureComponent>().Structure.Stats.BlockCount);
     }
 
