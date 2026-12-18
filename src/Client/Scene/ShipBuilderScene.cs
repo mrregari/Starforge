@@ -485,6 +485,28 @@ public sealed class ShipBuilderScene
         if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
             SelectTarget(selectGroup, addToSelection);
 
+        bool undoClicked = input.ConsumeUndoBuilderEdit();
+        if (Mode == ClientGameMode.Builder && undoClicked)
+        {
+            bool queued = _networkClient is not null
+                ? _networkClient.SendBuilderHistory(redo: false)
+                : Ship.UndoBuilderEdit();
+            Console.WriteLine(queued
+                ? "Запрошена отмена последней строительной операции."
+                : "Отмена недоступна: история пуста или запрос не отправлен.");
+        }
+
+        bool redoClicked = input.ConsumeRedoBuilderEdit();
+        if (Mode == ClientGameMode.Builder && redoClicked)
+        {
+            bool queued = _networkClient is not null
+                ? _networkClient.SendBuilderHistory(redo: true)
+                : Ship.RedoBuilderEdit();
+            Console.WriteLine(queued
+                ? "Запрошен повтор строительной операции."
+                : "Повтор недоступен: история пуста или запрос не отправлен.");
+        }
+
         bool copyClicked = input.ConsumeCopySelection();
         if (Mode == ClientGameMode.Builder && copyClicked)
             CopySelection();
