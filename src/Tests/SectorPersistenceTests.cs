@@ -396,6 +396,23 @@ public sealed class SectorPersistenceTests
         Assert.Empty(destination.Entities.All);
     }
 
+    [Fact]
+    public void Capture_RejectsAdaptiveDamageUntilItsTreeHasAPersistenceCodec()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var manager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = runtime.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        Assert.True(structure.TrySubdivideBlockAt(
+            structure.Core.X, structure.Core.Y, structure.Core.Z, new Vector3(0.5f)));
+
+        Assert.Throws<NotSupportedException>(() => SectorSnapshotService.Capture(runtime));
+    }
+
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()
     {
         GameContent content = ContentLoader.Load();

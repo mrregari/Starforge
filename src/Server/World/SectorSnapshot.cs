@@ -291,8 +291,11 @@ public static class SectorSnapshotService
 
     private static ShipStructureSnapshot CaptureStructure(BlockStructure structure)
     {
-        if (structure.Grid.SizeX > 256 || structure.Grid.SizeY > 256 || structure.Grid.SizeZ > 256)
-            throw new InvalidDataException("Размер сетки корабля превышает лимит сохранения 256 ячеек на ось.");
+        if (structure.Grid.SizeX > 256 || structure.Grid.SizeY > 256 || structure.Grid.SizeZ > 256
+            || (long)structure.Grid.SizeX * structure.Grid.SizeY * structure.Grid.SizeZ > 1_000_000)
+            throw new InvalidDataException("Размер сетки корабля превышает лимит сохранения.");
+        if (structure.Stats.BlockCount is 0 or > 4096)
+            throw new InvalidDataException("Количество блоков корабля выходит за лимит сохранения 1..4096.");
 
         var blocks = new List<BlockCellSnapshot>(structure.Stats.BlockCount);
         for (int z = 0; z < structure.Grid.SizeZ; z++)
@@ -300,8 +303,15 @@ public static class SectorSnapshotService
         for (int x = 0; x < structure.Grid.SizeX; x++)
         {
             Block block = structure.Grid.GetBlock(x, y, z);
-            if (!block.IsAir)
-                blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health));
+            if (block.IsAir)
+                continue;
+
+            if (structure.TryGetAdaptiveBlock(x, y, z, out _)
+                || structure.TryGetBlockParameters(x, y, z, out _))
+                throw new NotSupportedException(
+                    "Сохранение адаптивных voxel-деревьев и индивидуальных параметров блоков ещё не реализовано.");
+
+            blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health));
         }
 
         return new ShipStructureSnapshot(
