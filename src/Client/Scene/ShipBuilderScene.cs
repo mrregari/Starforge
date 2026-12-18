@@ -104,6 +104,10 @@ public sealed class ShipBuilderScene
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
     private readonly HashSet<long> _selectedSpatialBlocks = [];
     private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
+    private SpatialBlockPlacement? _spatialGhostPreview;
+    private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
+    private Vector3 _spatialPlacementDimensions = Vector3.One;
+    private bool _spatialPlacementEnabled;
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
@@ -178,8 +182,15 @@ public sealed class ShipBuilderScene
     public int SelectedSpatialBlockCount => _selectedSpatialBlocks.Count;
     public bool HasSpatialTarget => IsSpatialTargetActive;
     public bool HasClipboard => _clipboard is { Length: > 0 };
-    public int GhostPreviewCount => _ghostPreview.Count;
-    public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
+    public int GhostPreviewCount => _ghostPreview.Count + (_spatialGhostPreview.HasValue ? 1 : 0);
+    public bool GhostPreviewValid => GhostPreviewCount > 0 && _ghostPreviewValid;
+    public bool SpatialPlacementEnabled => _spatialPlacementEnabled;
+    public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
+    public bool CanUseSpatialPlacement => Mode == ClientGameMode.Builder
+        && _networkClient is null
+        && SelectedBlock.CanResize;
+    public bool CanResizeSelectedSpatialBlock => TryGetSingleSelectedSpatialBlock(out SpatialBlock selected)
+        && RegistryCanResize(selected.Block.Id);
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
     public BlockRotationAxis RotationAxis => _rotationAxis;
@@ -221,8 +232,119 @@ public sealed class ShipBuilderScene
     public void SelectBlock(BlockDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        if (definition.Buildable && _registry.Buildable.Contains(definition))
-            SelectedBlock = definition;
+        if (!definition.Buildable || !_registry.Buildable.Contains(definition))
+            return;
+
+        SelectedBlock = definition;
+        _spatialPlacementEnabled = _spatialPlacementEnabled && CanUseSpatialPlacement;
+        _spatialPlacementDimensions = Vector3.Clamp(
+            _spatialPlacementDimensions,
+            definition.MinimumSize,
+            definition.MaximumSize);
+    }
+
+    public void SetSpatialPlacementEnabled(bool enabled)
+    {
+        if (enabled && !CanUseSpatialPlacement)
+        {
+            Console.WriteLine(_networkClient is not null
+                ? "Свободное размещение пока доступно только в локальной верфи; сетевые команды ещё не реализованы."
+                : "Выбранный тип блока не поддерживает произвольный размер.");
+            _spatialPlacementEnabled = false;
+            return;
+        }
+
+        _spatialPlacementEnabled = enabled;
+        ActiveTool = ShipBuilderTool.Place;
+        Console.WriteLine(enabled
+            ? $"Свободное размещение включено: {FormatDimensions(_spatialPlacementDimensions)} м."
+            : "Свободное размещение выключено.");
+    }
+
+    public bool TrySetSpatialPlacementDimensions(Vector3 dimensions)
+    {
+        if (!BlockDimensions.TryCreate(dimensions, out _))
+            return false;
+
+        _spatialPlacementDimensions = dimensions;
+        return true;
+    }
+
+    /// <summary>Изменяет габариты одного выбранного свободного блока, сохраняя контакт с опорной гранью.</summary>
+    public bool ResizeSelectedSpatialBlock(Vector3 dimensions)
+    {
+        if (_networkClient is not null || Mode != ClientGameMode.Builder
+            || !TryGetSingleSelectedSpatialBlock(out SpatialBlock selected))
+        {
+            Console.WriteLine("Для изменения размера выбери один свободный блок в локальной верфи.");
+            return false;
+        }
+
+        BlockDefinition? definition = _registry.Find(selected.Block.Id);
+        if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions))
+        {
+            Console.WriteLine("Размер не разрешён прототипом выбранного блока.");
+            return false;
+        }
+
+        if (!BlockDimensions.TryCreate(dimensions, out BlockDimensions newDimensions))
+            return false;
+
+        Vector3 newCenter = selected.Geometry.Center;
+        Vector3 supportDirection = Vector3.Zero;
+        float nearestSupport = float.PositiveInfinity;
+        foreach (SpatialBlock candidate in Ship.EnumerateSpatialBlocks())
+        {
+            if (candidate.InstanceId == selected.InstanceId
+                || !Ship.IsSpatialBlockConnected(candidate.InstanceId)
+                || !selected.Geometry.TouchesFace(candidate.Geometry))
+                continue;
+
+            float distance = Vector3.DistanceSquared(
+                selected.Geometry.Center,
+                candidate.Geometry.Center);
+            if (distance < nearestSupport)
+            {
+                nearestSupport = distance;
+                Vector3 localDelta = Vector3.Transform(
+                    candidate.Geometry.Center - selected.Geometry.Center,
+                    Quaternion.Inverse(selected.Geometry.Orientation));
+                Vector3 absolute = Vector3.Abs(localDelta);
+                if (absolute.X >= absolute.Y && absolute.X >= absolute.Z)
+                    supportDirection = new Vector3(MathF.Sign(localDelta.X), 0f, 0f);
+                else if (absolute.Y >= absolute.Z)
+                    supportDirection = new Vector3(0f, MathF.Sign(localDelta.Y), 0f);
+                else
+                    supportDirection = new Vector3(0f, 0f, MathF.Sign(localDelta.Z));
+            }
+        }
+
+        if (supportDirection != Vector3.Zero)
+        {
+            Vector3 oldHalf = selected.Geometry.Dimensions.Value * 0.5f;
+            Vector3 newHalf = dimensions * 0.5f;
+            float oldExtent = Vector3.Dot(Vector3.Abs(supportDirection), oldHalf);
+            float newExtent = Vector3.Dot(Vector3.Abs(supportDirection), newHalf);
+            Vector3 direction = Vector3.Transform(
+                supportDirection,
+                selected.Geometry.Orientation);
+            newCenter += direction * (oldExtent - newExtent);
+        }
+
+        var geometry = new BlockInstanceGeometry(
+            newCenter,
+            newDimensions,
+            selected.Geometry.Orientation);
+        if (!Ship.TrySetSpatialGeometry(selected.InstanceId, geometry))
+        {
+            Console.WriteLine("Изменение размера отклонено: блок пересекается с другими или теряет связь с конструкцией.");
+            return false;
+        }
+
+        _spatialPlacementDimensions = dimensions;
+        PrintStats();
+        Console.WriteLine($"Размер блока изменён: {FormatDimensions(dimensions)} м.");
+        return true;
     }
 
     public void ClearSelection()
@@ -414,7 +536,11 @@ public sealed class ShipBuilderScene
             switch (ActiveTool)
             {
                 case ShipBuilderTool.Place:
-                    if (_targetStructure == Ship && !IsSpatialTargetActive)
+                    if (_spatialPlacementEnabled)
+                    {
+                        PlaceSpatialBlockAtCursor();
+                    }
+                    else if (_targetStructure == Ship && !IsSpatialTargetActive)
                     {
                         if (_networkClient is not null)
                             _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
@@ -775,7 +901,10 @@ public sealed class ShipBuilderScene
         }
 
         if (Mode == ClientGameMode.Builder)
+        {
             AddGhostPreview(viewProjection, items);
+            AddSpatialGhostPreview(viewProjection, items);
+        }
 
         // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
         if (Mode == ClientGameMode.Gameplay)
@@ -1111,9 +1240,21 @@ public sealed class ShipBuilderScene
     private void UpdateGhostPreview(bool uiWantsMouse)
     {
         _ghostPreview.Clear();
+        _spatialGhostPreview = null;
         _ghostPreviewValid = false;
         if (Mode != ClientGameMode.Builder || uiWantsMouse)
             return;
+
+        if (ActiveTool == ShipBuilderTool.Place && _spatialPlacementEnabled)
+        {
+            if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
+                return;
+
+            _spatialGhostPreview = placement;
+            _singleSpatialPlacement[0] = placement;
+            _ghostPreviewValid = Ship.CanPlaceSpatialBlocks(_singleSpatialPlacement);
+            return;
+        }
 
         if (ActiveTool == ShipBuilderTool.Rotate)
         {
@@ -1204,6 +1345,28 @@ public sealed class ShipBuilderScene
                 MeshId = -1,
             });
         }
+    }
+
+    private void AddSpatialGhostPreview(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (_spatialGhostPreview is not SpatialBlockPlacement placement)
+            return;
+
+        Vector3 color = _ghostPreviewValid
+            ? new Vector3(0.18f, 0.95f, 0.42f)
+            : new Vector3(1f, 0.16f, 0.12f);
+        BlockInstanceGeometry geometry = placement.Geometry;
+        Matrix4x4 model = Matrix4x4.CreateScale(geometry.Dimensions.Value)
+            * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
+            * Matrix4x4.CreateTranslation(geometry.Center)
+            * Ship.WorldMatrix;
+        items.Add(new DrawItem
+        {
+            Mvp = model * viewProjection,
+            Color = new Vector4(color, 0.34f),
+            LightTint = new Vector4(LightDirection, 0.12f),
+            MeshId = -1,
+        });
     }
 
     private void MoveSelection()
@@ -1451,6 +1614,101 @@ public sealed class ShipBuilderScene
             : "Вставка не выполнена: группа должна помещаться в пустые ячейки и соединяться с ядром.");
     }
 
+    private bool TryCreateSpatialPlacement(out SpatialBlockPlacement placement)
+    {
+        placement = default;
+        if (_networkClient is not null || Mode != ClientGameMode.Builder
+            || !SelectedBlock.AllowsSize(_spatialPlacementDimensions)
+            || !BlockDimensions.TryCreate(_spatialPlacementDimensions, out BlockDimensions dimensions))
+            return false;
+
+        BlockInstanceGeometry targetGeometry;
+        Vector3 hitPoint;
+        Vector3 outwardNormal;
+        if (IsSpatialTargetActive)
+        {
+            if (_spatialTargetStructure != Ship
+                || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+                return false;
+
+            targetGeometry = _spatialTarget.Block.Geometry;
+            hitPoint = Vector3.Transform(_spatialTarget.Position, inverseWorld);
+            outwardNormal = Vector3.TransformNormal(_spatialTarget.Normal, inverseWorld);
+        }
+        else
+        {
+            if (_targetStructure != Ship
+                || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+                return false;
+
+            targetGeometry = new BlockInstanceGeometry(
+                Ship.CellToLocal(_target.X, _target.Y, _target.Z),
+                BlockDimensions.Unit,
+                Quaternion.Identity);
+            hitPoint = _target.Point;
+            outwardNormal = _target.Normal;
+        }
+
+        return SpatialBlockPlacementBuilder.TryCreateOnFace(
+            SelectedBlock.Id,
+            targetGeometry,
+            hitPoint,
+            outwardNormal,
+            dimensions,
+            out placement);
+    }
+
+    private void PlaceSpatialBlockAtCursor()
+    {
+        if (_networkClient is not null)
+        {
+            Console.WriteLine("Свободные блоки нельзя размещать в сетевом режиме до появления серверных команд.");
+            return;
+        }
+
+        if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
+        {
+            Console.WriteLine("Не удалось построить блок на выбранной грани: проверь наведение и размеры.");
+            return;
+        }
+
+        _singleSpatialPlacement[0] = placement;
+        if (!Ship.TryPlaceSpatialBlocks(_singleSpatialPlacement, out long[] instanceIds))
+        {
+            Console.WriteLine("Размещение отклонено: проверь пересечения и соединение блока с ядром.");
+            return;
+        }
+
+        _selectedBlocks.Clear();
+        _selectedSpatialBlocks.Clear();
+        foreach (long instanceId in instanceIds)
+            _selectedSpatialBlocks.Add(instanceId);
+
+        PrintStats();
+    }
+
+    private bool TryGetSingleSelectedSpatialBlock(out SpatialBlock block)
+    {
+        block = default;
+        if (_networkClient is not null
+            || _selectedBlocks.Count != 0
+            || _selectedSpatialBlocks.Count != 1)
+            return false;
+
+        long instanceId = _selectedSpatialBlocks.First();
+        return !Ship.IsLegacySpatialBlock(instanceId)
+            && Ship.TryGetSpatialBlock(instanceId, out block);
+    }
+
+    private bool RegistryCanResize(ushort blockId)
+    {
+        BlockDefinition? definition = _registry.Find(blockId);
+        return definition is not null && definition.CanResize;
+    }
+
+    private static string FormatDimensions(Vector3 dimensions) =>
+        $"{dimensions.X:0.##} × {dimensions.Y:0.##} × {dimensions.Z:0.##}";
+
     private void SetMode(ClientGameMode mode)
     {
         if (Mode == mode || _pendingModeChange.HasValue)
@@ -1556,6 +1814,8 @@ public sealed class ShipBuilderScene
         RefreshActiveStructures();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
+        _spatialPlacementEnabled = false;
+        _spatialGhostPreview = null;
         _clipboard = null;
         _targetStructure = null;
         _spatialTargetStructure = null;
