@@ -115,6 +115,73 @@ public sealed class BlockStructureFractureTests
     }
 
     [Fact]
+    public void RaycastDamage_HandlesPositiveAndNegativeFaceHitsAfterWorldTransform()
+    {
+        foreach (bool hitFromPositiveX in new[] { false, true })
+        {
+            var structure = CreateStructure(minimumFragmentSize: 0.5f);
+            structure.Transform.Position = new Vector3(12_345.67f, -9_876.54f, 4_321.23f);
+            structure.Transform.Rotation = Quaternion.CreateFromYawPitchRoll(0.73f, -0.19f, 0.31f);
+
+            Vector3 gridCenter = new(
+                structure.Grid.SizeX * 0.5f,
+                structure.Grid.SizeY * 0.5f,
+                structure.Grid.SizeZ * 0.5f);
+            Vector3 gridOrigin = hitFromPositiveX
+                ? new Vector3(4.25f, 0.1f, 0.1f)
+                : new Vector3(-1.25f, 0.1f, 0.1f);
+            Vector3 localOrigin = gridOrigin - gridCenter;
+            Vector3 localDirection = hitFromPositiveX ? -Vector3.UnitX : Vector3.UnitX;
+
+            Vector3 worldOrigin = Vector3.Transform(localOrigin, structure.WorldMatrix);
+            Vector3 worldDirection = Vector3.TransformNormal(localDirection, structure.WorldMatrix);
+
+            DamageOutcome outcome = structure.DamageBlockFromRay(
+                worldOrigin,
+                worldDirection,
+                reach: 10f,
+                amount: 20f,
+                out BlockRaycastHit hit);
+
+            Assert.Equal(DamageOutcome.Damaged, outcome);
+            Assert.Equal(hitFromPositiveX ? 2 : 0, hit.X);
+            Assert.True(structure.TryGetAdaptiveBlock(hit.X, hit.Y, hit.Z, out AdaptiveVoxelBlock adaptive));
+            Assert.True(adaptive.SplitNodeCount > 0);
+        }
+    }
+
+    [Fact]
+    public void BlockWorld_RaycastHitPointAlwaysRemainsInsideReportedCell()
+    {
+        var world = new BlockWorld(3, 3, 3);
+        Assert.True(world.SetBlock(1, 1, 1, new Block(1, 100)));
+        Vector3 target = new(1.5f);
+
+        Vector3[] directions =
+        [
+            Vector3.UnitX,
+            -Vector3.UnitX,
+            Vector3.UnitY,
+            -Vector3.UnitY,
+            Vector3.UnitZ,
+            -Vector3.UnitZ,
+            Vector3.Normalize(new Vector3(1f, 1f, 1f)),
+            Vector3.Normalize(new Vector3(-1f, 1f, -1f)),
+        ];
+
+        foreach (Vector3 direction in directions)
+        {
+            Vector3 origin = target - direction * 4f;
+            Assert.True(world.Raycast(origin, direction, 10f, out BlockRaycastHit hit));
+            Assert.Equal((1, 1, 1), (hit.X, hit.Y, hit.Z));
+
+            Assert.InRange(hit.Point.X, hit.X, hit.X + 1f);
+            Assert.InRange(hit.Point.Y, hit.Y, hit.Y + 1f);
+            Assert.InRange(hit.Point.Z, hit.Z, hit.Z + 1f);
+        }
+    }
+
+    [Fact]
     public void RepeatedHitInsideDestroyedFragment_IsIgnored()
     {
         var structure = CreateStructure(minimumFragmentSize: 0.5f);
