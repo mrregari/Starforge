@@ -323,8 +323,11 @@ public class BlockStructure : SceneObject
         // Grid legacy IDs are local implementation details and may differ between client and server.
         // Move any colliding legacy IDs out of the incoming server-owned ID set before replacing
         // freeform state, otherwise a perfectly valid server snapshot could be rejected on a client.
-        if (incomingIds.Count > 0)
-            _nextSpatialInstanceId = Math.Max(_nextSpatialInstanceId, incomingIds.Max());
+        int legacyIdCollisions = _legacySpatialIds.Count(incomingIds.Contains);
+        long nextLegacyId = Math.Max(_nextSpatialInstanceId, incomingIds.Count > 0 ? incomingIds.Max() : 0L);
+        if (nextLegacyId > long.MaxValue - 1L - legacyIdCollisions)
+            return false;
+        _nextSpatialInstanceId = nextLegacyId;
 
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate().Where(block => _legacySpatialIds.Contains(block.InstanceId)).ToArray())
         {
