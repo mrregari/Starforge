@@ -529,7 +529,7 @@ static unsafe void Run(string[] args)
         var now = clock.Elapsed.TotalSeconds;
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
-        scene.Update(input, deltaSeconds);
+        scene.Update(input, deltaSeconds, extent.Width, extent.Height);
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
