@@ -311,7 +311,21 @@ public sealed class TcpGameServer(
         ClientCommand command,
         CancellationToken cancellationToken)
     {
-        bool accepted = TryExecuteCommand(sender, command, out string message);
+        bool accepted;
+        string message;
+        try
+        {
+            accepted = TryExecuteCommand(sender, command, out message);
+        }
+        catch (ArgumentException exception)
+        {
+            // A malformed or numerically unstable client ray must reject that command,
+            // not tear down the entire player's TCP session.
+            accepted = false;
+            message = "Команда отклонена: некорректная точка попадания.";
+            Console.WriteLine($"Команда игрока отклонена из-за некорректных координат: {exception.Message}");
+        }
+
         if (accepted)
             sender.Revision++;
 

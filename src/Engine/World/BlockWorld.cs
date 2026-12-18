@@ -94,8 +94,17 @@ public sealed class BlockWorld
                 Block block = _blocks[ToIndex(x, y, z)];
                 if (!block.IsAir)
                 {
+                    // The DDA hit belongs to this cell. Floating-point accumulation can place
+                    // a face hit a few ULPs outside its closed bounds (for example 1.0000001).
+                    // Clamp only the reported point; cell selection and ray distance stay unchanged.
+                    Vector3 hitPoint = origin + direction * distance;
+                    hitPoint = Vector3.Clamp(
+                        hitPoint,
+                        new Vector3(x, y, z),
+                        new Vector3(x + 1f, y + 1f, z + 1f));
+
                     hit = new BlockRaycastHit(
-                        x, y, z, origin + direction * distance, normal, distance, block);
+                        x, y, z, hitPoint, normal, distance, block);
                     return true;
                 }
             }
