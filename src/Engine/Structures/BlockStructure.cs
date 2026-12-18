@@ -310,11 +310,14 @@ public class BlockStructure : SceneObject
 
         var incomingIds = new HashSet<long>();
         foreach (SpatialBlock replacement in replacements)
-            if (replacement.InstanceId <= 0 || !incomingIds.Add(replacement.InstanceId))
+            if (replacement.InstanceId <= 0
+                || replacement.InstanceId == long.MaxValue
+                || !incomingIds.Add(replacement.InstanceId))
                 return false;
 
         SynchronizeLegacyGrid();
-        if (_coreSpatialInstanceId == 0)
+        if (_coreSpatialInstanceId == 0
+            || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
             return false;
 
         // Grid legacy IDs are local implementation details and may differ between client and server.
