@@ -115,6 +115,21 @@ public sealed class TcpGameClient : IDisposable
         return _outgoing.Writer.TryWrite(new ClientModeChange(NetworkMessageTypes.ChangeMode, mode));
     }
 
+    /// <summary>Запрашивает серверный переход в соседний сектор.</summary>
+    public bool SendSectorTransition(int targetX, int targetY, int targetZ)
+    {
+        if (_shutdown.IsCancellationRequested)
+            return false;
+
+        var message = new ClientSectorTransition(
+            NetworkMessageTypes.ChangeSector,
+            Interlocked.Increment(ref _nextRequestId),
+            targetX,
+            targetY,
+            targetZ);
+        return message.IsValid && _outgoing.Writer.TryWrite(message);
+    }
+
     /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);
