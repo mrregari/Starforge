@@ -190,6 +190,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.ChangeSector)
+                {
+                    ClientSectorTransition? transition =
+                        JsonSerializer.Deserialize<ClientSectorTransition>(line, JsonOptions);
+                    if (transition is null || !transition.IsValid)
+                        break;
+
+                    await ProcessSectorTransitionAsync(connection, transition, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ShipInput)
                 {
                     ClientShipInput? shipInput = JsonSerializer.Deserialize<ClientShipInput>(line, JsonOptions);
@@ -332,6 +343,78 @@ public sealed class TcpGameServer(
                 }
             }
         }
+    }
+
+    private async Task ProcessSectorTransitionAsync(
+        ClientConnection sender,
+        ClientSectorTransition command,
+        CancellationToken cancellationToken)
+    {
+        string? rejection = null;
+        ServerMessage? snapshot = null;
+
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+            {
+                rejection = "Переход между секторами недоступен во время строительства.";
+            }
+            else if (!_gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                || ship is null
+                || !ship.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+                || transform is null)
+            {
+                rejection = "Управляемый корабль не найден.";
+            }
+            else if (!_sectors.TryGetSector(sender.ControlledEntityId, out SectorCoordinates currentSector))
+            {
+                rejection = "Текущий сектор корабля не зарегистрирован.";
+            }
+            else
+            {
+                var targetSector = new SectorCoordinates(
+                    command.TargetX,
+                    command.TargetY,
+                    command.TargetZ);
+
+                if (!SectorTransitionRules.TryCalculateDestination(
+                    transform.Position,
+                    currentSector,
+                    targetSector,
+                    out Vector3 destination))
+                {
+                    rejection = "Можно перейти только в один из шести соседних секторов.";
+                }
+                else
+                {
+                    transform.Position = destination;
+                    _sectors.Update(_gameplayEntities);
+
+                    // Полный снимок атомарно сбрасывает старый interest set клиента.
+                    // Остальные игроки увидят вход/выход корабля через обычный EntityDelta.
+                    snapshot = CreateEntitySnapshot(sender, _sectors);
+                }
+            }
+        }
+
+        if (rejection is not null)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: false,
+                Message: rejection,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        await sender.SendAsync(snapshot!, cancellationToken);
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: true,
+            Message: $"Корабль перешёл в сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).",
+            Revision: sender.Revision), cancellationToken);
     }
 
     private async Task ProcessModeChangeAsync(
