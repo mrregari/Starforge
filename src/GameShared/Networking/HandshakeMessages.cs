@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 9;
+    public const int Version = 10;
 }
 
 public static class NetworkMessageTypes
@@ -19,6 +19,7 @@ public static class NetworkMessageTypes
     public const string EntityDelta = "entityDelta";
     public const string ShipInput = "shipInput";
     public const string ChangeMode = "changeMode";
+    public const string ChangeSector = "changeSector";
     public const string DamageBlock = "damageBlock";
 }
 
@@ -34,6 +35,19 @@ public sealed record ClientModeChange(string Type, ClientGameMode Mode)
 {
     public bool IsValid => Type == NetworkMessageTypes.ChangeMode
         && Mode is ClientGameMode.Gameplay or ClientGameMode.Builder;
+}
+
+/// <summary>Запрос на переход корабля в соседний сектор.</summary>
+public sealed record ClientSectorTransition(
+    string Type,
+    long RequestId,
+    int TargetX,
+    int TargetY,
+    int TargetZ)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.ChangeSector
+        && RequestId > 0;
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
