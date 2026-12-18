@@ -49,23 +49,28 @@ public sealed class SectorRuntime
 }
 
 /// <summary>
-/// Создаёт SectorRuntime по требованию и отслеживает активность секторов.
-/// Runtime неактивных секторов пока остаются в памяти: их сохранение и выгрузка
-/// будут добавлены отдельным этапом вместе с persistence.
-/// Все операции жизненного цикла вызываются под серверной блокировкой симуляции.
+/// Создаёт SectorRuntime по требованию, восстанавливает его из зашифрованного snapshot
+/// и выгружает неактивные runtime только после успешного сохранения.
+/// Все операции с реестром и ECS вызываются под серверной блокировкой симуляции.
 /// </summary>
 public sealed class SectorRuntimeManager
 {
     private readonly GalaxyRegistry _galaxy;
     private readonly GameContent _content;
+    private readonly FileSectorSnapshotStore? _snapshotStore;
     private readonly Dictionary<SectorId, SectorRuntime> _runtimes = [];
 
-    public SectorRuntimeManager(GalaxyRegistry galaxy, GameContent content)
+    public SectorRuntimeManager(
+        GalaxyRegistry galaxy,
+        GameContent content,
+        FileSectorSnapshotStore? snapshotStore = null)
     {
         _galaxy = galaxy ?? throw new ArgumentNullException(nameof(galaxy));
         _content = content ?? throw new ArgumentNullException(nameof(content));
+        _snapshotStore = snapshotStore;
     }
 
+    public bool PersistenceEnabled => _snapshotStore is not null;
     public int LoadedRuntimeCount => _runtimes.Count;
 
     public int ActiveRuntimeCount
@@ -97,7 +102,11 @@ public sealed class SectorRuntimeManager
 
     public IEnumerable<SectorRuntime> LoadedRuntimes => _runtimes.Values;
 
-    /// <summary>Возвращает загруженный runtime или создаёт его для зарегистрированного сектора.</summary>
+    /// <summary>
+    /// Возвращает загруженный runtime или создаёт его для зарегистрированного сектора.
+    /// При включённом persistence сначала полностью проверяет и восстанавливает snapshot.
+    /// Ошибка загрузки не заменяется пустым сектором, чтобы не скрыть повреждение сохранения.
+    /// </summary>
     public SectorRuntime GetOrCreate(SectorId id)
     {
         if (!_galaxy.TryGet(id, out SectorDescriptor? descriptor) || descriptor is null)
@@ -107,12 +116,64 @@ public sealed class SectorRuntimeManager
             return existing;
 
         var runtime = new SectorRuntime(descriptor, _content);
+        if (_snapshotStore is not null)
+        {
+            SectorSnapshot? snapshot = _snapshotStore.LoadAsync(id).GetAwaiter().GetResult();
+            if (snapshot is not null)
+                SectorSnapshotService.Restore(snapshot, runtime, _content);
+        }
+
         _runtimes.Add(id, runtime);
         return runtime;
     }
 
     public bool TryGet(SectorId id, out SectorRuntime? runtime) =>
         _runtimes.TryGetValue(id, out runtime);
+
+    /// <summary>Создаёт неизменяемые снимки всех загруженных секторов под блокировкой симуляции.</summary>
+    public SectorSnapshot[] CaptureSnapshots() =>
+        _runtimes.Values
+            .OrderBy(runtime => runtime.Id.Value)
+            .Select(SectorSnapshotService.Capture)
+            .ToArray();
+
+    /// <summary>Сохраняет переданные снимки; без настроенного хранилища операция запрещена.</summary>
+    public async Task SaveSnapshotsAsync(
+        IReadOnlyList<SectorSnapshot> snapshots,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        if (_snapshotStore is null)
+            throw new InvalidOperationException("Хранилище снимков секторов не настроено.");
+
+        foreach (SectorSnapshot snapshot in snapshots)
+            await _snapshotStore.SaveAsync(snapshot, cancellationToken);
+    }
+
+    /// <summary>Выгружает только существующие неактивные runtime; вызывающий отвечает за успешный save.</summary>
+    public int UnloadInactive(IEnumerable<SectorId> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        int unloaded = 0;
+        foreach (SectorId id in candidates.Distinct())
+        {
+            if (_runtimes.TryGetValue(id, out SectorRuntime? runtime)
+                && !runtime.IsActive
+                && _runtimes.Remove(id))
+            {
+                unloaded++;
+            }
+        }
+
+        return unloaded;
+    }
+
+    public bool TryGet(SectorId id, out SectorRuntime? runtime, out bool isActive)
+    {
+        bool found = _runtimes.TryGetValue(id, out runtime);
+        isActive = found && runtime!.IsActive;
+        return found;
+    }
 
     public void AttachPlayer(SectorRuntime runtime)
     {
