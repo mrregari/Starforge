@@ -16,8 +16,8 @@ using GameShared.Systems;
 namespace Starforge.Server.Networking;
 
 /// <summary>
-/// Авторитетный TCP-сервер. Игровое пространство и личная строительная комната хранятся отдельно
-/// для каждой сессии; команды одного игрока не изменяют состояние другой сессии.
+/// Авторитетный TCP-сервер. ECS-игровое пространство общее для подключённых игроков,
+/// а блочная модель и строительная комната пока остаются отдельными для каждой сессии.
 /// </summary>
 public sealed class TcpGameServer(
     IPAddress address,
@@ -34,6 +34,10 @@ public sealed class TcpGameServer(
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
+    private readonly object _simulationLock = new();
+    private EntityManager _gameplayEntities = null!;
+    private EntitySystemRunner _gameplaySystems = null!;
+    private float _entityReplicationElapsed;
     private long _nextClientId;
     private Task? _acceptTask;
 
@@ -44,6 +48,8 @@ public sealed class TcpGameServer(
 
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(createSandbox);
+        _gameplayEntities = content.CreateEntityManager();
+        _gameplaySystems = content.CreateSystemRunner();
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
         Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
@@ -120,24 +126,34 @@ public sealed class TcpGameServer(
 
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
 
-            // Важно: фабрика вызывается для каждого подключения отдельно.
-            // Никакая другая сессия не получает ссылку на эту структуру.
-            // Игровое пространство и строительная комната — разные экземпляры состояния.
-            // Строительная комната остаётся личной; игровой мир пока создаётся на сессию
-            // и будет переведён в общий секторный мир отдельным сетевым этапом.
+            // Строительная комната и блочная модель корабля пока индивидуальны.
+            // ECS-сущности находятся в общем авторитетном игровом мире.
             BlockStructure gameplayWorld = createSandbox();
             BlockStructure builderWorld = createSandbox();
-            EntityManager entities = content.CreateEntityManager();
-            Entity scout = entities.Spawn("ship_scout");
-            // ECS-сущность и блочная модель представляют один управляемый корабль.
-            scout.GetComponent<TransformComponent>().Position = Vector3.Zero;
-            EntitySystemRunner systems = content.CreateSystemRunner();
-            connection = new ClientConnection(client, reader, writer, gameplayWorld, builderWorld, entities, systems, scout.Id);
-            Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
 
-            await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
-            await connection.SendAsync(CreateEntitySnapshot(connection), serverToken);
-            _clients[clientId] = connection;
+            Entity scout;
+            lock (_simulationLock)
+            {
+                scout = _gameplayEntities.Spawn("ship_scout");
+                scout.GetComponent<TransformComponent>().Position =
+                    new Vector3((clientId - 1) * 6f, 0f, 0f);
+
+                connection = new ClientConnection(
+                    client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
+
+                // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
+                // видимым общему циклу репликации — так delta не обгонит его snapshot.
+                if (!connection.TryQueueSend(CreateWorldSnapshot(connection))
+                    || !connection.TryQueueSend(CreateEntitySnapshot(connection)))
+                {
+                    throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
+                }
+
+                if (!_clients.TryAdd(clientId, connection))
+                    throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
+            }
+
+            Console.WriteLine($"Игрок {clientId}: в общий ECS-мир добавлен корабль {scout.PrototypeId} #{scout.Id}.");
 
             Console.WriteLine($"Игрок {clientId} подключён ({remote}). Личная песочница открыта.");
 
@@ -218,10 +234,18 @@ public sealed class TcpGameServer(
         }
         finally
         {
-            _clients.TryRemove(clientId, out _);
-            if (connection is not null)
-                connection.Dispose();
-            else
+            lock (_simulationLock)
+            {
+                _clients.TryRemove(clientId, out _);
+                if (connection is not null)
+                {
+                    // Удаление сущности будет видно остальным клиентам как EntityDelta.
+                    _gameplayEntities.Remove(connection.ControlledEntityId);
+                    connection.Dispose();
+                }
+            }
+
+            if (connection is null)
             {
                 writer?.Dispose();
                 reader?.Dispose();
@@ -229,58 +253,76 @@ public sealed class TcpGameServer(
             }
 
             _clientTasks.TryRemove(clientId, out _);
-            Console.WriteLine($"Личная песочница игрока {clientId} закрыта.");
+            Console.WriteLine($"Сессия игрока {clientId} закрыта; корабль удалён из общего мира.");
         }
     }
 
-    /// <summary>Обновляет ECS и отправляет изменившиеся Transform с частотой 20 Гц.</summary>
+    /// <summary>Один общий шаг ECS-мира и репликация его Transform всем подключённым клиентам.</summary>
     public void Update(float deltaSeconds)
     {
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
 
-        foreach (ClientConnection connection in _clients.Values)
+        lock (_simulationLock)
         {
-            try
+            ClientConnection[] connections = _clients.Values.ToArray();
+            if (connections.Length == 0)
+                return;
+
+            foreach (ClientConnection connection in connections)
             {
-                if (connection.IsBuilderMode)
+                if (!_gameplayEntities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
+                    || controlledShip is null
+                    || !controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                    || control is null)
                 {
-                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? builderShip)
-                        && builderShip is not null
-                        && builderShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? builderControl)
-                        && builderControl is not null)
-                        builderControl.SetInput(ShipControlState.Neutral);
                     continue;
                 }
 
-                if (connection.TryTakeShipInput(out ShipControlState shipInput)
-                    && connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
-                    && controlledShip is not null
-                    && controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
-                    && control is not null)
+                if (connection.IsBuilderMode)
+                {
+                    control.SetInput(ShipControlState.Neutral);
+                }
+                else if (connection.TryTakeShipInput(out ShipControlState shipInput))
                 {
                     control.SetInput(shipInput);
                 }
+            }
 
-                connection.Systems.Update(connection.Entities, deltaSeconds);
-                connection.EntityReplicationElapsed += deltaSeconds;
-
-                if (connection.EntityReplicationElapsed < EntityReplicationIntervalSeconds)
-                    continue;
-
-                // За один server tick отправляем только последнее состояние, не копя устаревшие кадры.
-                connection.EntityReplicationElapsed %= EntityReplicationIntervalSeconds;
-                ServerMessage? delta = CreateEntityDelta(connection);
-                if (delta is not null && !connection.TryQueueSend(delta))
-                {
-                    Console.WriteLine("ECS-сессия отключена: очередь отправки переполнена.");
-                    connection.Dispose();
-                }
+            try
+            {
+                // Симуляция общего мира выполняется ровно один раз за server tick,
+                // независимо от количества подключённых игроков.
+                _gameplaySystems.Update(_gameplayEntities, deltaSeconds);
             }
             catch (Exception exception)
             {
-                Console.WriteLine($"ECS-сессия отключена из-за ошибки симуляции: {exception}");
-                connection.Dispose();
+                Console.WriteLine($"Ошибка общей ECS-симуляции: {exception}");
+                return;
+            }
+
+            _entityReplicationElapsed += deltaSeconds;
+            if (_entityReplicationElapsed < EntityReplicationIntervalSeconds)
+                return;
+
+            // Не накапливаем устаревшие состояния: каждому клиенту отправляем актуальный delta.
+            _entityReplicationElapsed %= EntityReplicationIntervalSeconds;
+            foreach (ClientConnection connection in connections)
+            {
+                try
+                {
+                    ServerMessage? delta = CreateEntityDelta(connection);
+                    if (delta is not null && !connection.TryQueueSend(delta))
+                    {
+                        Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
+                        connection.Dispose();
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"Ошибка репликации ECS для клиента: {exception}");
+                    connection.Dispose();
+                }
             }
         }
     }
@@ -291,10 +333,13 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool builderMode = command.Mode == ClientGameMode.Builder;
-        if (sender.IsBuilderMode == builderMode)
-            return;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode == builderMode)
+                return;
 
-        sender.IsBuilderMode = builderMode;
+            sender.IsBuilderMode = builderMode;
+        }
         sender.Revision++;
         await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
         await sender.SendAsync(new ServerMessage(
@@ -549,7 +594,8 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.EntitySnapshot,
             EntityRevision: connection.EntityRevision,
             Entities: states.ToArray(),
-            RemovedEntityIds: Array.Empty<long>());
+            RemovedEntityIds: Array.Empty<long>(),
+            ControlledEntityId: connection.ControlledEntityId);
     }
 
     private static ServerMessage? CreateEntityDelta(ClientConnection connection)
@@ -720,7 +766,6 @@ public sealed class TcpGameServer(
             BlockStructure gameplayWorld,
             BlockStructure builderWorld,
             EntityManager entities,
-            EntitySystemRunner systems,
             long controlledEntityId)
         {
             _client = client;
@@ -730,7 +775,6 @@ public sealed class TcpGameServer(
             BuilderWorld = builderWorld;
             IsBuilderMode = true;
             Entities = entities;
-            Systems = systems;
             ControlledEntityId = controlledEntityId;
             LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
@@ -741,12 +785,10 @@ public sealed class TcpGameServer(
         public bool IsBuilderMode { get; set; }
         public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
         public EntityManager Entities { get; }
-        public EntitySystemRunner Systems { get; }
         public long ControlledEntityId { get; }
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }
         public long EntityRevision { get; set; }
-        public float EntityReplicationElapsed { get; set; }
         public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
 
         public bool TryQueueShipInput(ClientShipInput message)
