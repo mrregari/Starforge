@@ -1,6 +1,8 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
@@ -52,11 +54,16 @@ public sealed record PhysicsSnapshot(
 
 public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw, float Roll, float Strafe = 0f);
 
+public sealed record ShipStructureSnapshot(int SizeX, int SizeY, int SizeZ, int SubdivisionBudgetCapacity, BlockCellSnapshot[] Blocks);
+
+public readonly record struct BlockCellSnapshot(int X, int Y, int Z, ushort BlockId, ushort Health);
+
 /// <summary>Создание и восстановление версионированных ECS-снимков секторов.</summary>
 public static class SectorSnapshotService
 {
     public const int LegacyVersion = 1;
-    public const int CurrentVersion = 2;
+    public const int PreviousVersion = 2;
+    public const int CurrentVersion = 3;
 
     public static SectorSnapshot Capture(SectorRuntime runtime)
     {
@@ -71,7 +78,8 @@ public static class SectorSnapshotService
                     and not PhysicsComponent
                     and not SectorComponent
                     and not ShipControlComponent
-                    and not ShipBlockComponent)
+                    and not ShipBlockComponent
+                    and not ShipStructureComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
@@ -114,13 +122,18 @@ public static class SectorSnapshotService
                 control = new ShipControlSnapshot(input.Throttle, input.Pitch, input.Yaw, input.Roll, input.Strafe);
             }
 
+            ShipStructureSnapshot? structure = null;
+            if (entity.TryGetComponent(out ShipStructureComponent? structureComponent) && structureComponent is not null)
+                structure = CaptureStructure(structureComponent.Structure);
+
             entities.Add(new SectorEntitySnapshot(
                 entity.Id,
                 entity.PrototypeId,
                 entity.Name,
                 transform,
                 physics,
-                control));
+                control,
+                structure));
         }
 
         var snapshot = new SectorSnapshot(
@@ -163,6 +176,8 @@ public static class SectorSnapshotService
             PrototypeDefinition prototype = content.Prototypes.Get(entitySnapshot.PrototypeId);
             if (prototype.IsAbstract)
                 throw new InvalidDataException($"Нельзя восстановить абстрактный прототип «{prototype.Id}».");
+            if (entitySnapshot.Structure is { } shipStructure)
+                ValidateStructureAgainstRegistry(shipStructure, content.Blocks);
         }
 
         foreach (SectorEntitySnapshot entitySnapshot in snapshot.Entities)
@@ -200,6 +215,9 @@ public static class SectorSnapshotService
                 entity.SetComponent(component);
             }
 
+            if (entitySnapshot.Structure is { } shipStructure)
+                entity.SetComponent(new ShipStructureComponent(RestoreStructure(shipStructure, content.Blocks, entitySnapshot.Name)));
+
             entity.SetComponent(new SectorComponent(runtime.Id));
             runtime.Sectors.Register(entity, runtime.Id);
         }
@@ -208,7 +226,7 @@ public static class SectorSnapshotService
     public static void Validate(SectorSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Version != LegacyVersion && snapshot.Version != CurrentVersion)
+        if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
                 $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
@@ -260,7 +278,132 @@ public static class SectorSnapshotService
             {
                 throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный ShipControl.");
             }
+
+            if (entity.Structure is { } structure)
+            {
+                if (snapshot.Version < CurrentVersion)
+                    throw new InvalidDataException("Старая версия снимка не может содержать блочную сетку.");
+                ValidateStructure(structure, entity.Id);
+            }
         }
+    }
+
+    private static ShipStructureSnapshot CaptureStructure(BlockStructure structure)
+    {
+        if (structure.Grid.SizeX > 256 || structure.Grid.SizeY > 256 || structure.Grid.SizeZ > 256)
+            throw new InvalidDataException("Размер сетки корабля превышает лимит сохранения 256 ячеек на ось.");
+
+        var blocks = new List<BlockCellSnapshot>(structure.Stats.BlockCount);
+        for (int z = 0; z < structure.Grid.SizeZ; z++)
+        for (int y = 0; y < structure.Grid.SizeY; y++)
+        for (int x = 0; x < structure.Grid.SizeX; x++)
+        {
+            Block block = structure.Grid.GetBlock(x, y, z);
+            if (!block.IsAir)
+                blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health));
+        }
+
+        return new ShipStructureSnapshot(
+            structure.Grid.SizeX, structure.Grid.SizeY, structure.Grid.SizeZ,
+            structure.SubdivisionBudget.Capacity, blocks.ToArray());
+    }
+
+    private static BlockStructure RestoreStructure(ShipStructureSnapshot snapshot, BlockRegistry registry, string name)
+    {
+        var structure = new BlockStructure(name, snapshot.SizeX, snapshot.SizeY, snapshot.SizeZ, registry,
+            subdivisionBudgetCapacity: snapshot.SubdivisionBudgetCapacity);
+        foreach (BlockCellSnapshot cell in snapshot.Blocks)
+            structure.Grid.SetBlock(cell.X, cell.Y, cell.Z, new Block(cell.BlockId, cell.Health));
+
+        structure.Refresh();
+        if (structure.IsDestroyed || structure.Stats.DisconnectedCount != 0)
+            throw new InvalidDataException("Сохранённая конструкция корабля не связана с ядром.");
+        return structure;
+    }
+
+    private static void ValidateStructureAgainstRegistry(ShipStructureSnapshot snapshot, BlockRegistry registry)
+    {
+        ValidateStructure(snapshot, 0);
+        int coreCount = 0;
+        foreach (BlockCellSnapshot cell in snapshot.Blocks)
+        {
+            BlockDefinition? definition = registry.Find(cell.BlockId);
+            if (definition is null || cell.Health == 0 || cell.Health > definition.MaxHealth)
+                throw new InvalidDataException($"Снимок корабля содержит неизвестный или повреждённый тип блока {cell.BlockId}.");
+            if (definition.IsCore)
+            {
+                coreCount++;
+                if ((cell.X, cell.Y, cell.Z) != (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2))
+                    throw new InvalidDataException("Блок-ядро может находиться только в центральной ячейке.");
+            }
+            if ((cell.X, cell.Y, cell.Z) == (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2)
+                && !definition.IsCore)
+                throw new InvalidDataException("В центре конструкции должен находиться блок-ядро.");
+        }
+        if (coreCount != 1)
+            throw new InvalidDataException("Конструкция должна содержать ровно одно ядро.");
+
+        // Validate connectivity before creating any ECS entities during Restore.
+        int coreIndex = snapshot.SizeX / 2
+            + snapshot.SizeX * (snapshot.SizeY / 2 + snapshot.SizeY * (snapshot.SizeZ / 2));
+        var occupied = new HashSet<int>(snapshot.Blocks.Select(block =>
+            block.X + snapshot.SizeX * (block.Y + snapshot.SizeY * block.Z)));
+        var connected = new HashSet<int> { coreIndex };
+        var queue = new Queue<int>();
+        queue.Enqueue(coreIndex);
+        ReadOnlySpan<(int X, int Y, int Z)> directions =
+            [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+
+        while (queue.Count > 0)
+        {
+            int index = queue.Dequeue();
+            int x = index % snapshot.SizeX;
+            int y = index / snapshot.SizeX % snapshot.SizeY;
+            int z = index / (snapshot.SizeX * snapshot.SizeY);
+            foreach (var (dx, dy, dz) in directions)
+            {
+                int nx = x + dx, ny = y + dy, nz = z + dz;
+                if ((uint)nx >= (uint)snapshot.SizeX || (uint)ny >= (uint)snapshot.SizeY
+                    || (uint)nz >= (uint)snapshot.SizeZ)
+                    continue;
+
+                int neighbor = nx + snapshot.SizeX * (ny + snapshot.SizeY * nz);
+                if (occupied.Contains(neighbor) && connected.Add(neighbor))
+                    queue.Enqueue(neighbor);
+            }
+        }
+
+        if (connected.Count != occupied.Count)
+            throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
+    }
+
+    private static void ValidateStructure(ShipStructureSnapshot snapshot, long entityId)
+    {
+        if (snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
+            || snapshot.SizeX > 256 || snapshot.SizeY > 256 || snapshot.SizeZ > 256
+            || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000
+            || snapshot.SubdivisionBudgetCapacity is < 0 or > 1_000_000
+            || snapshot.Blocks is null || snapshot.Blocks.Length is 0 or > 4096)
+            throw new InvalidDataException($"Сущность {entityId} содержит недопустимую сетку корабля.");
+
+        var indexes = new HashSet<int>();
+        bool hasCore = false;
+        foreach (BlockCellSnapshot cell in snapshot.Blocks)
+        {
+            if ((uint)cell.X >= (uint)snapshot.SizeX || (uint)cell.Y >= (uint)snapshot.SizeY
+                || (uint)cell.Z >= (uint)snapshot.SizeZ || cell.BlockId == 0 || cell.Health == 0)
+                throw new InvalidDataException($"Сущность {entityId} содержит некорректную ячейку корабля.");
+
+            int index = cell.X + snapshot.SizeX * (cell.Y + snapshot.SizeY * cell.Z);
+            if (!indexes.Add(index))
+                throw new InvalidDataException($"Сущность {entityId} содержит повторяющуюся ячейку корабля.");
+
+            if ((cell.X, cell.Y, cell.Z) == (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2))
+                hasCore = true;
+        }
+
+        if (!hasCore)
+            throw new InvalidDataException($"Сущность {entityId} не содержит ядро корабля.");
     }
 
     private static bool IsAxisValid(float value) => float.IsFinite(value) && value is >= -1f and <= 1f;

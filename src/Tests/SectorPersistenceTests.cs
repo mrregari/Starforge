@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using Engine.Entities;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
@@ -21,6 +22,9 @@ public sealed class SectorPersistenceTests
         SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
 
         Entity ship = source.Entities.Spawn("ship_scout");
+        var shipStructure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
+        Assert.True(shipStructure.PlaceBlockAt(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z, "block_hull"));
+        ship.SetComponent(new ShipStructureComponent(shipStructure));
         var expectedPosition = new Vector3(12.5f, -4f, 90f);
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
         ship.GetComponent<TransformComponent>().Position = expectedPosition;
@@ -30,6 +34,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        Assert.Equal(3, captured.Version);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
@@ -75,6 +80,11 @@ public sealed class SectorPersistenceTests
             Assert.Equal(
                 new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f),
                 restored.GetComponent<ShipControlComponent>().Input);
+            var restoredStructure = restored.GetComponent<ShipStructureComponent>().Structure;
+            Assert.Equal(21, restoredStructure.Grid.SizeX);
+            Assert.Equal(
+                shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
+                restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
             Assert.True(await store.DeleteAsync(source.Id));
@@ -355,6 +365,35 @@ public sealed class SectorPersistenceTests
             null, null);
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Validate(valid with { Entities = [duplicate, duplicate] }));
+    }
+
+    [Fact]
+    public void Restore_RejectsUnknownShipBlockBeforeCreatingEntities()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = source.Entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(new BlockStructure("Scout", 21, 13, 31, content.Blocks)));
+
+        SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        SectorEntitySnapshot entity = Assert.Single(captured.Entities);
+        ShipStructureSnapshot structure = entity.Structure!;
+        BlockCellSnapshot[] invalidBlocks = [.. structure.Blocks];
+        invalidBlocks[0] = invalidBlocks[0] with { BlockId = ushort.MaxValue };
+        SectorSnapshot invalid = captured with
+        {
+            Entities = [entity with
+            {
+                Structure = structure with { Blocks = invalidBlocks }
+            }]
+        };
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Throws<InvalidDataException>(() => SectorSnapshotService.Restore(invalid, destination, content));
+        Assert.Empty(destination.Entities.All);
     }
 
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()
