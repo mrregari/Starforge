@@ -1,7 +1,7 @@
 ﻿// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
 // Инициализация Vulkan, swapchain, шейдеры и цикл кадра построены по BRUTAL/samples/Demo/DemoVulkan.cs.
 // Логика мира и камеры лежит в Engine и Scene/ShipBuilderScene.cs, ввод в Input/InputState.cs.
-// Размер окна пока фиксирован: пересоздание swapchain будет добавлено отдельным этапом.
+// Окно можно менять по размеру; swapchain и зависимые ресурсы пересоздаются при изменении framebuffer.
 
 using System.Diagnostics;
 using Brutal;
@@ -42,12 +42,15 @@ finally
 static unsafe void Run(string[] args)
 {
     Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
-    Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE); // Фиксированный размер окна пока избавляет от пересоздания swapchain.
+    Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_TRUE);
 
     // Окно объявлено первым, чтобы уничтожить его последним — после поверхности и графических ресурсов.
     using var window = Glfw.CreateWindow(
         new GlfwWindow.CreateInfo { Title = "Starforge - стройка корабля", Size = new int2(1280, 720) }
     );
+
+    bool framebufferResized = false;
+    window.OnFramebufferSize += (_, _) => framebufferResized = true;
 
     // Ввод: события окна складываются в InputState, игровой код читает их оттуда.
     var input = new InputState();
@@ -302,6 +305,7 @@ static unsafe void Run(string[] args)
         stackalloc VkSurfaceFormatKHR[physicalDevice.GetSurfaceFormatsKHR_Count(surface)];
     physicalDevice.GetSurfaceFormatsKHR_Write(surface, surfaceFormats);
     var format = surfaceFormats[0].Format;
+    var colorSpace = surfaceFormats[0].ColorSpace;
 
     var swapchain = device.CreateSwapchainKHR(
         new VkSwapchainCreateInfoKHR
@@ -309,7 +313,7 @@ static unsafe void Run(string[] args)
             Surface = surface,
             MinImageCount = imageCount,
             ImageFormat = format,
-            ImageColorSpace = surfaceFormats[0].ColorSpace,
+            ImageColorSpace = colorSpace,
             ImageExtent = extent,
             ImageArrayLayers = 1,
             ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
@@ -409,7 +413,37 @@ static unsafe void Run(string[] args)
     }
 
     var imguiContext = ImGui.CreateContext();
-    ImGui.GetIO().IniFilename = null;
+    var imguiIo = ImGui.GetIO();
+    imguiIo.IniFilename = null;
+
+    // Встроенный шрифт Dear ImGui содержит только базовую латиницу. Подключаем системный TTF со славянскими
+    // символами и явно задаём диапазон Latin + Cyrillic до сборки атласа шрифтов.
+    uint* imguiGlyphRanges = null;
+    var cyrillicFontPath = FindCyrillicFontPath();
+    if (cyrillicFontPath is not null)
+    {
+        imguiGlyphRanges = (uint*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)(3 * sizeof(uint)));
+        if (imguiGlyphRanges == null)
+            throw new OutOfMemoryException("Could not allocate ImGui glyph ranges.");
+
+        imguiGlyphRanges[0] = 0x0020;
+        imguiGlyphRanges[1] = 0x052F;
+        imguiGlyphRanges[2] = 0;
+        imguiIo.Fonts.AddFontFromFileTTF(
+            cyrillicFontPath,
+            18f,
+            default,
+            new ReadOnlySpan<uint>(imguiGlyphRanges, 3)
+        );
+        Console.WriteLine($"ImGui font: {cyrillicFontPath}");
+    }
+    else
+    {
+        imguiIo.Fonts.AddFontDefault();
+        Console.Error.WriteLine(
+            "Cyrillic font not found. Install DejaVu Sans or Noto Sans; ImGui will use its built-in fallback font."
+        );
+    }
     var imguiGlfwBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
     var imguiVulkanBackend = new VulkanBackend(
         new VulkanBackend.CreateInfo
@@ -550,6 +584,12 @@ static unsafe void Run(string[] args)
         ScissorCount = 1,
         Scissors = &scissor,
     };
+    VkDynamicState* dynamicStates = stackalloc VkDynamicState[] { VkDynamicState.Viewport, VkDynamicState.Scissor };
+    var dynamicStateInfo = new VkPipelineDynamicStateCreateInfo
+    {
+        DynamicStateCount = 2,
+        DynamicStates = dynamicStates,
+    };
     var rendering = new VkPipelineRenderingCreateInfo
     {
         ColorAttachmentCount = 1,
@@ -575,6 +615,7 @@ static unsafe void Run(string[] args)
             VertexInputState = vertexInput,
             InputAssemblyState = Presets.InputAssembly.TriangleList,
             ViewportState = &viewportState,
+            DynamicState = &dynamicStateInfo,
             RasterizationState = Presets.Rasterization.Fill.CullNone,
             MultisampleState = Presets.Multisample.None,
             ColorBlendState = Presets.BlendState.BlendNone,
@@ -596,6 +637,7 @@ static unsafe void Run(string[] args)
             VertexInputState = vertexInput,
             InputAssemblyState = Presets.InputAssembly.TriangleList,
             ViewportState = &viewportState,
+            DynamicState = &dynamicStateInfo,
             RasterizationState = Presets.Rasterization.Fill.CullNone,
             MultisampleState = Presets.Multisample.None,
             ColorBlendState = Presets.BlendState.BlendColorAlpha,
@@ -655,6 +697,171 @@ static unsafe void Run(string[] args)
         );
     }
 
+
+    // Пересоздаём все ресурсы, привязанные к размеру swapchain. Render pass остаётся прежним,
+    // поскольку формат поверхности не меняется при обычном resize окна.
+    void RecreateSwapchain()
+    {
+        while (window.FramebufferSize.X <= 0 || window.FramebufferSize.Y <= 0)
+        {
+            Glfw.WaitEvents();
+            if (window.ShouldClose)
+                return;
+        }
+
+        device.WaitIdle();
+
+        var oldSwapchain = swapchain;
+        var oldImages = images;
+        var oldImageViews = imageViews;
+        var oldFramebuffers = imguiFramebuffers;
+        var oldDepthImage = depthImage;
+        var oldDepthView = depthView;
+        var oldRenderFinished = renderFinished;
+        var oldRequestedImageCount = imageCount;
+
+        var newCapabilities = physicalDevice.GetSurfaceCapabilitiesKHR(surface);
+        var newExtent = newCapabilities.CurrentExtent;
+        if (newExtent.Width == -1 && newExtent.Height == -1)
+        {
+            newExtent = new VkExtent2D(
+                Math.Clamp(window.FramebufferSize.X, newCapabilities.MinImageExtent.Width, newCapabilities.MaxImageExtent.Width),
+                Math.Clamp(window.FramebufferSize.Y, newCapabilities.MinImageExtent.Height, newCapabilities.MaxImageExtent.Height)
+            );
+        }
+
+        var requestedImageCount = Math.Max(newCapabilities.MinImageCount, 2);
+        if (newCapabilities.MaxImageCount > 0)
+            requestedImageCount = Math.Min(requestedImageCount, newCapabilities.MaxImageCount);
+
+        compositeAlpha = alphaModes.First(mode => (newCapabilities.SupportedCompositeAlpha & mode) != 0);
+
+        var newSwapchain = device.CreateSwapchainKHR(
+            new VkSwapchainCreateInfoKHR
+            {
+                Surface = surface,
+                MinImageCount = requestedImageCount,
+                ImageFormat = format,
+                ImageColorSpace = colorSpace,
+                ImageExtent = newExtent,
+                ImageArrayLayers = 1,
+                ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
+                ImageSharingMode = VkSharingMode.Exclusive,
+                PreTransform = newCapabilities.CurrentTransform,
+                CompositeAlpha = compositeAlpha,
+                PresentMode = VkPresentModeKHR.FifoKHR,
+                Clipped = true,
+                OldSwapchain = oldSwapchain,
+            },
+            null
+        );
+
+        var newImages = new VkImage[device.GetSwapchainImagesKHR_Count(newSwapchain)];
+        device.GetSwapchainImagesKHR_Write(newSwapchain, newImages);
+
+        var newImageViews = new VkImageView[newImages.Length];
+        for (var i = 0; i < newImages.Length; i++)
+        {
+            newImageViews[i] = device.CreateImageView(
+                new VkImageViewCreateInfo
+                {
+                    Image = newImages[i],
+                    ViewType = VkImageViewType._2D,
+                    Format = format,
+                    SubresourceRange = colorRange,
+                },
+                null
+            );
+        }
+
+        var newFramebuffers = new VkFramebuffer[newImageViews.Length];
+        for (var i = 0; i < newImageViews.Length; i++)
+        {
+            VkImageView attachment = newImageViews[i];
+            newFramebuffers[i] = device.CreateFramebuffer(
+                new VkFramebufferCreateInfo
+                {
+                    RenderPass = imguiRenderPass,
+                    AttachmentCount = 1,
+                    Attachments = &attachment,
+                    Width = newExtent.Width,
+                    Height = newExtent.Height,
+                    Layers = 1,
+                },
+                null
+            );
+        }
+
+        var newDepthImage = allocator.CreateImage(
+            new ImageEx.CreateInfo
+            {
+                Name = "Starforge Depth Buffer",
+                ImageType = VkImageType._2D,
+                ImageFormat = depthFormat,
+                ImageExtent = new VkExtent3D
+                {
+                    Width = newExtent.Width,
+                    Height = newExtent.Height,
+                    Depth = 1,
+                },
+                ImageMipLevels = 1,
+                ImageArrayLayers = 1,
+                ImageSamples = VkSampleCountFlags._1Bit,
+                ImageTiling = VkImageTiling.Optimal,
+                ImageUsage = VkImageUsageFlags.DepthStencilAttachmentBit,
+                ImageSharingMode = VkSharingMode.Exclusive,
+                ImageInitialLayout = VkImageLayout.Undefined,
+                AllocPreference = MemoryPreference.PreferGpu,
+            }
+        );
+        var newDepthView = newDepthImage.CreateImageView(
+            VkImageViewType._2D,
+            newDepthImage.GetFullRange(VkImageAspectFlags.DepthBit),
+            null
+        );
+        var newDepthRange = newDepthImage.GetFullRange(VkImageAspectFlags.DepthBit);
+        var newRenderFinished = newImages.Select(_ => device.CreateSemaphore(new VkSemaphoreCreateInfo(), null)).ToArray();
+
+        imageCount = requestedImageCount;
+        if (newImages.Length != oldImages.Length || requestedImageCount != oldRequestedImageCount)
+        {
+            imguiVulkanBackend.Dispose();
+            imguiVulkanBackend = new VulkanBackend(
+                new VulkanBackend.CreateInfo
+                {
+                    Device = device,
+                    GraphicsQueue = queue,
+                    RenderPass = imguiRenderPass,
+                    SubPass = 0,
+                    MinImageCount = requestedImageCount,
+                    ImageCount = newImages.Length,
+                    SampleCount = VkSampleCountFlags._1Bit,
+                    DescriptorPoolSize = 1000,
+                }
+            );
+        }
+
+        foreach (var framebuffer in oldFramebuffers)
+            device.DestroyFramebuffer(framebuffer, null);
+        oldDepthView.Dispose();
+        oldDepthImage.Dispose();
+        foreach (var semaphore in oldRenderFinished)
+            device.DestroySemaphore(semaphore, null);
+        foreach (var imageView in oldImageViews)
+            device.DestroyImageView(imageView, null);
+        device.DestroySwapchainKHR(oldSwapchain, null);
+
+        swapchain = newSwapchain;
+        images = newImages;
+        imageViews = newImageViews;
+        imguiFramebuffers = newFramebuffers;
+        depthImage = newDepthImage;
+        depthView = newDepthView;
+        depthRange = newDepthRange;
+        renderFinished = newRenderFinished;
+        extent = newExtent;
+    }
+
     var loop = new FixedStepLoop();
     var clock = Stopwatch.StartNew();
     double lastTime = 0;
@@ -664,6 +871,19 @@ static unsafe void Run(string[] args)
     while (!window.ShouldClose)
     {
         Glfw.PollEvents();
+
+        if (framebufferResized)
+        {
+            while ((window.FramebufferSize.X <= 0 || window.FramebufferSize.Y <= 0) && !window.ShouldClose)
+                Glfw.WaitEvents();
+            if (window.ShouldClose)
+                break;
+
+            framebufferResized = false;
+            RecreateSwapchain();
+            lastTime = clock.Elapsed.TotalSeconds;
+            continue;
+        }
 
         imguiGlfwBackend.NewFrame();
         imguiVulkanBackend.NewFrame();
@@ -700,13 +920,29 @@ static unsafe void Run(string[] args)
         ImGui.Render();
 
         device.WaitForFence(frameFence, -1);
-        device.ResetFences([frameFence]);
         UpdateAdaptiveGpuMesh(1);
         UpdateAdaptiveGpuMesh(2);
 
-        // Размер окна нельзя менять, поэтому swapchain не пересоздаётся. ErrorOutOfDateKHR приводит к исключению, а
-        // результат SuboptimalKHR игнорируется. Для изменяемого окна в обоих случаях нужно пересоздать swapchain.
-        device.AcquireNextImageKHR(swapchain, -1, imageAvailable, VkFence.NullHandle, out var imageIndex);
+        // При ErrorOutOfDateKHR не сбрасываем fence: submit для такого кадра не состоится.
+        int imageIndex;
+        try
+        {
+            var acquireResult = device.AcquireNextImageKHR(
+                swapchain,
+                -1,
+                imageAvailable,
+                VkFence.NullHandle,
+                out imageIndex
+            );
+            if (acquireResult == VkResult.SuboptimalKHR)
+                framebufferResized = true;
+        }
+        catch (VkResultError error) when (error.Result == VkResult.ErrorOutOfDateKHR)
+        {
+            framebufferResized = true;
+            continue;
+        }
+
         var image = images[imageIndex];
 
         commandBuffer.Reset();
@@ -767,6 +1003,11 @@ static unsafe void Run(string[] args)
                 DepthAttachment = &depthAttachment,
             }
         );
+        commandBuffer.SetViewport(
+            firstViewport: 0,
+            [new VkViewport { Width = extent.Width, Height = extent.Height, MinDepth = 0.0f, MaxDepth = 1.0f }]
+        );
+        commandBuffer.SetScissor(firstScissor: 0, [new VkRect2D(extent)]);
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
         bool ghostPipelineBound = false;
         int boundMeshId = -1;
@@ -841,6 +1082,7 @@ static unsafe void Run(string[] args)
         commandBuffer.End();
 
         var signalSemaphore = renderFinished[imageIndex];
+        device.ResetFences([frameFence]);
         queue.Submit(
             [imageAvailable],
             [VkPipelineStageFlags.ColorAttachmentOutputBit],
@@ -849,16 +1091,23 @@ static unsafe void Run(string[] args)
             frameFence
         );
 
-        queue.PresentKHR(
-            new VkPresentInfoKHR
-            {
-                WaitSemaphoreCount = 1,
-                WaitSemaphores = &signalSemaphore,
-                SwapchainCount = 1,
-                Swapchains = &swapchain,
-                ImageIndices = &imageIndex,
-            }
-        );
+        try
+        {
+            queue.PresentKHR(
+                new VkPresentInfoKHR
+                {
+                    WaitSemaphoreCount = 1,
+                    WaitSemaphores = &signalSemaphore,
+                    SwapchainCount = 1,
+                    Swapchains = &swapchain,
+                    ImageIndices = &imageIndex,
+                }
+            );
+        }
+        catch (VkResultError error) when (error.Result == VkResult.ErrorOutOfDateKHR)
+        {
+            framebufferResized = true;
+        }
     }
 
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
@@ -867,6 +1116,8 @@ static unsafe void Run(string[] args)
     imguiVulkanBackend.Dispose();
     imguiGlfwBackend.Dispose();
     ImGui.DestroyContext(imguiContext);
+    if (imguiGlyphRanges != null)
+        System.Runtime.InteropServices.NativeMemory.Free(imguiGlyphRanges);
     foreach (var framebuffer in imguiFramebuffers)
         device.DestroyFramebuffer(framebuffer, null);
     device.DestroyRenderPass(imguiRenderPass, null);
@@ -891,6 +1142,57 @@ static unsafe void Run(string[] args)
         device.DestroyImageView(imageView, null);
     device.DestroySwapchainKHR(swapchain, null);
     instance.DestroySurfaceKHR(surface, null);
+}
+
+static string? FindCyrillicFontPath()
+{
+    // On Linux use fontconfig first so custom font installations are detected too.
+    if (OperatingSystem.IsLinux())
+    {
+        try
+        {
+            using var fontconfig = Process.Start(
+                new ProcessStartInfo
+                {
+                    FileName = "fc-match",
+                    ArgumentList = { "-f", "%{file}", "DejaVu Sans" },
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                }
+            );
+            if (fontconfig is not null && fontconfig.WaitForExit(2000))
+            {
+                var detectedPath = fontconfig.StandardOutput.ReadToEnd().Trim();
+                if (File.Exists(detectedPath))
+                    return detectedPath;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // fontconfig is optional; try common installation paths below.
+        }
+    }
+
+    var candidates = new[]
+    {
+        // Fedora / Bazzite (DejaVu and Noto font packages).
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
+        // Windows.
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "segoeui.ttf"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf"),
+        // macOS.
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    };
+
+    return candidates.FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path));
 }
 
 struct Vertex(float3 position, float3 normal)
