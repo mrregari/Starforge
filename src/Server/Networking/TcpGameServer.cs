@@ -129,8 +129,8 @@ public sealed class TcpGameServer(
             BlockStructure builderWorld = createSandbox();
             EntityManager entities = content.CreateEntityManager();
             Entity scout = entities.Spawn("ship_scout");
-            // Размещаем ECS-прокси рядом со стартовым кораблём, чтобы он не совпадал с его центральным блоком.
-            scout.GetComponent<TransformComponent>().Position = new Vector3(8f, 0f, 0f);
+            // ECS-сущность и блочная модель представляют один управляемый корабль.
+            scout.GetComponent<TransformComponent>().Position = Vector3.Zero;
             EntitySystemRunner systems = content.CreateSystemRunner();
             connection = new ClientConnection(client, reader, writer, gameplayWorld, builderWorld, entities, systems, scout.Id);
             Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
@@ -334,8 +334,9 @@ public sealed class TcpGameServer(
         ClientBlockBatchCommand command,
         CancellationToken cancellationToken)
     {
+        string message;
         bool accepted = sender.IsBuilderMode
-            && TryExecuteBatchCommand(sender.BuilderWorld, command, out string message);
+            && TryExecuteBatchCommand(sender.BuilderWorld, command, out message);
         if (!sender.IsBuilderMode)
             message = "Пакетное редактирование доступно только в строительном пространстве.";
         if (accepted)
