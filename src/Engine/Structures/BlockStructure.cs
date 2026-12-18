@@ -299,7 +299,8 @@ public class BlockStructure : SceneObject
 
     /// <summary>Проверяет перенос выбранной группы свободных OBB-блоков без изменения структуры.</summary>
     public bool CanMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
-        TryBuildSpatialTransform(instanceIds,
+        IsFiniteVector(offset) && offset.LengthSquared() >= 1e-12f
+        && TryBuildSpatialTransform(instanceIds,
             block => new BlockInstanceGeometry(
                 block.Geometry.Center + offset, block.Geometry.Dimensions, block.Geometry.Orientation),
             offset,
@@ -308,7 +309,8 @@ public class BlockStructure : SceneObject
 
     /// <summary>Атомарно переносит группу свободных OBB-блоков, сохраняя их размеры и ориентации.</summary>
     public bool TryMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
-        TryBuildSpatialTransform(instanceIds,
+        IsFiniteVector(offset) && offset.LengthSquared() >= 1e-12f
+        && TryBuildSpatialTransform(instanceIds,
             block => new BlockInstanceGeometry(
                 block.Geometry.Center + offset, block.Geometry.Dimensions, block.Geometry.Orientation),
             offset,
@@ -1883,8 +1885,7 @@ public class BlockStructure : SceneObject
         replacements = [];
         if (instanceIds is null || instanceIds.Count == 0
             || instanceIds.Count > MaximumBatchPlacementCount
-            || !IsFiniteVector(validationVector)
-            || validationVector.LengthSquared() < 1e-12f)
+            || !IsFiniteVector(validationVector))
             return false;
 
         var selected = new HashSet<long>();
@@ -1942,7 +1943,7 @@ public class BlockStructure : SceneObject
                 pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
                 block.Geometry.Dimensions,
                 Quaternion.Normalize(rotation * block.Geometry.Orientation)),
-            pivot + axisVector,
+            pivot,
             out replacements);
     }
 
