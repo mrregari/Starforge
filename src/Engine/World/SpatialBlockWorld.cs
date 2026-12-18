@@ -20,8 +20,8 @@ public readonly record struct SpatialBlockRaycastHit(
 /// Использует hash-grid только для широкого поиска кандидатов; пересечения проверяются по точным OBB.
 /// Не создаёт ECS-сущность на каждый блок. Экземпляр принадлежит одной конструкции и должен изменяться
 /// с той же стороны, которая владеет авторитетным состоянием (обычно сервером).
-///
-/// Это первая spatial-версия хранилища. Пока она не заменяет legacy BlockWorld внутри BlockStructure.
+/// SpatialBlockWorld является авторитетным хранилищем экземпляров в BlockStructure;
+/// legacy BlockWorld пока служит адаптером для старых editor/network consumers.
 /// </summary>
 public sealed class SpatialBlockWorld
 {
@@ -137,6 +137,9 @@ public sealed class SpatialBlockWorld
     public IReadOnlyList<SpatialBlock> GetAll() =>
         _blocks.Values.OrderBy(block => block.InstanceId).ToArray();
 
+    /// <summary>Перебирает экземпляры без создания отсортированного массива; использовать для чтения в кадре.</summary>
+    public IEnumerable<SpatialBlock> Enumerate() => _blocks.Values;
+
     /// <summary>
     /// Возвращает broadphase-кандидатов, чьи индексные ячейки пересекают AABB геометрии с заданным допуском.
     /// Точная проверка контакта/пересечения остаётся ответственностью вызывающего кода.
@@ -207,7 +210,8 @@ public sealed class SpatialBlockWorld
         Vector3 origin,
         Vector3 direction,
         float maximumDistance,
-        out SpatialBlockRaycastHit hit)
+        out SpatialBlockRaycastHit hit,
+        IReadOnlySet<long>? excludedInstanceIds = null)
     {
         hit = default;
         float directionLengthSquared = direction.LengthSquared();
@@ -231,6 +235,9 @@ public sealed class SpatialBlockWorld
 
         foreach (long id in candidates)
         {
+            if (excludedInstanceIds?.Contains(id) == true)
+                continue;
+
             SpatialBlock block = _blocks[id];
             if (!TryIntersectRay(block.Geometry, origin, direction, maximumDistance,
                     out float distance, out Vector3 normal))
