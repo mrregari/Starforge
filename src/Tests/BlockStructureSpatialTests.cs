@@ -286,14 +286,26 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
-    public void SpatialPlacementLimitCountsAllExistingAndNewInstances()
+    public void InvalidAuthoritativeSpatialReplacementPreservesExistingBlocks()
     {
-        // The public placement API caps a single request; the total count is also bounded.
         var structure = CreateStructure();
         Assert.True(structure.TryPlaceSpatialBlocks([
             MakePlacement(structure, Vector3.UnitX)
-        ], out _));
-        Assert.Equal(2, structure.SpatialBlockCount);
+        ], out long[] ids));
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock original));
+
+        var overlapping = original with
+        {
+            Geometry = new BlockInstanceGeometry(
+                Vector3.Zero,
+                original.Geometry.Dimensions,
+                original.Geometry.Orientation)
+        };
+
+        Assert.False(structure.TryReplaceSpatialBlocks([overlapping]));
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock afterRejectedSnapshot));
+        Assert.Equal(original, afterRejectedSnapshot);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
     }
 
     [Fact]
