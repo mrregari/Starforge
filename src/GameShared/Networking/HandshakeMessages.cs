@@ -1,9 +1,11 @@
+using GameShared.World;
+
 namespace GameShared.Networking;
 
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 10;
+    public const int Version = 11;
 }
 
 public static class NetworkMessageTypes
@@ -37,7 +39,7 @@ public sealed record ClientModeChange(string Type, ClientGameMode Mode)
         && Mode is ClientGameMode.Gameplay or ClientGameMode.Builder;
 }
 
-/// <summary>Запрос на переход корабля в соседний сектор.</summary>
+/// <summary>Запрос на гиперпрыжок в выбранную позицию карты галактики.</summary>
 public sealed record ClientSectorTransition(
     string Type,
     long RequestId,
@@ -103,4 +105,5 @@ public sealed record ServerMessage(
     EntityTransformState[]? Entities = null,
     long[]? RemovedEntityIds = null,
     long ControlledEntityId = 0,
-    RemoteShipState[]? RemoteShips = null);
+    RemoteShipState[]? RemoteShips = null,
+    SectorCoordinates? ControlledSector = null);

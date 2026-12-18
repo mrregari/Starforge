@@ -140,8 +140,7 @@ public sealed class TcpGameServer(
                 scout = _gameplayEntities.Spawn("ship_scout");
                 scout.GetComponent<TransformComponent>().Position =
                     new Vector3((clientId - 1) * 12f, 0f, 0f);
-                scout.SetComponent(new SectorComponent());
-                _sectors.Register(scout);
+                _sectors.Register(scout, new SectorCoordinates(0, 0, 0));
 
                 connection = new ClientConnection(
                     client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
@@ -377,21 +376,19 @@ public sealed class TcpGameServer(
                     command.TargetY,
                     command.TargetZ);
 
-                if (!SectorTransitionRules.TryCalculateDestination(
-                    transform.Position,
-                    currentSector,
-                    targetSector,
-                    out Vector3 destination))
+                if (!SectorTransitionRules.CanHyperjump(currentSector, targetSector))
                 {
-                    rejection = "Можно перейти только в один из шести соседних секторов.";
+                    rejection = "Гиперпрыжок пока ограничен одной соседней позицией на карте галактики.";
+                }
+                else if (!_sectors.TryMoveToSector(ship, targetSector))
+                {
+                    rejection = "Не удалось изменить принадлежность корабля к сектору.";
                 }
                 else
                 {
-                    transform.Position = destination;
-                    _sectors.Update(_gameplayEntities);
-
+                    // Сектор меняется логически. Локальные координаты и физическое состояние
+                    // корабля не получают искусственное смещение в 1024 мировых единицы.
                     // Полный снимок атомарно сбрасывает старый interest set клиента.
-                    // Остальные игроки увидят вход/выход корабля через обычный EntityDelta.
                     snapshot = CreateEntitySnapshot(sender, _sectors);
                 }
             }
@@ -413,7 +410,7 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.CommandResult,
             RequestId: command.RequestId,
             Accepted: true,
-            Message: $"Корабль перешёл в сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).",
+            Message: $"Гиперпрыжок завершён: сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).",
             Revision: sender.Revision), cancellationToken);
     }
 
@@ -720,8 +717,10 @@ public sealed class TcpGameServer(
         SectorManager sectors)
     {
         var states = new List<EntityTransformState>();
+        SectorCoordinates? controlledSector = null;
         if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
         {
+            controlledSector = sector;
             foreach (long entityId in sectors.GetEntityIds(sector))
             {
                 if (connection.Entities.TryGet(entityId, out Entity? entity)
@@ -744,7 +743,8 @@ public sealed class TcpGameServer(
             Entities: states.ToArray(),
             RemovedEntityIds: Array.Empty<long>(),
             ControlledEntityId: connection.ControlledEntityId,
-            RemoteShips: CreateRemoteShipSnapshots(connection, sectors));
+            RemoteShips: CreateRemoteShipSnapshots(connection, sectors),
+            ControlledSector: controlledSector);
     }
 
     private ServerMessage? CreateEntityDelta(
