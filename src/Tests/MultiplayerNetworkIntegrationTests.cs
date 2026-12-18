@@ -76,6 +76,28 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains(privateDelta.Blocks!, block =>
             block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
 
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 42));
+        ServerMessage undoResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 42,
+            NetworkTimeout);
+        Assert.True(undoResult.Accepted, undoResult.Message);
+        ServerMessage undoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(2, undoneWorld.Blocks!.Length);
+        Assert.DoesNotContain(undoneWorld.Blocks, block =>
+            block.X == 6 && block.Y == 4 && block.Z == 4);
+
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 43));
+        ServerMessage redoResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 43,
+            NetworkTimeout);
+        Assert.True(redoResult.Accepted, redoResult.Message);
+        ServerMessage redoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(3, redoneWorld.Blocks!.Length);
+        Assert.Contains(redoneWorld.Blocks, block =>
+            block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
         // Leaving Builder publishes the validated layout. Only then does the peer
