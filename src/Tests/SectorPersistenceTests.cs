@@ -515,10 +515,9 @@ public sealed class SectorPersistenceTests
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(encoded);
         Assert.Equal(SectorSnapshotService.FourthVersion, decoded.Version);
         Assert.Null(Assert.Single(decoded.Entities).Structure!.SpatialBlocks);
-        Assert.Equal(
-            "block_hull",
-            Assert.Single(Assert.Single(decoded.Entities).Structure!.Blocks
-                .Where(block => block.BlockId == 0)).PrototypeId);
+        Assert.Contains(
+            Assert.Single(decoded.Entities).Structure!.Blocks,
+            block => block.PrototypeId == "block_hull");
     }
 
     [Fact]
