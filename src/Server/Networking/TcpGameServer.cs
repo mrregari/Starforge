@@ -12,6 +12,7 @@ using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
 using GameShared.Systems;
+using GameShared.World;
 
 namespace Starforge.Server.Networking;
 
@@ -35,6 +36,7 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly object _simulationLock = new();
+    private readonly SectorManager _sectors = new();
     private EntityManager _gameplayEntities = null!;
     private EntitySystemRunner _gameplaySystems = null!;
     private float _entityReplicationElapsed;
@@ -137,6 +139,8 @@ public sealed class TcpGameServer(
                 scout = _gameplayEntities.Spawn("ship_scout");
                 scout.GetComponent<TransformComponent>().Position =
                     new Vector3((clientId - 1) * 12f, 0f, 0f);
+                scout.SetComponent(new SectorComponent());
+                _sectors.Register(scout);
 
                 connection = new ClientConnection(
                     client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
@@ -144,7 +148,7 @@ public sealed class TcpGameServer(
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
                 if (!connection.TryQueueSend(CreateWorldSnapshot(connection))
-                    || !connection.TryQueueSend(CreateEntitySnapshot(connection)))
+                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, _sectors)))
                 {
                     throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
                 }
@@ -240,6 +244,7 @@ public sealed class TcpGameServer(
                 if (connection is not null)
                 {
                     // Удаление сущности будет видно остальным клиентам как EntityDelta.
+                    _sectors.RemoveEntity(connection.ControlledEntityId);
                     _gameplayEntities.Remove(connection.ControlledEntityId);
                     connection.Dispose();
                 }
@@ -294,6 +299,7 @@ public sealed class TcpGameServer(
                 // Симуляция общего мира выполняется ровно один раз за server tick,
                 // независимо от количества подключённых игроков.
                 _gameplaySystems.Update(_gameplayEntities, deltaSeconds);
+                _sectors.Update(_gameplayEntities);
             }
             catch (Exception exception)
             {
@@ -311,7 +317,7 @@ public sealed class TcpGameServer(
             {
                 try
                 {
-                    ServerMessage? delta = CreateEntityDelta(connection);
+                    ServerMessage? delta = CreateEntityDelta(connection, _sectors);
                     if (delta is not null && !connection.TryQueueSend(delta))
                     {
                         Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
@@ -599,13 +605,22 @@ public sealed class TcpGameServer(
         return false;
     }
 
-    private static ServerMessage CreateEntitySnapshot(ClientConnection connection)
+    private static ServerMessage CreateEntitySnapshot(
+        ClientConnection connection,
+        SectorManager sectors)
     {
         var states = new List<EntityTransformState>();
-        foreach (Entity entity in connection.Entities.Query<TransformComponent>())
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
         {
-            if (TryCreateEntityState(entity, out EntityTransformState state))
-                states.Add(state);
+            foreach (long entityId in sectors.GetEntityIds(sector))
+            {
+                if (connection.Entities.TryGet(entityId, out Entity? entity)
+                    && entity is not null
+                    && TryCreateEntityState(entity, out EntityTransformState state))
+                {
+                    states.Add(state);
+                }
+            }
         }
 
         connection.LastSentEntityStates.Clear();
@@ -621,22 +636,31 @@ public sealed class TcpGameServer(
             ControlledEntityId: connection.ControlledEntityId);
     }
 
-    private static ServerMessage? CreateEntityDelta(ClientConnection connection)
+    private static ServerMessage? CreateEntityDelta(
+        ClientConnection connection,
+        SectorManager sectors)
     {
         var changed = new List<EntityTransformState>();
         var activeIds = new HashSet<long>();
 
-        foreach (Entity entity in connection.Entities.Query<TransformComponent>())
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
         {
-            if (!TryCreateEntityState(entity, out EntityTransformState state))
-                continue;
-
-            activeIds.Add(state.EntityId);
-            if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous)
-                || previous != state)
+            foreach (long entityId in sectors.GetEntityIds(sector))
             {
-                changed.Add(state);
-                connection.LastSentEntityStates[state.EntityId] = state;
+                if (!connection.Entities.TryGet(entityId, out Entity? entity)
+                    || entity is null
+                    || !TryCreateEntityState(entity, out EntityTransformState state))
+                {
+                    continue;
+                }
+
+                activeIds.Add(state.EntityId);
+                if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous)
+                    || previous != state)
+                {
+                    changed.Add(state);
+                    connection.LastSentEntityStates[state.EntityId] = state;
+                }
             }
         }
 
