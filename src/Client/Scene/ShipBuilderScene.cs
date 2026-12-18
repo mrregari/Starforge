@@ -316,10 +316,12 @@ public sealed class ShipBuilderScene
                 }
                 else
                 {
-                    // В обычном режиме камера следует за направлением носа корабля.
+                    // Мягкое следование: поворот корабля не перетягивает камеру мгновенно.
+                    // После отпускания ПКМ камера плавно возвращается к направлению носа.
                     Vector3 forward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
-                    Camera.Yaw = MathF.Atan2(forward.X, -forward.Z);
-                    Camera.Pitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
+                    float targetYaw = MathF.Atan2(forward.X, -forward.Z);
+                    float targetPitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
+                    Camera.FollowOrientation(targetYaw, targetPitch, deltaSeconds);
                 }
             }
             else

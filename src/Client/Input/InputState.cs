@@ -144,16 +144,7 @@ public sealed class InputState
         if (steeringMode == ShipSteeringMode.Mouse && !_rightMouseDown)
         {
             var (mouseDeltaX, mouseDeltaY) = ConsumeLookDelta();
-            float frameTime = float.IsFinite(deltaSeconds) && deltaSeconds > 0f
-                ? Math.Clamp(deltaSeconds, 1f / 240f, 1f / 15f)
-                : 1f / 60f;
-
-            // Переводим скорость мыши в нормализованное намерение вращения.
-            // Это сохраняет одинаковую чувствительность при разном FPS.
-            const float mouseSensitivity = 0.0025f;
-            const float maximumAngularRate = 1.2f;
-            yaw = Math.Clamp(mouseDeltaX * mouseSensitivity / frameTime / maximumAngularRate, -1f, 1f);
-            pitch = Math.Clamp(-mouseDeltaY * mouseSensitivity / frameTime / maximumAngularRate, -1f, 1f);
+            (pitch, yaw) = ShipMouseSteering.FromRelativeMotion(mouseDeltaX, mouseDeltaY, deltaSeconds);
         }
         else if (steeringMode == ShipSteeringMode.Mouse)
         {

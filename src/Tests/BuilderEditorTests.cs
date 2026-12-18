@@ -5,6 +5,7 @@ using Engine.Parameters;
 using Engine.Prototypes;
 using Engine.Structures;
 using GameShared.Content;
+using GameShared.Components;
 using GameShared.Networking;
 using Xunit;
 
@@ -40,6 +41,76 @@ public sealed class BuilderEditorTests
         var factories = GameComponentFactories.CreateDefault();
         factories.ValidateAll(prototypes);
         return BlockRegistry.Build(prototypes, factories);
+    }
+
+    [Fact]
+    public void ShipMouseSteering_RightAndUpMotionTurnShipInTheExpectedDirection()
+    {
+        (float pitch, float yaw) = ShipMouseSteering.FromRelativeMotion(
+            deltaX: 12f,
+            deltaY: -12f,
+            deltaSeconds: 1f / 60f);
+
+        Assert.True(yaw < 0f, "Moving the mouse right must turn the ship nose right.");
+        Assert.True(pitch > 0f, "Moving the mouse up must raise the ship nose.");
+
+        Vector3 forwardAfterYaw = Vector3.Transform(
+            -Vector3.UnitZ,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
+        Vector3 forwardAfterPitch = Vector3.Transform(
+            -Vector3.UnitZ,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitX, pitch));
+
+        Assert.True(forwardAfterYaw.X > 0f);
+        Assert.True(forwardAfterPitch.Y > 0f);
+    }
+
+    [Fact]
+    public void ShipMouseSteering_ClampsFastMotionAndIgnoresInvalidDeltas()
+    {
+        (float pitch, float yaw) = ShipMouseSteering.FromRelativeMotion(
+            100_000f, -100_000f, 1f / 60f);
+
+        Assert.Equal(-1f, yaw);
+        Assert.Equal(1f, pitch);
+        Assert.Equal(default, ShipMouseSteering.FromRelativeMotion(float.NaN, 0f, 1f / 60f));
+        Assert.Equal(default, ShipMouseSteering.FromRelativeMotion(0f, float.PositiveInfinity, 1f / 60f));
+    }
+
+    [Fact]
+    public void FreeCamera_FollowsShipOrientationSmoothlyAndPreservesOrbitDistance()
+    {
+        var camera = new FreeCamera { FollowResponsiveness = 10f };
+        camera.BeginOrbit(Vector3.Zero, 18f);
+        const float targetYaw = 1.2f;
+        const float targetPitch = 0.45f;
+
+        camera.FollowOrientation(targetYaw, targetPitch, 1f / 60f);
+
+        Assert.InRange(camera.Yaw, 0f, targetYaw);
+        Assert.InRange(camera.Pitch, 0f, targetPitch);
+        Assert.NotEqual(targetYaw, camera.Yaw);
+        Assert.NotEqual(targetPitch, camera.Pitch);
+        Assert.InRange(Vector3.Distance(camera.Position, camera.OrbitTarget), 17.999f, 18.001f);
+
+        for (int i = 0; i < 120; i++)
+            camera.FollowOrientation(targetYaw, targetPitch, 1f / 60f);
+
+        Assert.InRange(MathF.Abs(camera.Yaw - targetYaw), 0f, 0.001f);
+        Assert.InRange(MathF.Abs(camera.Pitch - targetPitch), 0f, 0.001f);
+    }
+
+    [Fact]
+    public void FreeCamera_FollowsShortestYawPathAcrossAngleWrap()
+    {
+        var camera = new FreeCamera { FollowResponsiveness = 10f };
+        camera.BeginOrbit(Vector3.Zero, 10f);
+        camera.Yaw = -MathF.PI + 0.1f;
+
+        camera.FollowOrientation(MathF.PI - 0.1f, 0f, 1f / 60f);
+
+        Assert.True(camera.Yaw < -MathF.PI + 0.1f);
+        Assert.True(camera.Yaw > -MathF.PI - 0.1f);
     }
 
     [Fact]
