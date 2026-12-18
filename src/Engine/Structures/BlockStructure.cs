@@ -622,7 +622,7 @@ public class BlockStructure : SceneObject
         if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount
             || _spatialWorld.Count > MaximumSpatialBlockCount - placements.Count
             || _coreSpatialInstanceId == 0
-            || _nextSpatialInstanceId > long.MaxValue - placements.Count)
+            || _nextSpatialInstanceId >= long.MaxValue - placements.Count)
             return false;
 
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
