@@ -23,6 +23,7 @@ public sealed class SectorPersistenceTests
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
         ship.GetComponent<TransformComponent>().Position = expectedPosition;
         ship.SetComponent(new PhysicsComponent(18f, expectedVelocity, new Vector3(0.1f, 0.2f, 0.3f)));
+        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f));
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
 
@@ -48,6 +49,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(expectedPosition, restored.GetComponent<TransformComponent>().Position);
             Assert.Equal(expectedVelocity, restored.GetComponent<PhysicsComponent>().LinearVelocity);
             Assert.Equal(source.Id, restored.GetComponent<SectorComponent>().Id);
+            Assert.Equal(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f), restored.GetComponent<ShipControlComponent>().Input);
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
             Assert.True(await store.DeleteAsync(source.Id));
@@ -89,7 +91,7 @@ public sealed class SectorPersistenceTests
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Validate(valid with { Version = SectorSnapshotService.CurrentVersion + 1 }));
 
-        var duplicate = new SectorEntitySnapshot(1, "ship_scout", "Scout", null, null);
+        var duplicate = new SectorEntitySnapshot(1, "ship_scout", "Scout", null, null, null);
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Validate(valid with { Entities = [duplicate, duplicate] }));
     }

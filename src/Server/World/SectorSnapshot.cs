@@ -26,7 +26,8 @@ public sealed record SectorEntitySnapshot(
     string PrototypeId,
     string Name,
     TransformSnapshot? Transform,
-    PhysicsSnapshot? Physics);
+    PhysicsSnapshot? Physics,
+    ShipControlSnapshot? Control);
 
 public readonly record struct Vector3Snapshot(float X, float Y, float Z)
 {
@@ -49,6 +50,8 @@ public sealed record PhysicsSnapshot(
     float Mass,
     Vector3Snapshot LinearVelocity,
     Vector3Snapshot AngularVelocity);
+
+public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw, float Roll);
 
 /// <summary>Создание и восстановление версионированных ECS-снимков секторов.</summary>
 public static class SectorSnapshotService
@@ -76,7 +79,7 @@ public static class SectorSnapshotService
             }
 
             TransformSnapshot? transform = null;
-            if (entity.TryGetComponent(out TransformComponent? transformComponent))
+            if (entity.TryGetComponent(out TransformComponent? transformComponent) && transformComponent is not null)
             {
                 transform = new TransformSnapshot(
                     Vector3Snapshot.From(transformComponent.Position),
@@ -88,7 +91,7 @@ public static class SectorSnapshotService
                 throw new InvalidDataException($"Entity {entity.Id} не содержит Transform и не может быть сохранена в секторе.");
 
             PhysicsSnapshot? physics = null;
-            if (entity.TryGetComponent(out PhysicsComponent? physicsComponent))
+            if (entity.TryGetComponent(out PhysicsComponent? physicsComponent) && physicsComponent is not null)
             {
                 physics = new PhysicsSnapshot(
                     physicsComponent.Mass,
@@ -97,10 +100,18 @@ public static class SectorSnapshotService
             }
 
             if (entity.TryGetComponent(out SectorComponent? sectorComponent)
+                && sectorComponent is not null
                 && sectorComponent.Id != runtime.Id)
             {
                 throw new InvalidDataException(
                     $"Entity {entity.Id} помечена сектором {sectorComponent.Id}, но находится в runtime {runtime.Id}.");
+            }
+
+            ShipControlSnapshot? control = null;
+            if (entity.TryGetComponent(out ShipControlComponent? controlComponent) && controlComponent is not null)
+            {
+                ShipControlState input = controlComponent.Input;
+                control = new ShipControlSnapshot(input.Throttle, input.Pitch, input.Yaw, input.Roll);
             }
 
             entities.Add(new SectorEntitySnapshot(
@@ -108,7 +119,8 @@ public static class SectorSnapshotService
                 entity.PrototypeId,
                 entity.Name,
                 transform,
-                physics));
+                physics,
+                control));
         }
 
         var snapshot = new SectorSnapshot(
@@ -176,6 +188,15 @@ public static class SectorSnapshotService
                     physics.AngularVelocity.ToVector3()));
             }
 
+            if (entitySnapshot.Control is { } control)
+            {
+                ShipControlComponent component = entity.TryGetComponent<ShipControlComponent>(out ShipControlComponent? existingControl)
+                    ? existingControl!
+                    : new ShipControlComponent();
+                component.SetInput(new ShipControlState(control.Throttle, control.Pitch, control.Yaw, control.Roll));
+                entity.SetComponent(component);
+            }
+
             entity.SetComponent(new SectorComponent(runtime.Id));
             runtime.Sectors.Register(entity, runtime.Id);
         }
@@ -207,17 +228,18 @@ public static class SectorSnapshotService
             if (entity.Transform is not { } transform)
                 throw new InvalidDataException($"Сущность {entity.Id} не содержит обязательный Transform.");
 
+            if (!IsFinite(transform.Position) || !IsFinite(transform.Scale)
+                || !IsFinite(transform.Rotation)
+                || transform.Rotation.X * transform.Rotation.X
+                + transform.Rotation.Y * transform.Rotation.Y
+                + transform.Rotation.Z * transform.Rotation.Z
+                + transform.Rotation.W * transform.Rotation.W < 1e-8f)
             {
-                if (!IsFinite(transform.Position) || !IsFinite(transform.Scale)
-                    || !IsFinite(transform.Rotation)
-                    || transform.Rotation.X * transform.Rotation.X
-                    + transform.Rotation.Y * transform.Rotation.Y
-                    + transform.Rotation.Z * transform.Rotation.Z
-                    + transform.Rotation.W * transform.Rotation.W < 1e-8f)
-                {
-                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный Transform.");
-                }
+                throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный Transform.");
             }
+
+            if (entity.Id == long.MaxValue)
+                throw new InvalidDataException("EntityId достиг предельного значения и исчерпывает генератор ID.");
 
             if (entity.Physics is { } physics
                 && (!float.IsFinite(physics.Mass) || physics.Mass <= 0f
@@ -225,8 +247,17 @@ public static class SectorSnapshotService
             {
                 throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный Physics.");
             }
+
+            if (entity.Control is { } control
+                && (!IsAxisValid(control.Throttle) || !IsAxisValid(control.Pitch)
+                    || !IsAxisValid(control.Yaw) || !IsAxisValid(control.Roll)))
+            {
+                throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный ShipControl.");
+            }
         }
     }
+
+    private static bool IsAxisValid(float value) => float.IsFinite(value) && value is >= -1f and <= 1f;
 
     private static bool IsFinite(Vector3Snapshot value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
