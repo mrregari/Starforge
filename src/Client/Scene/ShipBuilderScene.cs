@@ -1009,7 +1009,7 @@ public sealed class ShipBuilderScene
                 return;
             }
 
-            if (_selectedBlocks.Count >= BlockStructure.MaximumBatchPlacementCount
+            if (SelectedBlockCount >= BlockStructure.MaximumBatchPlacementCount
                 && !_selectedBlocks.Contains(anchor))
             {
                 Console.WriteLine("Выделение ограничено 256 блоками.");
@@ -1042,7 +1042,7 @@ public sealed class ShipBuilderScene
         }
 
         int resultingCount = addToSelection
-            ? _selectedBlocks.Union(group).Count()
+            ? _selectedSpatialBlocks.Count + _selectedBlocks.Union(group).Count()
             : group.Count;
         if (group.Count > BlockStructure.MaximumBatchPlacementCount
             || resultingCount > BlockStructure.MaximumBatchPlacementCount)
