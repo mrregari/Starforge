@@ -29,7 +29,7 @@ public sealed class TcpGameServer(
     GalaxyRegistry galaxyRegistry) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
-    private const int MaxIncomingLineLength = 16_384;
+    private const int MaxIncomingLineLength = 131_072;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
     private const int MaxReplicatedShipBlockCount = 4096;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -252,6 +252,39 @@ public sealed class TcpGameServer(
                         break;
 
                     await ProcessRotateCommandAsync(connection, rotate, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.PlaceSpatialBlocks)
+                {
+                    ClientSpatialBlockPlaceCommand? spatialPlace =
+                        JsonSerializer.Deserialize<ClientSpatialBlockPlaceCommand>(line, JsonOptions);
+                    if (spatialPlace is null)
+                        break;
+
+                    await ProcessSpatialPlaceCommandAsync(connection, spatialPlace, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.ResizeSpatialBlock)
+                {
+                    ClientSpatialBlockResizeCommand? spatialResize =
+                        JsonSerializer.Deserialize<ClientSpatialBlockResizeCommand>(line, JsonOptions);
+                    if (spatialResize is null)
+                        break;
+
+                    await ProcessSpatialResizeCommandAsync(connection, spatialResize, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.RemoveSpatialBlocks)
+                {
+                    ClientSpatialBlockRemoveCommand? spatialRemove =
+                        JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(line, JsonOptions);
+                    if (spatialRemove is null)
+                        break;
+
+                    await ProcessSpatialRemoveCommandAsync(connection, spatialRemove, serverToken);
                     continue;
                 }
 
@@ -695,6 +728,158 @@ public sealed class TcpGameServer(
         return true;
     }
 
+    private async Task ProcessSpatialPlaceCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockPlaceCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Размещение свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message);
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialPlaceCommand(
+        BlockStructure world,
+        ClientSpatialBlockPlaceCommand command,
+        out string message)
+    {
+        message = "Некорректная команда размещения свободных блоков.";
+        if (!command.IsValid || command.Placements is null)
+            return false;
+
+        var placements = new SpatialBlockPlacement[command.Placements.Length];
+        for (int i = 0; i < command.Placements.Length; i++)
+        {
+            if (!command.Placements[i].TryToPlacement(world.Registry, out placements[i]))
+            {
+                message = "Размещение отклонено: тип блока, размеры или ориентация недопустимы.";
+                return false;
+            }
+        }
+
+        if (!world.TryPlaceSpatialBlocks(placements, out long[] instanceIds))
+        {
+            message = "Размещение отклонено: блоки пересекаются, не соединяются с ядром или превышают лимиты структуры.";
+            return false;
+        }
+
+        message = $"Размещено свободных блоков: {instanceIds.Length}.";
+        return true;
+    }
+
+    private async Task ProcessSpatialResizeCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockResizeCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Изменение размера свободного блока доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message);
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialResizeCommand(
+        BlockStructure world,
+        ClientSpatialBlockResizeCommand command,
+        out string message)
+    {
+        message = "Некорректная команда изменения размера свободного блока.";
+        if (!command.IsValid
+            || !BlockDimensions.TryCreate(
+                new Vector3(command.SizeX, command.SizeY, command.SizeZ),
+                out BlockDimensions dimensions))
+            return false;
+
+        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions))
+        {
+            message = "Изменение размера отклонено: экземпляр не найден, не масштабируется, пересекает другие блоки или теряет связь с ядром.";
+            return false;
+        }
+
+        message = $"Размер свободного блока {command.InstanceId} изменён.";
+        return true;
+    }
+
+    private async Task ProcessSpatialRemoveCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockRemoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Удаление свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message);
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialRemoveCommand(
+        BlockStructure world,
+        ClientSpatialBlockRemoveCommand command,
+        out string message)
+    {
+        message = "Некорректная команда удаления свободных блоков.";
+        if (!command.IsValid || command.InstanceIds is null)
+            return false;
+
+        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
+        if (removed == 0)
+        {
+            message = "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.";
+            return false;
+        }
+
+        message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
+        return true;
+    }
+
     private bool TryExecuteBatchCommand(
         BlockStructure world,
         ClientBlockBatchCommand command,
@@ -1053,12 +1238,17 @@ public sealed class TcpGameServer(
                 blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
         }
 
+        SpatialBlockState[] spatialBlocks = CaptureSpatialBlocks(world);
+        if (spatialBlocks.Length > BlockStructure.MaximumSpatialBlockCount)
+            return null;
+
         return new RemoteShipState(
             connection.ControlledEntityId,
             world.Grid.SizeX,
             world.Grid.SizeY,
             world.Grid.SizeZ,
-            blocks.ToArray());
+            blocks.ToArray(),
+            spatialBlocks);
     }
 
     private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
@@ -1099,7 +1289,8 @@ public sealed class TcpGameServer(
         return new ServerMessage(
             NetworkMessageTypes.WorldSnapshot,
             Revision: connection.Revision,
-            Blocks: blocks.ToArray());
+            Blocks: blocks.ToArray(),
+            SpatialBlocks: CaptureSpatialBlocks(world));
     }
 
     /// <summary>
@@ -1128,8 +1319,15 @@ public sealed class TcpGameServer(
         return new ServerMessage(
             NetworkMessageTypes.WorldDelta,
             Revision: connection.Revision,
-            Blocks: changes.ToArray());
+            Blocks: changes.ToArray(),
+            SpatialBlocks: CaptureSpatialBlocks(world));
     }
+
+    private static SpatialBlockState[] CaptureSpatialBlocks(BlockStructure world) =>
+        world.SpatialBlocks
+            .Where(block => !world.IsLegacySpatialBlock(block.InstanceId))
+            .Select(SpatialBlockState.From)
+            .ToArray();
 
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
         x + world.Grid.SizeX * (y + world.Grid.SizeY * z);
