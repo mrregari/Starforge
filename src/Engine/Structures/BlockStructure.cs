@@ -466,10 +466,15 @@ public class BlockStructure : SceneObject
                 && !sourceSet.Contains(destination))
                 return false;
 
+            var source = (X: destination.X - deltaX, Y: destination.Y - deltaY, Z: destination.Z - deltaZ);
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            Quaternion orientation = _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters)
+                ? ReadBlockOrientation(parameters)
+                : Quaternion.Identity;
             var geometry = new BlockInstanceGeometry(
                 CellToLocal(destination.X, destination.Y, destination.Z),
                 BlockDimensions.Unit,
-                Quaternion.Identity);
+                orientation);
             if (!IsGeometryFree(geometry, ignoredSpatialIds))
                 return false;
         }
@@ -629,15 +634,32 @@ public class BlockStructure : SceneObject
             .Where(id => id != 0)
             .ToHashSet();
         foreach (var destination in destinationSet)
-        {
             if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
                 && !sourceSet.Contains(destination))
                 return false;
 
+        Quaternion rotationDelta = Quaternion.CreateFromAxisAngle(
+            axis switch
+            {
+                BlockRotationAxis.X => Vector3.UnitX,
+                BlockRotationAxis.Y => Vector3.UnitY,
+                BlockRotationAxis.Z => Vector3.UnitZ,
+                _ => throw new ArgumentOutOfRangeException(nameof(axis))
+            },
+            quarterTurns * (MathF.PI * 0.5f));
+        foreach (var source in sourceSet)
+        {
+            if (!TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+                return false;
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            Quaternion orientation = _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters)
+                ? ReadBlockOrientation(parameters)
+                : Quaternion.Identity;
+            orientation = Quaternion.Normalize(rotationDelta * orientation);
             var geometry = new BlockInstanceGeometry(
                 CellToLocal(destination.X, destination.Y, destination.Z),
                 BlockDimensions.Unit,
-                Quaternion.Identity);
+                orientation);
             if (!IsGeometryFree(geometry, ignoredSpatialIds))
                 return false;
         }

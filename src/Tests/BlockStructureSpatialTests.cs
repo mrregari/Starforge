@@ -1,0 +1,185 @@
+using System.Numerics;
+using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Content;
+using GameShared.Systems;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class BlockStructureSpatialTests
+{
+    private static BlockRegistry CreateRegistry()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+                  canResize: "false"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            name: Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+            """);
+        return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+    }
+
+    private static BlockStructure CreateStructure() =>
+        new("spatial-test", 5, 5, 5, CreateRegistry());
+
+    private static SpatialBlockPlacement MakePlacement(BlockStructure structure, Vector3 center, Vector3? size = null)
+    {
+        return new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(
+                center,
+                new BlockDimensions(size ?? Vector3.One),
+                Quaternion.Identity));
+    }
+
+    [Fact]
+    public void LegacyGridBlocksAreMirroredIntoSpatialWorldAndUseFaceConnectivity()
+    {
+        var structure = CreateStructure();
+
+        Assert.Equal(1, structure.SpatialBlockCount);
+        Assert.True(structure.TryGetSpatialBlock(structure.CoreSpatialInstanceId, out SpatialBlock core));
+        Assert.Equal(Vector3.Zero, core.Geometry.Center);
+        Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "hull"));
+
+        Assert.Equal(2, structure.SpatialBlockCount);
+        Assert.True(structure.IsConnected(structure.Core.X + 1, structure.Core.Y, structure.Core.Z));
+        Assert.Equal(12f, structure.Stats.TotalMass);
+        Assert.Equal(200, structure.Stats.MaxHealth);
+    }
+
+    [Fact]
+    public void VariableBlockCanTouchCoreFaceAndScalesMassAndHealthByVolume()
+    {
+        var structure = CreateStructure();
+        var placement = MakePlacement(structure, new Vector3(1f, 0f, 0f), new Vector3(1f, 2f, 0.25f));
+
+        Assert.True(structure.CanPlaceSpatialBlocks([placement]));
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+        Assert.Single(ids);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+        Assert.Equal(2, structure.Stats.BlockCount);
+        Assert.Equal(11f, structure.Stats.TotalMass, 5);
+        Assert.Equal(150, structure.Stats.MaxHealth);
+        Assert.Equal(150, structure.Stats.TotalHealth);
+    }
+
+    [Fact]
+    public void VariableBlockRejectsOverlapGapAndEdgeOnlyContact()
+    {
+        var structure = CreateStructure();
+
+        Assert.False(structure.CanPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(0.75f, 0f, 0f), new Vector3(1f, 2f, 0.25f))]));
+        Assert.False(structure.CanPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(2f, 0f, 0f), new Vector3(1f, 2f, 0.25f))]));
+        Assert.False(structure.CanPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(1f, 1.5f, 0f), new Vector3(1f, 2f, 0.25f))]));
+    }
+
+    [Fact]
+    public void SpatialBatchMustFormOneContinuousFaceConnectedPathToCore()
+    {
+        var structure = CreateStructure();
+        var placements = new[] {
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(2f, 0f, 0f))
+        };
+
+        Assert.True(structure.CanPlaceSpatialBlocks(placements));
+        Assert.False(structure.CanPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(3f, 0f, 0f))
+        ]));
+        Assert.True(structure.TryPlaceSpatialBlocks(placements, out long[] ids));
+        Assert.Equal(3, structure.Stats.BlockCount);
+        Assert.All(ids, id => Assert.True(structure.IsSpatialBlockConnected(id)));
+    }
+
+    [Fact]
+    public void RemovingSupportBlockAlsoRemovesDetachedSpatialComponents()
+    {
+        var structure = CreateStructure();
+        var placements = new[] {
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(2f, 0f, 0f))
+        };
+
+        Assert.True(structure.TryPlaceSpatialBlocks(placements, out long[] ids));
+        Assert.True(structure.TryRemoveSpatialBlock(ids[0]));
+
+        Assert.Equal(1, structure.Stats.BlockCount);
+        Assert.False(structure.TryGetSpatialBlock(ids[0], out _));
+        Assert.False(structure.TryGetSpatialBlock(ids[1], out _));
+        Assert.Equal(10f, structure.Stats.TotalMass);
+    }
+
+    [Fact]
+    public void FaceContactRequiresAreaAndWorksForRotatedBoxes()
+    {
+        var core = new BlockInstanceGeometry(Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+        var touching = new BlockInstanceGeometry(new Vector3(1f, 0f, 0f), BlockDimensions.Unit, Quaternion.Identity);
+        var edgeOnly = new BlockInstanceGeometry(new Vector3(1f, 1f, 0f), BlockDimensions.Unit, Quaternion.Identity);
+        var rotated = new BlockInstanceGeometry(
+            new Vector3(1f, 0f, 0f), BlockDimensions.Unit,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f));
+
+        Assert.True(core.TouchesFace(touching));
+        Assert.False(core.TouchesFace(edgeOnly));
+        Assert.True(core.TouchesFace(rotated));
+    }
+
+    [Fact]
+    public void PublishedStructureCopiesFreeformSpatialBlocksAndKeepsConnectivity()
+    {
+        var registry = CreateRegistry();
+        var builder = new BlockStructure("builder", 5, 5, 5, registry);
+        var gameplay = new BlockStructure("gameplay", 5, 5, 5, registry);
+        Assert.True(builder.TryPlaceSpatialBlocks([
+            MakePlacement(builder, new Vector3(1f, 0f, 0f), new Vector3(1f, 2f, 0.25f))
+        ], out long[] ids));
+
+        Assert.True(gameplay.TryReplaceContentsFrom(builder));
+
+        Assert.Equal(2, gameplay.Stats.BlockCount);
+        Assert.Equal(11f, gameplay.Stats.TotalMass, 5);
+        Assert.True(gameplay.TryGetSpatialBlock(ids[0], out SpatialBlock copied));
+        Assert.Equal(new Vector3(1f, 2f, 0.25f), copied.Geometry.Dimensions.Value);
+        Assert.True(gameplay.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void ConnectivityCleanupRemovesFreeformBlocksWhenCoreIsDestroyed()
+    {
+        var structure = CreateStructure();
+        var placements = new[] {
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(2f, 0f, 0f))
+        };
+        Assert.True(structure.TryPlaceSpatialBlocks(placements, out long[] ids));
+        Assert.Equal(1, structure.RemoveBlocks([structure.Core]));
+        Assert.True(structure.IsDestroyed);
+
+        int removed = BlockConnectivitySystem.DestroyDisconnected(structure);
+        Assert.Equal(2, removed);
+        Assert.All(ids, id => Assert.False(structure.TryGetSpatialBlock(id, out _)));
+        Assert.Equal(0, structure.SpatialBlockCount);
+    }
+}
