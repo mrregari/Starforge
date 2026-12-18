@@ -67,6 +67,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private ShipControlState? _lastSentShipInput;
+    private ClientGameMode? _pendingModeChange;
 
     private float _droneAngle;
     private float _inspectAngle;
@@ -306,9 +307,17 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
-                Console.WriteLine(message.Accepted
-                    ? $"Сервер: {message.Message}"
-                    : $"Команда отклонена: {message.Message}");
+                if (!message.Accepted && message.RequestId == 0 && _pendingModeChange.HasValue)
+                {
+                    _pendingModeChange = null;
+                    Console.WriteLine($"Переключение пространства отклонено: {message.Message}");
+                }
+                else
+                {
+                    Console.WriteLine(message.Accepted
+                        ? $"Сервер: {message.Message}"
+                        : $"Команда отклонена: {message.Message}");
+                }
                 continue;
             }
 
@@ -393,6 +402,14 @@ public sealed class ShipBuilderScene
 
             if (message.Blocks is null || message.Revision <= _worldRevision)
                 continue;
+
+            // Сервер присылает WorldSnapshot только после успешной смены пространства.
+            // Сначала переключаем активную структуру, затем применяем снимок к её сетке.
+            if (message.Type == NetworkMessageTypes.WorldSnapshot && _pendingModeChange is ClientGameMode confirmedMode)
+            {
+                ApplyModeLocally(confirmedMode);
+                _pendingModeChange = null;
+            }
 
             var grid = Ship.Grid;
             if (message.Type == NetworkMessageTypes.WorldSnapshot)
@@ -868,9 +885,36 @@ public sealed class ShipBuilderScene
 
     private void SetMode(ClientGameMode mode)
     {
-        if (Mode == mode)
+        if (Mode == mode || _pendingModeChange.HasValue)
             return;
 
+        if (_networkClient is not null)
+        {
+            // Не переключаем локальный режим до подтверждения сервера. Иначе при отказе
+            // публикации клиент показывает пустой игровой корабль, хотя сервер остался в Builder.
+            if (!_networkClient.SendModeChange(mode))
+            {
+                Console.WriteLine("Не удалось отправить переключение пространства на сервер.");
+                return;
+            }
+
+            _pendingModeChange = mode;
+            Console.WriteLine("Ожидание подтверждения сервера о смене пространства...");
+            return;
+        }
+
+        // В автономном режиме нет сервера, который перенесёт постройку между мирами.
+        if (mode == ClientGameMode.Gameplay && !_gameplayShip.TryReplaceContentsFrom(_builderShip))
+        {
+            Console.WriteLine("Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.");
+            return;
+        }
+
+        ApplyModeLocally(mode);
+    }
+
+    private void ApplyModeLocally(ClientGameMode mode)
+    {
         Mode = mode;
         Ship = mode == ClientGameMode.Builder ? _builderShip : _gameplayShip;
         if (mode == ClientGameMode.Builder)
@@ -878,12 +922,11 @@ public sealed class ShipBuilderScene
             Ship.Transform.Position = Vector3.Zero;
             Ship.Transform.Rotation = Quaternion.Identity;
         }
+
         RefreshActiveStructures();
         _selectedBlocks.Clear();
         _clipboard = null;
         _targetStructure = null;
-        if (_networkClient is not null && !_networkClient.SendModeChange(mode))
-            Console.WriteLine("Не удалось отправить переключение пространства на сервер.");
 
         Console.WriteLine(mode == ClientGameMode.Builder
             ? "Личное пространство строительства: курсор свободен, урон отключён."
