@@ -334,12 +334,23 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool builderMode = command.Mode == ClientGameMode.Builder;
+        bool deployedShip = false;
+        bool deploymentRejected = false;
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode == builderMode)
                 return;
 
-            if (_gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            // Выход из приватного Builder публикует последнюю собранную конфигурацию
+            // в игровой корабль. Сервер повторно проверяет целостность всей конструкции.
+            if (!builderMode && sender.IsBuilderMode)
+            {
+                deployedShip = sender.GameplayWorld.TryReplaceContentsFrom(sender.BuilderWorld);
+                deploymentRejected = !deployedShip;
+            }
+
+            if (!deploymentRejected
+                && _gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
                 && ship is not null
                 && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
                 && physics is not null)
@@ -362,8 +373,20 @@ public sealed class TcpGameServer(
                 }
             }
 
-            sender.IsBuilderMode = builderMode;
+            if (!deploymentRejected)
+                sender.IsBuilderMode = builderMode;
         }
+
+        if (deploymentRejected)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                Accepted: false,
+                Message: "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.",
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
         sender.Revision++;
         await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
         await sender.SendAsync(new ServerMessage(
@@ -371,8 +394,13 @@ public sealed class TcpGameServer(
             Accepted: true,
             Message: builderMode
                 ? "Открыта личная строительная комната."
-                : "Выполнен вход в игровое пространство.",
+                : deployedShip
+                    ? "Корабль опубликован в игровом мире."
+                    : "Выполнен вход в игровое пространство.",
             Revision: sender.Revision), cancellationToken);
+
+        if (deployedShip)
+            BroadcastRemoteShipGeometry(sender);
     }
 
     private async Task ProcessCommandAsync(
@@ -668,6 +696,35 @@ public sealed class TcpGameServer(
             Entities: changed.ToArray(),
             RemovedEntityIds: removed.ToArray(),
             RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds));
+    }
+
+    private void BroadcastRemoteShipGeometry(ClientConnection owner)
+    {
+        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(owner);
+        if (snapshot is null)
+            return;
+
+        lock (_simulationLock)
+        {
+            foreach (ClientConnection recipient in _clients.Values)
+            {
+                if (ReferenceEquals(recipient, owner))
+                    continue;
+
+                recipient.EntityRevision++;
+                var update = new ServerMessage(
+                    NetworkMessageTypes.EntityDelta,
+                    EntityRevision: recipient.EntityRevision,
+                    Entities: Array.Empty<EntityTransformState>(),
+                    RemovedEntityIds: Array.Empty<long>(),
+                    RemoteShips: [snapshot]);
+                if (!recipient.TryQueueSend(update))
+                {
+                    Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
+                    recipient.Dispose();
+                }
+            }
+        }
     }
 
     private RemoteShipState[] CreateRemoteShipSnapshots(ClientConnection currentConnection)
