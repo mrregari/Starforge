@@ -29,7 +29,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage firstWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
 
-        Assert.Single(firstWorld.Blocks!);
+        Assert.Equal(2, firstWorld.Blocks!.Length);
         Assert.Single(firstEntities.Entities!);
         long firstEntityId = firstEntities.ControlledEntityId;
         Assert.Contains(firstEntities.Entities!, entity => entity.EntityId == firstEntityId);
@@ -37,7 +37,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage secondWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
 
-        Assert.Single(secondWorld.Blocks!);
+        Assert.Equal(2, secondWorld.Blocks!.Length);
         Assert.Equal(2, secondEntities.Entities!.Length);
         Assert.Contains(secondEntities.Entities, entity => entity.EntityId == firstEntityId);
 
@@ -70,8 +70,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains(privateDelta.Blocks!, block =>
             block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
 
-        await Task.Delay(200);
-        Assert.Equal(0, first.PendingBytes);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
         // Leaving Builder publishes the validated layout. Only then does the peer
         // receive the updated geometry for the second player's gameplay ship.
@@ -197,7 +196,6 @@ public sealed class MultiplayerNetworkIntegrationTests
         }
 
         public ServerHandshakeResponse Handshake { get; }
-        public int PendingBytes => _client.Available;
 
         public static async Task<TestPeer> ConnectAsync(RunningServer server)
         {
@@ -247,6 +245,25 @@ public sealed class MultiplayerNetworkIntegrationTests
         {
             string json = JsonSerializer.Serialize(message, JsonOptions);
             await _writer.WriteLineAsync(json);
+        }
+
+        public async Task<bool> TryReadUnexpectedMessageAsync(TimeSpan timeout)
+        {
+            using var timeoutSource = new CancellationTokenSource(timeout);
+            try
+            {
+                string? line = await _reader.ReadLineAsync(timeoutSource.Token);
+                if (line is null)
+                    throw new EndOfStreamException("Соединение закрылось во время проверки приватности Builder.");
+
+                _ = JsonSerializer.Deserialize<ServerMessage>(line, JsonOptions)
+                    ?? throw new InvalidDataException("Сервер прислал пустое сообщение.");
+                return true;
+            }
+            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
+            {
+                return false;
+            }
         }
 
         public Task<ServerMessage> ReadExpectedAsync(string type, TimeSpan timeout) =>
