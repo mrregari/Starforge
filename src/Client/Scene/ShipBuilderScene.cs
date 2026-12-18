@@ -504,7 +504,8 @@ public sealed class ShipBuilderScene
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
-        var outcome = structure.DamageBlockFromRay(Camera.Position, Camera.Forward, Reach, ShotDamage, out hit);
+        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlockFromRay(
+            structure, Camera.Position, Camera.Forward, Reach, ShotDamage, out hit);
         switch (outcome)
         {
             case DamageOutcome.Damaged:
