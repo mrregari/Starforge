@@ -207,7 +207,8 @@ public sealed class SpatialBlockWorld
         Vector3 origin,
         Vector3 direction,
         float maximumDistance,
-        out SpatialBlockRaycastHit hit)
+        out SpatialBlockRaycastHit hit,
+        IReadOnlySet<long>? excludedInstanceIds = null)
     {
         hit = default;
         float directionLengthSquared = direction.LengthSquared();
@@ -231,6 +232,9 @@ public sealed class SpatialBlockWorld
 
         foreach (long id in candidates)
         {
+            if (excludedInstanceIds?.Contains(id) == true)
+                continue;
+
             SpatialBlock block = _blocks[id];
             if (!TryIntersectRay(block.Geometry, origin, direction, maximumDistance,
                     out float distance, out Vector3 normal))
