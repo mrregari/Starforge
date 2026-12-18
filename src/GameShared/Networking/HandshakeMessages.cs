@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 17;
+    public const int Version = 18;
 }
 
 public static class NetworkMessageTypes
@@ -22,6 +22,8 @@ public static class NetworkMessageTypes
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
+    public const string UndoBuilderEdit = "undoBuilderEdit";
+    public const string RedoBuilderEdit = "redoBuilderEdit";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -59,6 +61,13 @@ public sealed record ClientSectorTransition(
     public bool IsValid =>
         Type == NetworkMessageTypes.ChangeSector
         && RequestId > 0;
+}
+
+/// <summary>Запрос на отмену или повтор последней подтверждённой строительной транзакции.</summary>
+public sealed record ClientBuilderHistoryCommand(string Type, long RequestId)
+{
+    public bool IsValid => RequestId > 0
+        && (Type == NetworkMessageTypes.UndoBuilderEdit || Type == NetworkMessageTypes.RedoBuilderEdit);
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
