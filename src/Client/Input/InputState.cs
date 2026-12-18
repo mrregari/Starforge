@@ -25,6 +25,7 @@ public sealed class InputState
     private bool _pasteSelection;
     private int _blockSelection;
     private bool _toggleInspect;
+    private bool _toggleMode;
     private bool _fire;
 
     public void OnKey(GlfwKey key, GlfwKeyAction action)
@@ -33,7 +34,9 @@ public sealed class InputState
         {
             _heldKeys.Add(key);
 
-            if (key == GlfwKey.R)
+            if (key == GlfwKey.B)
+                _toggleMode = true;
+            else if (key == GlfwKey.R)
                 _toggleInspect = true;
             else if (key == GlfwKey.F)
                 _fire = true;
@@ -122,6 +125,23 @@ public sealed class InputState
     private bool IsShiftDown() =>
         _heldKeys.Contains(GlfwKey.LeftShift) || _heldKeys.Contains(GlfwKey.RightShift);
 
+    /// <summary>Возвращает смещение мыши независимо от кнопок (для захваченного игрового курсора).</summary>
+    public (float X, float Y) ConsumeLookDelta()
+    {
+        var delta = (_mouseDeltaX, _mouseDeltaY);
+        _mouseDeltaX = 0f;
+        _mouseDeltaY = 0f;
+        return delta;
+    }
+
+    /// <summary>Сбрасывает накопленное смещение после переключения режима курсора.</summary>
+    public void ResetCursorDelta()
+    {
+        _mouseDeltaX = 0f;
+        _mouseDeltaY = 0f;
+        _hasCursor = false;
+    }
+
     /// <summary>Возвращает смещение мыши только во время удержания ПКМ.</summary>
     public (float X, float Y) ConsumeOrbitDelta()
     {
@@ -181,6 +201,13 @@ public sealed class InputState
     {
         int result = _blockSelection;
         _blockSelection = 0;
+        return result;
+    }
+
+    public bool ConsumeToggleMode()
+    {
+        bool result = _toggleMode;
+        _toggleMode = false;
         return result;
     }
 
