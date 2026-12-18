@@ -36,7 +36,11 @@ public partial class BlockStructure
         {
             BuilderEditSnapshot before = CaptureBuilderEditSnapshot();
             if (!operation())
+            {
+                if (!TryApplyBuilderEditSnapshot(before))
+                    throw new InvalidOperationException("Не удалось откатить неуспешную строительную транзакцию.");
                 return false;
+            }
 
             _builderUndo.Push(before);
             TrimHistory(_builderUndo);
