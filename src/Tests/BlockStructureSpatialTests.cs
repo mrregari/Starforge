@@ -50,6 +50,70 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void BuilderHistoryUndoRedoRestoresSpatialGroupGeometry()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement[] placements =
+        [
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(2f, 0f, 0f)),
+        ];
+
+        Assert.True(structure.TryExecuteBuilderEdit(
+            () => structure.TryPlaceSpatialBlocks(placements, out _)));
+        long[] ids = structure.SpatialBlocks
+            .Where(block => !structure.IsLegacySpatialBlock(block.InstanceId))
+            .Select(block => block.InstanceId)
+            .Order()
+            .ToArray();
+        Assert.Equal(2, ids.Length);
+        Assert.True(structure.TryExecuteBuilderEdit(
+            () => structure.TryMoveSpatialBlocks(ids, new Vector3(0f, 0.5f, 0f))));
+        Assert.Equal(new Vector3(1f, 0.5f, 0f),
+            Assert.Single(structure.SpatialBlocks, block => block.InstanceId == ids[0]).Geometry.Center);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.Equal(new Vector3(1f, 0f, 0f),
+            Assert.Single(structure.SpatialBlocks, block => block.InstanceId == ids[0]).Geometry.Center);
+        Assert.True(structure.CanRedoBuilderEdit);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.Equal(new Vector3(1f, 0.5f, 0f),
+            Assert.Single(structure.SpatialBlocks, block => block.InstanceId == ids[0]).Geometry.Center);
+        Assert.False(structure.CanRedoBuilderEdit);
+    }
+
+    [Fact]
+    public void BuilderHistoryPreservesAdaptiveDamageAndBlockParameters()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.SetBlockParameter(x, y, z, "Owner", Engine.Parameters.ParameterValue.Text("builder")));
+        Assert.True(structure.TrySubdivideBlockAt(x, y, z, new Vector3(0.25f, 0.25f, 0.25f)));
+        Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out var beforeAdaptive));
+        int leavesBefore = beforeAdaptive.LeafCount;
+
+        Assert.True(structure.TryExecuteBuilderEdit(() =>
+            structure.TryPlaceBlocks([(x + 1, y, z, structure.Registry.Get("hull").Id)])));
+        Assert.False(structure.Grid.GetBlock(x + 1, y, z).IsAir);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.True(structure.Grid.GetBlock(x + 1, y, z).IsAir);
+        Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out var restoredAdaptive));
+        Assert.Equal(leavesBefore, restoredAdaptive.LeafCount);
+        Assert.True(structure.TryGetBlockParameters(x, y, z, out var parameters));
+        Assert.Equal("builder", parameters.Get("Owner").AsText());
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(x + 1, y, z).IsAir);
+        Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out var redoneAdaptive));
+        Assert.Equal(leavesBefore, redoneAdaptive.LeafCount);
+    }
+
+    [Fact]
     public void LegacyGridBlocksAreMirroredIntoSpatialWorldAndUseFaceConnectivity()
     {
         var structure = CreateStructure();
