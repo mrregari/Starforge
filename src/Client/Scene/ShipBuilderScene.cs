@@ -29,6 +29,8 @@ public enum ShipBuilderTool
     Copy,
     /// <summary>Переносит выделенную группу на выбранную грань.</summary>
     Move,
+    /// <summary>Показывает предпросмотр вставки из буфера; ЛКМ подтверждает операцию.</summary>
+    Paste,
     /// <summary>Поворачивает выделенную группу вокруг выбранной оси сетки.</summary>
     Rotate,
 }
@@ -145,7 +147,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
-        Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
         Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
         Console.WriteLine("Rotate: выбери группу, укажи ось X/Y/Z в панели и нажми ЛКМ для поворота на 90°.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
@@ -187,8 +189,28 @@ public sealed class ShipBuilderScene
 
     public void SetBuilderTool(ShipBuilderTool tool)
     {
-        if (Enum.IsDefined(tool))
-            ActiveTool = tool;
+        if (!Enum.IsDefined(tool))
+            return;
+
+        if (tool == ShipBuilderTool.Paste)
+        {
+            BeginPastePreview();
+            return;
+        }
+
+        ActiveTool = tool;
+    }
+
+    public void BeginPastePreview()
+    {
+        if (_clipboard is not { Length: > 0 })
+        {
+            Console.WriteLine("Буфер обмена пуст.");
+            return;
+        }
+
+        ActiveTool = ShipBuilderTool.Paste;
+        Console.WriteLine("Предпросмотр вставки: наведи курсор на грань корабля; зелёный — можно вставить, красный — нельзя. ЛКМ подтверждает.");
     }
 
     public void SelectBlock(BlockDefinition definition)
@@ -371,7 +393,7 @@ public sealed class ShipBuilderScene
 
         bool pasteClicked = input.ConsumePasteSelection();
         if (Mode == ClientGameMode.Builder && pasteClicked)
-            PasteSelection();
+            BeginPastePreview();
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
@@ -409,6 +431,10 @@ public sealed class ShipBuilderScene
 
                 case ShipBuilderTool.Move:
                     MoveSelection();
+                    break;
+
+                case ShipBuilderTool.Paste:
+                    PasteSelection();
                     break;
 
                 case ShipBuilderTool.Rotate:
@@ -1000,6 +1026,21 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        if (ActiveTool == ShipBuilderTool.Paste)
+        {
+            if (_clipboard is not { Length: > 0 })
+                return;
+
+            BlockEdit[] edits = BuildPasteEditsAt(targetX, targetY, targetZ);
+            var placements = edits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray();
+            _ghostPreviewValid = Ship.CanPlaceBlocks(placements);
+            foreach (var edit in edits)
+                _ghostPreview.Add((edit.X, edit.Y, edit.Z, edit.BlockId));
+            return;
+        }
+
         if (ActiveTool != ShipBuilderTool.Move || _selectedBlocks.Count == 0)
             return;
 
@@ -1198,6 +1239,20 @@ public sealed class ShipBuilderScene
         }
     }
 
+    private BlockEdit[] BuildPasteEditsAt(int anchorX, int anchorY, int anchorZ)
+    {
+        if (_clipboard is not { Length: > 0 })
+            return [];
+
+        return _clipboard
+            .Select(block => new BlockEdit(
+                anchorX + block.X,
+                anchorY + block.Y,
+                anchorZ + block.Z,
+                block.BlockId))
+            .ToArray();
+    }
+
     private void PasteSelection()
     {
         if (_clipboard is not { Length: > 0 })
@@ -1215,13 +1270,18 @@ public sealed class ShipBuilderScene
         int anchorX = _target.X + (int)_target.Normal.X;
         int anchorY = _target.Y + (int)_target.Normal.Y;
         int anchorZ = _target.Z + (int)_target.Normal.Z;
-        BlockEdit[] edits = _clipboard
-            .Select(block => new BlockEdit(
-                anchorX + block.X,
-                anchorY + block.Y,
-                anchorZ + block.Z,
-                block.BlockId))
+        BlockEdit[] edits = BuildPasteEditsAt(anchorX, anchorY, anchorZ);
+        var placements = edits
+            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
             .ToArray();
+
+        // Повторно проверяем непосредственно перед отправкой. Предпросмотр не заменяет
+        // серверную валидацию и не может гарантировать, что состояние мира не изменилось.
+        if (!Ship.CanPlaceBlocks(placements))
+        {
+            Console.WriteLine("Вставка отклонена: проверь коллизии, границы сетки и связность всей группы.");
+            return;
+        }
 
         bool queued;
         if (_networkClient is not null)
@@ -1231,15 +1291,16 @@ public sealed class ShipBuilderScene
         else
         {
             GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
-            queued = Ship.TryPlaceBlocks(edits
-                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-                .ToArray());
+            queued = Ship.TryPlaceBlocks(placements);
             if (queued)
                 PrintStats();
         }
 
+        if (queued)
+            ActiveTool = ShipBuilderTool.Place;
+
         Console.WriteLine(queued
-            ? $"Отправлена вставка группы: {edits.Length} блок(ов)."
+            ? $"Вставка группы отправлена: {edits.Length} блок(ов)."
             : "Вставка не выполнена: группа должна помещаться в пустые ячейки и соединяться с ядром.");
     }
 
