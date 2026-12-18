@@ -13,6 +13,7 @@ public static class NetworkMessageTypes
     public const string PlaceBlock = "placeBlock";
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
+    public const string MoveBlocks = "moveBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -85,6 +86,21 @@ public sealed record ClientBlockBatchCommand(string Type, long RequestId, BlockE
         && RequestId > 0
         && Edits is { Length: > 0 and <= 256 }
         && (Edits.All(edit => edit.BlockId == 0) || Edits.All(edit => edit.BlockId != 0));
+}
+
+/// <summary>Одна исходная ячейка группы, перемещаемой сервером с сохранением состояния блоков.</summary>
+public readonly record struct BlockCell(int X, int Y, int Z);
+
+/// <summary>Атомарный перенос выбранных ячеек на общий целочисленный вектор.</summary>
+public sealed record ClientBlockMoveCommand(
+    string Type, long RequestId, BlockCell[]? Sources, int DeltaX, int DeltaY, int DeltaZ)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.MoveBlocks
+        && RequestId > 0
+        && Sources is { Length: > 0 and <= 256 }
+        && (DeltaX != 0 || DeltaY != 0 || DeltaZ != 0)
+        && Sources.Distinct().Count() == Sources.Length;
 }
 
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>

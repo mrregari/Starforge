@@ -266,4 +266,72 @@ public sealed class BuilderEditorTests
         Assert.False((message with { Edits = [] }).IsValid);
         Assert.False((message with { Edits = [new BlockEdit(1, 1, 1, 0), new BlockEdit(2, 1, 1, 1)] }).IsValid);
     }
+
+    [Fact]
+    public void BlockStructure_MoveBlocks_TranslatesGroupAtomically()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+
+        Assert.True(structure.TryPlaceBlocks([
+            (4, 3, 3, hull),
+            (3, 4, 3, hull),
+            (5, 3, 3, hull),
+            (6, 3, 3, hull),
+        ]));
+
+        Assert.True(structure.TryMoveBlocks([(5, 3, 3), (6, 3, 3)], -1, 1, 0));
+
+        Assert.True(structure.Grid.GetBlock(5, 3, 3).IsAir);
+        Assert.True(structure.Grid.GetBlock(6, 3, 3).IsAir);
+        Assert.Equal(hull, structure.Grid.GetBlock(4, 4, 3).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 4, 3).Id);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void BlockStructure_MoveBlocks_RollsBackDisconnectedOrOccupiedMove()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        Assert.True(structure.PlaceBlockAt(4, 3, 3, hull));
+        Assert.True(structure.PlaceBlockAt(5, 3, 3, hull));
+
+        Assert.False(structure.TryMoveBlocks([(5, 3, 3)], -5, -3, -3));
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 3).Id);
+        Assert.True(structure.Grid.GetBlock(0, 0, 0).IsAir);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        Assert.True(structure.PlaceBlockAt(4, 4, 3, hull));
+        Assert.False(structure.TryMoveBlocks([(5, 3, 3)], -1, 1, 0));
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 3).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(4, 4, 3).Id);
+    }
+
+    [Fact]
+    public void ClientBlockMoveCommand_ValidatesAndRoundTrips()
+    {
+        var message = new ClientBlockMoveCommand(
+            NetworkMessageTypes.MoveBlocks,
+            42,
+            [new BlockCell(4, 3, 3), new BlockCell(5, 3, 3)],
+            0, 1, 0);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ClientBlockMoveCommand restored = JsonSerializer.Deserialize<ClientBlockMoveCommand>(json, options)!;
+
+        Assert.True(restored.IsValid);
+        Assert.Equal(message.Type, restored.Type);
+        Assert.Equal(message.RequestId, restored.RequestId);
+        Assert.Equal(message.DeltaX, restored.DeltaX);
+        Assert.Equal(message.DeltaY, restored.DeltaY);
+        Assert.Equal(message.DeltaZ, restored.DeltaZ);
+        Assert.Equal(message.Sources, restored.Sources);
+        Assert.False((message with { RequestId = 0 }).IsValid);
+        Assert.False((message with { DeltaX = 0, DeltaY = 0, DeltaZ = 0 }).IsValid);
+        Assert.False((message with { Sources = [new BlockCell(4, 3, 3), new BlockCell(4, 3, 3)] }).IsValid);
+    }
 }
