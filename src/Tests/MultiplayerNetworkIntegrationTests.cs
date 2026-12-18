@@ -94,7 +94,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(redoResult.Accepted, redoResult.Message);
         ServerMessage redoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         BlockState restoredByRedo = Assert.Single(redoneWorld.Blocks!);
-        Assert.Equal(new BlockState(6, 4, 4, hullId, 100), restoredByRedo);
+        Assert.Equal(new BlockState(6, 4, 4, hullId, server.Content.Blocks.Get(hullId).MaxHealth), restoredByRedo);
 
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
