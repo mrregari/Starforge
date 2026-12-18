@@ -35,6 +35,8 @@ public sealed class InputState
     private bool _removeSelection;
     private bool _copySelection;
     private bool _pasteSelection;
+    private bool _undoBuilderEdit;
+    private bool _redoBuilderEdit;
     private int _blockSelection;
     private bool _toggleInspect;
     private bool _toggleMode;
@@ -64,6 +66,10 @@ public sealed class InputState
                 _copySelection = true;
             else if (IsControlDown() && key == GlfwKey.V)
                 _pasteSelection = true;
+            else if (IsControlDown() && key == GlfwKey.Z)
+                _undoBuilderEdit = true;
+            else if (IsControlDown() && key == GlfwKey.Y)
+                _redoBuilderEdit = true;
 
             if (key >= GlfwKey.Number1 && key <= GlfwKey.Number9)
                 _blockSelection = key - GlfwKey.Number0;
@@ -254,6 +260,20 @@ public sealed class InputState
     {
         bool result = _pasteSelection;
         _pasteSelection = false;
+        return result;
+    }
+
+    public bool ConsumeUndoBuilderEdit()
+    {
+        bool result = _undoBuilderEdit;
+        _undoBuilderEdit = false;
+        return result;
+    }
+
+    public bool ConsumeRedoBuilderEdit()
+    {
+        bool result = _redoBuilderEdit;
+        _redoBuilderEdit = false;
         return result;
     }
 

@@ -299,6 +299,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.UndoBuilderEdit || messageType == NetworkMessageTypes.RedoBuilderEdit)
+                {
+                    ClientBuilderHistoryCommand? history =
+                        JsonSerializer.Deserialize<ClientBuilderHistoryCommand>(line, JsonOptions);
+                    if (history is null)
+                        break;
+
+                    await ProcessBuilderHistoryCommandAsync(connection, history, serverToken);
+                    continue;
+                }
+
                 ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
                 if (command is null)
                     break;
@@ -591,10 +602,12 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool accepted;
-        string message;
+        string message = "Команда не выполнена.";
         try
         {
-            accepted = TryExecuteCommand(sender, command, out message);
+            accepted = sender.IsBuilderMode
+                ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
+                : TryExecuteCommand(sender, command, out message);
         }
         catch (ArgumentException exception)
         {
@@ -630,7 +643,7 @@ public sealed class TcpGameServer(
         string message = "Пакетное редактирование доступно только в строительном пространстве.";
         bool accepted = false;
         if (sender.IsBuilderMode)
-            accepted = TryExecuteBatchCommand(sender.BuilderWorld, command, out message);
+            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
         if (accepted)
             sender.Revision++;
 
@@ -656,7 +669,7 @@ public sealed class TcpGameServer(
         string message = "Перенос доступен только в строительном пространстве.";
         bool accepted = false;
         if (sender.IsBuilderMode)
-            accepted = TryExecuteMoveCommand(sender.BuilderWorld, command, out message);
+            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
         if (accepted)
             sender.Revision++;
 
@@ -702,7 +715,7 @@ public sealed class TcpGameServer(
         string message = "Поворот доступен только в строительном пространстве.";
         bool accepted = false;
         if (sender.IsBuilderMode)
-            accepted = TryExecuteRotateCommand(sender.BuilderWorld, command, out message);
+            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
         if (accepted)
             sender.Revision++;
 
@@ -739,6 +752,44 @@ public sealed class TcpGameServer(
         return true;
     }
 
+    private async Task ProcessBuilderHistoryCommandAsync(
+        ClientConnection sender,
+        ClientBuilderHistoryCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "История доступна только в личном строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (command.IsValid && sender.IsBuilderMode)
+            {
+                accepted = command.Type == NetworkMessageTypes.UndoBuilderEdit
+                    ? sender.BuilderWorld.UndoBuilderEdit()
+                    : sender.BuilderWorld.RedoBuilderEdit();
+                message = accepted
+                    ? command.Type == NetworkMessageTypes.UndoBuilderEdit
+                        ? "Последняя строительная операция отменена."
+                        : "Строительная операция повторена."
+                    : command.Type == NetworkMessageTypes.UndoBuilderEdit
+                        ? "Нет доступных операций для отмены."
+                        : "Нет доступных операций для повтора.";
+            }
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
     private async Task ProcessSpatialPlaceCommandAsync(
         ClientConnection sender,
         ClientSpatialBlockPlaceCommand command,
@@ -749,7 +800,7 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message);
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message));
 
             if (accepted)
                 sender.Revision++;
@@ -805,7 +856,7 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message);
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message));
 
             if (accepted)
                 sender.Revision++;
@@ -854,7 +905,7 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message);
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message));
 
             if (accepted)
                 sender.Revision++;
@@ -901,7 +952,7 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = TryExecuteSpatialTransformCommand(sender.BuilderWorld, command, out message);
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialTransformCommand(sender.BuilderWorld, command, out message));
 
             if (accepted)
                 sender.Revision++;

@@ -76,6 +76,26 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains(privateDelta.Blocks!, block =>
             block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
 
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 42));
+        ServerMessage undoResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 42,
+            NetworkTimeout);
+        Assert.True(undoResult.Accepted, undoResult.Message);
+        ServerMessage undoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState removedByUndo = Assert.Single(undoneWorld.Blocks!);
+        Assert.Equal(new BlockState(6, 4, 4, 0, 0), removedByUndo);
+
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 43));
+        ServerMessage redoResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 43,
+            NetworkTimeout);
+        Assert.True(redoResult.Accepted, redoResult.Message);
+        ServerMessage redoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState restoredByRedo = Assert.Single(redoneWorld.Blocks!);
+        Assert.Equal(new BlockState(6, 4, 4, hullId, server.Content.Blocks.Find(hullId)!.MaxHealth), restoredByRedo);
+
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
         // Leaving Builder publishes the validated layout. Only then does the peer
@@ -358,6 +378,28 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage removeDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         SpatialBlockState remaining = Assert.Single(removeDelta.SpatialBlocks!);
         Assert.Equal(firstSpatialId, remaining.InstanceId);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 108));
+        ServerMessage spatialUndoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 108,
+            NetworkTimeout);
+        Assert.True(spatialUndoResult.Accepted, spatialUndoResult.Message);
+        ServerMessage spatialUndoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(2, spatialUndoDelta.SpatialBlocks!.Length);
+        SpatialBlockState restoredSpatial = Assert.Single(
+            spatialUndoDelta.SpatialBlocks, block => block.InstanceId == secondSpatialId);
+        Assert.Equal(2f, restoredSpatial.CenterX, 4);
+        Assert.Equal(1.25f, restoredSpatial.CenterY, 4);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 109));
+        ServerMessage spatialRedoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 109,
+            NetworkTimeout);
+        Assert.True(spatialRedoResult.Accepted, spatialRedoResult.Message);
+        ServerMessage spatialRedoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Single(spatialRedoDelta.SpatialBlocks!);
 
         // Builder edits remain private. The peer must not receive the new OBB geometry before publish.
         Assert.False(await second.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
