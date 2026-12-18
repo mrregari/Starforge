@@ -220,6 +220,11 @@ public sealed class FileSectorSnapshotStore : IDisposable
                 "Не удалось проверить подлинность сохранения. Возможны неверный ключ или изменение файла.",
                 exception);
         }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw;
+        }
         finally
         {
             CryptographicOperations.ZeroMemory(key);

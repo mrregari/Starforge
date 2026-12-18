@@ -1,5 +1,5 @@
+using System.Security.Cryptography;
 using System.Text;
-using Engine.Entities;
 using GameShared.World;
 
 namespace Starforge.Server.World;
@@ -22,57 +22,65 @@ public static class SectorSnapshotBinaryCodec
             throw new InvalidDataException($"Сектор содержит больше {MaximumEntityCount} сущностей.");
 
         using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        try
         {
-            writer.Write(snapshot.Version);
-            writer.Write(snapshot.SectorId.Value.ToByteArray());
-            writer.Write(snapshot.Coordinates.X);
-            writer.Write(snapshot.Coordinates.Y);
-            writer.Write(snapshot.Coordinates.Z);
-            writer.Write((int)snapshot.Type);
-            writer.Write(snapshot.Seed);
-            WriteString(writer, snapshot.Name);
-            WriteString(writer, snapshot.ContentHash);
-            writer.Write(snapshot.SavedAtUtc.ToUnixTimeMilliseconds());
-            writer.Write(snapshot.Entities.Length);
-
-            foreach (SectorEntitySnapshot entity in snapshot.Entities)
+            using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
             {
-                writer.Write(entity.Id);
-                WriteString(writer, entity.PrototypeId);
-                WriteString(writer, entity.Name);
+                writer.Write(snapshot.Version);
+                writer.Write(snapshot.SectorId.Value.ToByteArray());
+                writer.Write(snapshot.Coordinates.X);
+                writer.Write(snapshot.Coordinates.Y);
+                writer.Write(snapshot.Coordinates.Z);
+                writer.Write((int)snapshot.Type);
+                writer.Write(snapshot.Seed);
+                WriteString(writer, snapshot.Name);
+                WriteString(writer, snapshot.ContentHash);
+                writer.Write(snapshot.SavedAtUtc.ToUnixTimeMilliseconds());
+                writer.Write(snapshot.Entities.Length);
 
-                writer.Write(entity.Transform is not null);
-                if (entity.Transform is { } transform)
+                foreach (SectorEntitySnapshot entity in snapshot.Entities)
                 {
-                    WriteVector3(writer, transform.Position);
-                    WriteQuaternion(writer, transform.Rotation);
-                    WriteVector3(writer, transform.Scale);
-                }
+                    writer.Write(entity.Id);
+                    WriteString(writer, entity.PrototypeId);
+                    WriteString(writer, entity.Name);
 
-                writer.Write(entity.Physics is not null);
-                if (entity.Physics is { } physics)
-                {
-                    writer.Write(physics.Mass);
-                    WriteVector3(writer, physics.LinearVelocity);
-                    WriteVector3(writer, physics.AngularVelocity);
-                }
+                    writer.Write(entity.Transform is not null);
+                    if (entity.Transform is { } transform)
+                    {
+                        WriteVector3(writer, transform.Position);
+                        WriteQuaternion(writer, transform.Rotation);
+                        WriteVector3(writer, transform.Scale);
+                    }
 
-                writer.Write(entity.Control is not null);
-                if (entity.Control is { } control)
-                {
-                    writer.Write(control.Throttle);
-                    writer.Write(control.Pitch);
-                    writer.Write(control.Yaw);
-                    writer.Write(control.Roll);
+                    writer.Write(entity.Physics is not null);
+                    if (entity.Physics is { } physics)
+                    {
+                        writer.Write(physics.Mass);
+                        WriteVector3(writer, physics.LinearVelocity);
+                        WriteVector3(writer, physics.AngularVelocity);
+                    }
+
+                    writer.Write(entity.Control is not null);
+                    if (entity.Control is { } control)
+                    {
+                        writer.Write(control.Throttle);
+                        writer.Write(control.Pitch);
+                        writer.Write(control.Yaw);
+                        writer.Write(control.Roll);
+                    }
                 }
             }
+
+            if (buffer.Length > MaximumPayloadBytes)
+                throw new InvalidDataException($"Бинарный снимок превышает лимит {MaximumPayloadBytes} байт.");
+
+            return buffer.ToArray();
         }
-
-        if (buffer.Length > MaximumPayloadBytes)
-            throw new InvalidDataException($"Бинарный снимок превышает лимит {MaximumPayloadBytes} байт.");
-
-        return buffer.ToArray();
+        finally
+        {
+            if (buffer.TryGetBuffer(out ArraySegment<byte> backing) && backing.Array is not null)
+                CryptographicOperations.ZeroMemory(backing.Array.AsSpan(backing.Offset, checked((int)buffer.Length)));
+        }
     }
 
     public static SectorSnapshot Deserialize(ReadOnlySpan<byte> payload)
@@ -80,92 +88,107 @@ public static class SectorSnapshotBinaryCodec
         if (payload.Length == 0 || payload.Length > MaximumPayloadBytes)
             throw new InvalidDataException("Размер бинарного снимка недопустим.");
 
-        using var buffer = new MemoryStream(payload.ToArray(), writable: false);
-        using var reader = new BinaryReader(buffer, Encoding.UTF8, leaveOpen: true);
-
+        byte[] payloadCopy = payload.ToArray();
         try
         {
-            int version = reader.ReadInt32();
-            var sectorId = new SectorId(new Guid(ReadExact(reader, 16)));
-            var coordinates = new SectorCoordinates(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
-            var type = (SectorType)reader.ReadInt32();
-            long seed = reader.ReadInt64();
-            string name = ReadString(reader);
-            string contentHash = ReadString(reader);
-            DateTimeOffset savedAtUtc = DateTimeOffset.FromUnixTimeMilliseconds(reader.ReadInt64());
+            using var buffer = new MemoryStream(payloadCopy, writable: false);
+            using var reader = new BinaryReader(buffer, Encoding.UTF8, leaveOpen: true);
 
-            int entityCount = reader.ReadInt32();
-            if (entityCount < 0 || entityCount > MaximumEntityCount)
-                throw new InvalidDataException($"Количество сущностей в снимке недопустимо: {entityCount}.");
-
-            var entities = new SectorEntitySnapshot[entityCount];
-            for (int i = 0; i < entityCount; i++)
+            try
             {
-                long id = reader.ReadInt64();
-                string prototypeId = ReadString(reader);
-                string entityName = ReadString(reader);
+                int version = reader.ReadInt32();
+                var sectorId = new SectorId(new Guid(ReadExact(reader, 16)));
+                var coordinates = new SectorCoordinates(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+                var type = (SectorType)reader.ReadInt32();
+                long seed = reader.ReadInt64();
+                string name = ReadString(reader);
+                string contentHash = ReadString(reader);
+                DateTimeOffset savedAtUtc = DateTimeOffset.FromUnixTimeMilliseconds(reader.ReadInt64());
 
-                TransformSnapshot? transform = null;
-                if (ReadBoolean(reader))
+                int entityCount = reader.ReadInt32();
+                if (entityCount < 0 || entityCount > MaximumEntityCount)
+                    throw new InvalidDataException($"Количество сущностей в снимке недопустимо: {entityCount}.");
+
+                var entities = new SectorEntitySnapshot[entityCount];
+                for (int i = 0; i < entityCount; i++)
                 {
-                    transform = new TransformSnapshot(
-                        ReadVector3(reader),
-                        ReadQuaternion(reader),
-                        ReadVector3(reader));
+                    long id = reader.ReadInt64();
+                    string prototypeId = ReadString(reader);
+                    string entityName = ReadString(reader);
+
+                    TransformSnapshot? transform = null;
+                    if (ReadBoolean(reader))
+                    {
+                        transform = new TransformSnapshot(
+                            ReadVector3(reader),
+                            ReadQuaternion(reader),
+                            ReadVector3(reader));
+                    }
+
+                    PhysicsSnapshot? physics = null;
+                    if (ReadBoolean(reader))
+                    {
+                        physics = new PhysicsSnapshot(
+                            reader.ReadSingle(),
+                            ReadVector3(reader),
+                            ReadVector3(reader));
+                    }
+
+                    ShipControlSnapshot? control = null;
+                    if (ReadBoolean(reader))
+                    {
+                        control = new ShipControlSnapshot(
+                            reader.ReadSingle(),
+                            reader.ReadSingle(),
+                            reader.ReadSingle(),
+                            reader.ReadSingle());
+                    }
+
+                    entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control);
                 }
 
-                PhysicsSnapshot? physics = null;
-                if (ReadBoolean(reader))
-                {
-                    physics = new PhysicsSnapshot(
-                        reader.ReadSingle(),
-                        ReadVector3(reader),
-                        ReadVector3(reader));
-                }
+                if (buffer.Position != buffer.Length)
+                    throw new InvalidDataException("Бинарный снимок содержит лишние данные в конце.");
 
-                ShipControlSnapshot? control = null;
-                if (ReadBoolean(reader))
-                {
-                    control = new ShipControlSnapshot(
-                        reader.ReadSingle(),
-                        reader.ReadSingle(),
-                        reader.ReadSingle(),
-                        reader.ReadSingle());
-                }
-
-                entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control);
+                var snapshot = new SectorSnapshot(
+                    version, sectorId, coordinates, type, seed, name, contentHash, savedAtUtc, entities);
+                SectorSnapshotService.Validate(snapshot);
+                return snapshot;
             }
-
-            if (buffer.Position != buffer.Length)
-                throw new InvalidDataException("Бинарный снимок содержит лишние данные в конце.");
-
-            var snapshot = new SectorSnapshot(
-                version, sectorId, coordinates, type, seed, name, contentHash, savedAtUtc, entities);
-            SectorSnapshotService.Validate(snapshot);
-            return snapshot;
+            catch (EndOfStreamException exception)
+            {
+                throw new InvalidDataException("Бинарный снимок оборван или повреждён.", exception);
+            }
+            catch (DecoderFallbackException exception)
+            {
+                throw new InvalidDataException("Бинарный снимок содержит некорректный UTF-8 текст.", exception);
+            }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                throw new InvalidDataException("Бинарный снимок содержит недопустимое значение даты или времени.", exception);
+            }
         }
-        catch (EndOfStreamException exception)
+        finally
         {
-            throw new InvalidDataException("Бинарный снимок оборван или повреждён.", exception);
-        }
-        catch (DecoderFallbackException exception)
-        {
-            throw new InvalidDataException("Бинарный снимок содержит некорректный UTF-8 текст.", exception);
-        }
-        catch (ArgumentOutOfRangeException exception)
-        {
-            throw new InvalidDataException("Бинарный снимок содержит недопустимое значение даты или времени.", exception);
+            CryptographicOperations.ZeroMemory(payloadCopy);
         }
     }
 
     private static void WriteString(BinaryWriter writer, string value)
     {
         byte[] bytes = StrictUtf8.GetBytes(value);
-        if (bytes.Length > MaximumStringBytes)
-            throw new InvalidDataException($"Строковое поле превышает лимит {MaximumStringBytes} байт.");
+        try
+        {
+            if (bytes.Length > MaximumStringBytes)
+                throw new InvalidDataException($"Строковое поле превышает лимит {MaximumStringBytes} байт.");
 
-        writer.Write(bytes.Length);
-        writer.Write(bytes);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     private static string ReadString(BinaryReader reader)
@@ -174,7 +197,15 @@ public static class SectorSnapshotBinaryCodec
         if (byteLength < 0 || byteLength > MaximumStringBytes)
             throw new InvalidDataException($"Длина строкового поля недопустима: {byteLength}.");
 
-        return StrictUtf8.GetString(ReadExact(reader, byteLength));
+        byte[] bytes = ReadExact(reader, byteLength);
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     private static bool ReadBoolean(BinaryReader reader) => reader.ReadByte() switch
