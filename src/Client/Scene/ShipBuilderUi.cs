@@ -73,7 +73,7 @@ public static class ShipBuilderUi
             }
             else
             {
-                ImGui.Text("Freeform placement: local builder only, resizable prototype required.");
+                ImGui.Text("Freeform placement requires a resizable prototype and Builder mode.");
             }
 
             if (scene.SpatialPlacementEnabled || scene.CanResizeSelectedSpatialBlock)
