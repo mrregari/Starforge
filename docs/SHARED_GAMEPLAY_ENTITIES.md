@@ -1,35 +1,59 @@
-# Shared gameplay entities
+# Общая ECS-симуляция и multiplayer
 
-This stage introduces a shared authoritative ECS gameplay space for all connected TCP clients.
+Этот документ описывает то, что уже работает в сетевом прототипе Starforge, и чётко отделяет это от ещё не реализованной MMO-инфраструктуры.
 
-## Implemented
+## Реализовано
 
-- The server owns one `EntityManager` and one `EntitySystemRunner` for the lifetime of the server.
-- Every connected player spawns one `ship_scout` entity in that shared manager.
-- Each connection stores the ID of its controlled ship. The initial entity snapshot includes that ID so the client does not guess which ship belongs to it.
-- Player input is collected from each connection and applied to that player's ship on the server simulation thread.
-- The shared ECS systems advance exactly once per server tick, not once per connected client.
-- Entity snapshots include all currently active gameplay entities. Transform deltas are independently revisioned and sent to every connected client at 20 Hz.
-- Disconnecting a player removes that player's ship from the shared manager; other clients receive the removal through their next entity delta.
-- Gameplay clients follow their own controlled entity and display other ships as lightweight proxy boxes.
+- Сервер владеет одним общим игровым `EntityManager` и одним `EntitySystemRunner`.
+- При подключении каждый игрок получает сущность `ship_scout` в общем ECS-мире.
+- Соединение хранит ID управляемого корабля; начальный `EntitySnapshot` передаёт его клиенту.
+- ECS-сущности используют игровые компоненты Transform, Physics, ShipControl и Sector.
+- Клиентский ввод передаётся серверу; сервер применяет последнее валидное состояние ввода к соответствующему кораблю.
+- Серверный цикл использует фиксированный шаг 60 Hz. Transform snapshots/deltas передаются примерно 20 Hz.
+- Entity snapshots и deltas фильтруют сущности по логическому сектору клиента.
+- При смене сектора сервер меняет явное членство сущности, присылает клиенту новый полный EntitySnapshot, а другие клиенты получают вход/выход сущности через delta.
+- При отключении игрока его корабль удаляется; остальные получают удаление через delta.
+- Трансформы удалённых сущностей интерполируются на клиенте.
+- Для чужих кораблей передаётся компактный снимок блочной сетки. Снимок ограничен 4096 занятыми блоками на корабль и защитой размера сетки.
+- Builder и Gameplay — разные пространства. У каждого соединения есть собственные `BuilderWorld` и `GameplayWorld`.
+- Строительная комната не входит в общий ECS-мир. При выходе из неё сервер валидирует конструкцию и публикует сетку в игровой корабль.
+- На время Builder сервер обнуляет скорость корабля, сохраняя прежнюю скорость для возврата в Gameplay.
 
-## Deliberate limitations
+## Фактические ограничения
 
-This is the first shared multiplayer layer, not a complete shared sector simulation.
+### Сектора
 
-- The block-grid model for each player's ship is still allocated per session. Other players' ships are currently visible as transform-only proxy boxes; their full block geometry is not replicated.
-- Builder rooms remain private and are not inserted into the shared ECS world.
-- Shared damage, construction permissions, collision between ships, player names, factions, sector streaming, persistence, and interest management are not part of this stage.
-- Spawn positions currently use a simple per-connection spacing rule. A sector spawn allocator will replace it later.
-- The protocol version is now 8 because the entity snapshot carries the controlled entity ID.
+- Все игровые сущности всё ещё находятся в одном общем `EntityManager`, даже если принадлежат разным секторам.
+- Общие ECS-системы обновляют весь этот менеджер; неактивные сектора не выгружаются и не приостанавливаются.
+- `SectorManager` — индекс членства и основа interest filtering, а не независимый runtime сектора.
+- Interest filtering выполняется только по сектору. Нет culling по расстоянию, пространственным ячейкам или видимости внутри сектора.
+- `SectorCoordinates` пока является координатой карты; стабильного `SectorId` и `GalaxyRegistry` нет.
 
-## Verification checklist
+### Геометрия и бой
 
-Run two clients against one server:
+- Блочная сетка корабля хранится в отдельном `BlockStructure` на сессию. Сервер не хранит единую общую блочную сетку всех кораблей как один разделяемый объект мира.
+- Чужая геометрия — снимок `BlockState` с BlockId/Health. Он не содержит adaptive voxel trees, параметров отдельных блоков или полноценную версионируемую геометрию.
+- Первоначальная геометрия отправляется при публикации корабля и при появлении корабля в interest set клиента. Полноценного block delta stream для уже видимых чужих кораблей пока нет.
+- Тестовый DamageBlock обрабатывает `sender.GameplayWorld` отправителя и возвращает `WorldDelta` этому отправителю. Это не серверное попадание по произвольному чужому кораблю и не синхронизация повреждений всем наблюдателям.
+- Коллизии кораблей друг с другом, авторитетное столкновение с объектами мира, оружейные системы и общая боевая модель не реализованы.
 
-1. Both clients connect and switch from Builder to Gameplay.
-2. Each client sees its own full block ship and a proxy for the other player's ship.
-3. Move one ship. The other client sees that proxy move.
-4. Switch one client to Builder. Its private builder room must not appear in the other client's gameplay view.
-5. Disconnect one client. Its proxy must disappear from the remaining client's view.
-6. Reconnect and verify a new controlled entity ID is assigned.
+### Сеть и устойчивость
+
+- Клиент и сервер используют TCP и построчный JSON. Это удобная основа прототипа, не финальный MMO-протокол.
+- Есть handshake с версией протокола/content hash, лимиты входной строки, ограниченная серверная очередь отправки и проверки команд.
+- Нет полноценной учётной записи/авторизации игрока, восстановления сессии, persistence сетевого состояния или production-защиты протокола.
+- Нет интеграционных тестов, поднимающих реальный сервер и два сетевых клиента. Текущий тестовый проект ссылается на Engine и GameShared; live network behavior требует отдельного тестового слоя.
+
+## Проверка двух игроков
+
+После изменений сети проверять как минимум:
+
+1. Два клиента подключаются к одному серверу и начинают в одном логическом секторе.
+2. Каждый видит собственный корабль и геометрию второго корабля.
+3. Перемещение одного корабля отражается у второго клиента.
+4. Переключение одного игрока в Builder не показывает его строительную комнату остальным.
+5. Публикация другой конструкции обновляет её геометрию у наблюдателей в том же секторе.
+6. Гиперпрыжок меняет сектор без скачка локальной позиции; старый сектор получает удаление, новый — добавление.
+7. Отключение игрока удаляет его сущность у других клиентов.
+
+Эти сценарии следует автоматизировать интеграционными тестами; unit tests сами по себе не подтверждают всю сетевую цепочку.
