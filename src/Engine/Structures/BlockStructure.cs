@@ -456,9 +456,23 @@ public class BlockStructure : SceneObject
         if (destinationSet.Count != sources.Count)
             return false;
 
+        var ignoredSpatialIds = sourceSet
+            .Select(source => _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)])
+            .Where(id => id != 0)
+            .ToHashSet();
         foreach (var destination in destinationSet)
-            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+        {
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceSet.Contains(destination))
                 return false;
+
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                BlockDimensions.Unit,
+                Quaternion.Identity);
+            if (!IsGeometryFree(geometry, ignoredSpatialIds))
+                return false;
+        }
 
         bool IsOccupiedAfterMove(int x, int y, int z)
         {
@@ -610,9 +624,23 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
+        var ignoredSpatialIds = sourceSet
+            .Select(source => _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)])
+            .Where(id => id != 0)
+            .ToHashSet();
         foreach (var destination in destinationSet)
-            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+        {
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceSet.Contains(destination))
                 return false;
+
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                BlockDimensions.Unit,
+                Quaternion.Identity);
+            if (!IsGeometryFree(geometry, ignoredSpatialIds))
+                return false;
+        }
 
         bool IsOccupiedAfterRotation(int x, int y, int z)
         {
@@ -893,6 +921,18 @@ public class BlockStructure : SceneObject
             parameterCopies.Add(index, copy);
         }
 
+        SpatialBlock[] sourceSpatialBlocks = source._spatialWorld.GetAll().ToArray();
+        var spatialValidation = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
+        {
+            BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
+            if (definition is null || spatialBlock.Block.Health == 0
+                || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry)
+                || !definition.AllowsSize(spatialBlock.Geometry.Dimensions.Value)
+                || !spatialValidation.TryAdd(spatialBlock))
+                return false;
+        }
+
         var adaptiveSnapshots = source._adaptiveBlocks
             .ToDictionary(pair => pair.Key, pair => pair.Value.CaptureSnapshot());
         int requiredSubdivisionBudget = adaptiveSnapshots.Values.Sum(snapshot => CountSplitNodes(snapshot.Root));
@@ -925,6 +965,22 @@ public class BlockStructure : SceneObject
         _adaptiveBlocks.Clear();
         _subdivisionBudget = new SubdivisionBudgetPool(SubdivisionBudget.Capacity);
         IsDestroyed = false;
+
+        _spatialWorld.Clear();
+        _legacyCellBySpatialId.Clear();
+        Array.Clear(_legacySpatialIdsByCell);
+        _connectedSpatialIds.Clear();
+        _coreSpatialInstanceId = 0;
+        _nextSpatialInstanceId = source._nextSpatialInstanceId;
+        foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
+            if (!_spatialWorld.TryAdd(spatialBlock))
+                throw new InvalidOperationException("Validated spatial snapshot could not be copied.");
+        foreach (var (instanceId, cellIndex) in source._legacyCellBySpatialId)
+        {
+            _legacySpatialIdsByCell[cellIndex] = instanceId;
+            _legacyCellBySpatialId.Add(instanceId, cellIndex);
+        }
+        _coreSpatialInstanceId = source._coreSpatialInstanceId;
 
         for (int z = 0; z < Grid.SizeZ; z++)
         for (int y = 0; y < Grid.SizeY; y++)
@@ -1412,8 +1468,18 @@ public class BlockStructure : SceneObject
         return ++_nextSpatialInstanceId;
     }
 
-    private bool IsGeometryFree(BlockInstanceGeometry geometry, long ignoredSpatialId = 0) =>
-        IsGeometryFree(geometry, ignoredSpatialId == 0 ? [] : [ignoredSpatialId]);
+    private bool IsGeometryFree(BlockInstanceGeometry geometry, long ignoredSpatialId = 0)
+    {
+        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
+        {
+            if (candidate.InstanceId == ignoredSpatialId)
+                continue;
+            if (candidate.Geometry.Overlaps(geometry))
+                return false;
+        }
+
+        return true;
+    }
 
     private bool IsGeometryFree(BlockInstanceGeometry geometry, IReadOnlySet<long> ignoredSpatialIds)
     {

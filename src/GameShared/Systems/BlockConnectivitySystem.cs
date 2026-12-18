@@ -93,6 +93,8 @@ public static class BlockConnectivitySystem
                 toRemove.Add((x, y, z));
         }
 
-        return structure.RemoveBlocks(toRemove);
+        int legacyRemoved = structure.RemoveBlocks(toRemove);
+        int spatialRemoved = structure.RemoveDisconnectedSpatialBlocks();
+        return legacyRemoved + spatialRemoved;
     }
 }
