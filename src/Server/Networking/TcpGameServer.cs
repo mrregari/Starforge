@@ -24,7 +24,8 @@ public sealed class TcpGameServer(
     IPAddress address,
     int port,
     GameContent content,
-    Func<BlockStructure> createSandbox) : IAsyncDisposable
+    Func<BlockStructure> createSandbox,
+    GalaxyRegistry galaxyRegistry) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 16_384;
@@ -38,6 +39,7 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly object _simulationLock = new();
     private readonly SectorManager _sectors = new();
+    private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private EntityManager _gameplayEntities = null!;
     private EntitySystemRunner _gameplaySystems = null!;
     private float _entityReplicationElapsed;
@@ -46,6 +48,7 @@ public sealed class TcpGameServer(
 
     /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
     public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
+    public GalaxyRegistry Galaxy => _galaxy;
 
     public void Start()
     {
@@ -54,6 +57,8 @@ public sealed class TcpGameServer(
 
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(createSandbox);
+        if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
+            throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _gameplayEntities = content.CreateEntityManager();
         _gameplaySystems = content.CreateSystemRunner();
         _listener.Start();
@@ -143,7 +148,7 @@ public sealed class TcpGameServer(
                 scout = _gameplayEntities.Spawn("ship_scout");
                 scout.GetComponent<TransformComponent>().Position =
                     new Vector3((clientId - 1) * 12f, 0f, 0f);
-                _sectors.Register(scout, new SectorCoordinates(0, 0, 0));
+                _sectors.Register(scout, GalaxyRegistry.HomeSectorId);
 
                 connection = new ClientConnection(
                     client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
@@ -368,30 +373,36 @@ public sealed class TcpGameServer(
             {
                 rejection = "Управляемый корабль не найден.";
             }
-            else if (!_sectors.TryGetSector(sender.ControlledEntityId, out SectorCoordinates currentSector))
+            else if (!_sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSectorId)
+                || !_galaxy.TryGet(currentSectorId, out SectorDescriptor? currentSector)
+                || currentSector is null)
             {
-                rejection = "Текущий сектор корабля не зарегистрирован.";
+                rejection = "Текущий SectorId корабля отсутствует в GalaxyRegistry.";
             }
             else
             {
-                var targetSector = new SectorCoordinates(
+                var targetCoordinates = new SectorCoordinates(
                     command.TargetX,
                     command.TargetY,
                     command.TargetZ);
 
-                if (!SectorTransitionRules.CanHyperjump(currentSector, targetSector))
+                if (!_galaxy.TryGetByCoordinates(targetCoordinates, out SectorDescriptor? targetSector)
+                    || targetSector is null)
+                {
+                    rejection = "Сектор назначения отсутствует в GalaxyRegistry.";
+                }
+                else if (!SectorTransitionRules.CanHyperjump(currentSector.Coordinates, targetSector.Coordinates))
                 {
                     rejection = "Гиперпрыжок пока ограничен одной соседней позицией на карте галактики.";
                 }
-                else if (!_sectors.TryMoveToSector(ship, targetSector))
+                else if (!_sectors.TryMoveToSector(ship, targetSector.Id))
                 {
                     rejection = "Не удалось изменить принадлежность корабля к сектору.";
                 }
                 else
                 {
-                    // Сектор меняется логически. Локальные координаты и физическое состояние
-                    // корабля не получают искусственное смещение в 1024 мировых единицы.
-                    // Полный снимок атомарно сбрасывает старый interest set клиента.
+                    // Координаты карты выбирают зарегистрированный сектор,
+                    // но членство и сетевая идентичность хранятся по постоянному SectorId.
                     snapshot = CreateEntitySnapshot(sender, _sectors);
                 }
             }
@@ -720,11 +731,15 @@ public sealed class TcpGameServer(
         SectorManager sectors)
     {
         var states = new List<EntityTransformState>();
-        SectorCoordinates? controlledSector = null;
-        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
+        SectorId? controlledSectorId = null;
+        SectorCoordinates? controlledSectorCoordinates = null;
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sectorId)
+            && _galaxy.TryGet(sectorId, out SectorDescriptor? sector)
+            && sector is not null)
         {
-            controlledSector = sector;
-            foreach (long entityId in sectors.GetEntityIds(sector))
+            controlledSectorId = sectorId;
+            controlledSectorCoordinates = sector.Coordinates;
+            foreach (long entityId in sectors.GetEntityIds(sectorId))
             {
                 if (connection.Entities.TryGet(entityId, out Entity? entity)
                     && entity is not null
@@ -747,7 +762,8 @@ public sealed class TcpGameServer(
             RemovedEntityIds: Array.Empty<long>(),
             ControlledEntityId: connection.ControlledEntityId,
             RemoteShips: CreateRemoteShipSnapshots(connection, sectors),
-            ControlledSector: controlledSector);
+            ControlledSectorId: controlledSectorId,
+            ControlledSectorCoordinates: controlledSectorCoordinates);
     }
 
     private ServerMessage? CreateEntityDelta(
@@ -758,7 +774,7 @@ public sealed class TcpGameServer(
         var newlyAddedIds = new HashSet<long>();
         var activeIds = new HashSet<long>();
 
-        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sector))
         {
             foreach (long entityId in sectors.GetEntityIds(sector))
             {
@@ -814,13 +830,13 @@ public sealed class TcpGameServer(
 
         lock (_simulationLock)
         {
-            if (!_sectors.TryGetSector(owner.ControlledEntityId, out SectorCoordinates ownerSector))
+            if (!_sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
                 return;
 
             foreach (ClientConnection recipient in _clients.Values)
             {
                 if (ReferenceEquals(recipient, owner)
-                    || !_sectors.TryGetSector(recipient.ControlledEntityId, out SectorCoordinates recipientSector)
+                    || !_sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
                     || recipientSector != ownerSector)
                 {
                     continue;
@@ -846,7 +862,7 @@ public sealed class TcpGameServer(
         ClientConnection currentConnection,
         SectorManager sectors)
     {
-        if (!sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorCoordinates currentSector))
+        if (!sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
             return Array.Empty<RemoteShipState>();
 
         var visibleIds = new HashSet<long>(sectors.GetEntityIds(currentSector));
@@ -859,7 +875,7 @@ public sealed class TcpGameServer(
         SectorManager sectors)
     {
         if (entityIds.Count == 0
-            || !sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorCoordinates currentSector))
+            || !sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
         {
             return Array.Empty<RemoteShipState>();
         }
@@ -873,7 +889,7 @@ public sealed class TcpGameServer(
         foreach (ClientConnection connection in connections)
         {
             if (!entityIds.Contains(connection.ControlledEntityId)
-                || !sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates shipSector)
+                || !sectors.TryGetSector(connection.ControlledEntityId, out SectorId shipSector)
                 || shipSector != currentSector)
             {
                 continue;

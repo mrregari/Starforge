@@ -3,6 +3,7 @@ using System.Net;
 using Engine;
 using GameShared.Content;
 using Starforge.Server.Networking;
+using GameShared.World;
 
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
@@ -12,7 +13,8 @@ await using var networkServer = new TcpGameServer(
     IPAddress.Any,
     7777,
     content,
-    () => StarterShipFactory.Create(content.Blocks));
+    () => StarterShipFactory.Create(content.Blocks),
+    GalaxyRegistry.CreateDevelopmentRegistry());
 networkServer.Start();
 
 var loop = new FixedStepLoop();

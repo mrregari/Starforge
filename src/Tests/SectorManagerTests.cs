@@ -10,6 +10,10 @@ namespace Starforge.Tests;
 
 public sealed class SectorManagerTests
 {
+    private static readonly SectorId Home = new(new Guid("20000000-0000-4000-8000-000000000001"));
+    private static readonly SectorId Other = new(new Guid("20000000-0000-4000-8000-000000000002"));
+    private static readonly SectorId Distant = new(new Guid("20000000-0000-4000-8000-000000000003"));
+
     private const string ShipYaml = """
         id: ship
         name: Тестовый корабль
@@ -26,53 +30,50 @@ public sealed class SectorManagerTests
         return new EntityManager(new EntityFactory(prototypes, factories));
     }
 
-    private static Entity CreateSectorShip(
-        EntityManager entities,
-        Vector3 localPosition,
-        SectorCoordinates sector)
+    private static Entity CreateSectorShip(EntityManager entities, Vector3 localPosition, SectorId sectorId)
     {
         Entity ship = entities.Spawn("ship");
         ship.GetComponent<TransformComponent>().Position = localPosition;
-        ship.SetComponent(new SectorComponent(sector));
+        ship.SetComponent(new SectorComponent(sectorId));
         return ship;
     }
 
     [Fact]
-    public void SectorManager_IndexesExplicitGalaxySectorsAndKeepsThemIsolated()
+    public void SectorManager_IndexesByStableSectorIds()
     {
         EntityManager entities = CreateEntityManager();
-        Entity first = CreateSectorShip(
-            entities, new Vector3(12f, 0f, 0f), new SectorCoordinates(0, 0, 0));
-        Entity second = CreateSectorShip(
-            entities, new Vector3(1024f, 0f, 0f), new SectorCoordinates(1, 0, 0));
+        Entity first = CreateSectorShip(entities, new Vector3(12f, 0f, 0f), Home);
+        Entity second = CreateSectorShip(entities, new Vector3(1024f, 0f, 0f), Other);
         var sectors = new SectorManager();
 
-        sectors.Register(first);
-        sectors.Register(second);
+        sectors.Register(first, Home);
+        sectors.Register(second, Other);
 
         Assert.Equal(2, sectors.TrackedEntityCount);
         Assert.Equal(2, sectors.SectorCount);
-        Assert.Contains(first.Id, sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
-        Assert.DoesNotContain(second.Id, sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
-        Assert.Contains(second.Id, sectors.GetEntityIds(new SectorCoordinates(1, 0, 0)));
+        Assert.Contains(first.Id, sectors.GetEntityIds(Home));
+        Assert.DoesNotContain(second.Id, sectors.GetEntityIds(Home));
+        Assert.Contains(second.Id, sectors.GetEntityIds(Other));
+        Assert.Equal(Home, first.GetComponent<SectorComponent>().Id);
+        Assert.Equal(Other, second.GetComponent<SectorComponent>().Id);
     }
 
     [Fact]
     public void SectorManager_LocalMovementDoesNotChangeGalaxyMembership()
     {
         EntityManager entities = CreateEntityManager();
-        var sector = new SectorCoordinates(-17, 240, 3);
-        Entity ship = CreateSectorShip(entities, Vector3.Zero, sector);
+        Entity ship = CreateSectorShip(entities, Vector3.Zero, Home);
         var sectors = new SectorManager();
-        sectors.Register(ship);
+        sectors.Register(ship, Home);
 
-        ship.GetComponent<TransformComponent>().Position = new Vector3(1_000_000_000f, -50_000_000f, 90_000_000f);
+        ship.GetComponent<TransformComponent>().Position =
+            new Vector3(1_000_000_000f, -50_000_000f, 90_000_000f);
         sectors.Update(entities);
 
-        Assert.True(sectors.TryGetSector(ship.Id, out SectorCoordinates current));
-        Assert.Equal(sector, current);
-        Assert.Equal(sector, ship.GetComponent<SectorComponent>().Coordinates);
-        Assert.Contains(ship.Id, sectors.GetEntityIds(sector));
+        Assert.True(sectors.TryGetSector(ship.Id, out SectorId current));
+        Assert.Equal(Home, current);
+        Assert.Equal(Home, ship.GetComponent<SectorComponent>().Id);
+        Assert.Contains(ship.Id, sectors.GetEntityIds(Home));
         Assert.Equal(1, sectors.SectorCount);
     }
 
@@ -92,50 +93,51 @@ public sealed class SectorManagerTests
     }
 
     [Fact]
-    public void SectorManager_ExplicitTravelChangesMembershipButPreservesLocalTransform()
+    public void SectorManager_TravelChangesSectorIdButPreservesLocalTransform()
     {
         EntityManager entities = CreateEntityManager();
         Vector3 localPosition = new(1234.5f, -87f, 456f);
-        Entity ship = CreateSectorShip(
-            entities, localPosition, new SectorCoordinates(0, 0, 0));
+        Entity ship = CreateSectorShip(entities, localPosition, Home);
         var sectors = new SectorManager();
-        sectors.Register(ship);
-        var destination = new SectorCoordinates(1_000_000, -2_000_000, 99);
+        sectors.Register(ship, Home);
 
-        bool moved = sectors.TryMoveToSector(ship, destination);
+        bool moved = sectors.TryMoveToSector(ship, Distant);
 
         Assert.True(moved);
-        Assert.DoesNotContain(ship.Id, sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
-        Assert.Contains(ship.Id, sectors.GetEntityIds(destination));
-        Assert.True(sectors.TryGetSector(ship.Id, out SectorCoordinates current));
-        Assert.Equal(destination, current);
-        Assert.Equal(destination, ship.GetComponent<SectorComponent>().Coordinates);
+        Assert.DoesNotContain(ship.Id, sectors.GetEntityIds(Home));
+        Assert.Contains(ship.Id, sectors.GetEntityIds(Distant));
+        Assert.True(sectors.TryGetSector(ship.Id, out SectorId current));
+        Assert.Equal(Distant, current);
+        Assert.Equal(Distant, ship.GetComponent<SectorComponent>().Id);
         Assert.Equal(localPosition, ship.GetComponent<TransformComponent>().Position);
     }
 
     [Fact]
-    public void SectorManager_RejectsTravelForUnregisteredEntity()
+    public void SectorManager_RejectsInvalidTargetAndUnregisteredEntity()
     {
         EntityManager entities = CreateEntityManager();
         Entity ship = entities.Spawn("ship");
         var sectors = new SectorManager();
 
-        Assert.False(sectors.TryMoveToSector(ship, new SectorCoordinates(2, 0, 0)));
+        Assert.False(sectors.TryMoveToSector(ship, Home));
+        Entity registered = CreateSectorShip(entities, Vector3.Zero, Home);
+        sectors.Register(registered, Home);
+        Assert.False(sectors.TryMoveToSector(registered, default));
     }
 
     [Fact]
     public void SectorManager_RemovesEntitiesThatLeaveTheEntityWorld()
     {
         EntityManager entities = CreateEntityManager();
-        Entity ship = CreateSectorShip(entities, Vector3.Zero, default);
+        Entity ship = CreateSectorShip(entities, Vector3.Zero, Home);
         var sectors = new SectorManager();
-        sectors.Register(ship);
+        sectors.Register(ship, Home);
 
         Assert.True(entities.Remove(ship.Id));
         sectors.Update(entities);
 
         Assert.False(sectors.TryGetSector(ship.Id, out _));
-        Assert.Empty(sectors.GetEntityIds(default));
+        Assert.Empty(sectors.GetEntityIds(Home));
         Assert.Equal(0, sectors.TrackedEntityCount);
         Assert.Equal(0, sectors.SectorCount);
     }

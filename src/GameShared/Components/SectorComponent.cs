@@ -3,8 +3,8 @@ using GameShared.World;
 
 namespace GameShared.Components;
 
-/// <summary>Текущая пространственная принадлежность игровой сущности.</summary>
-public sealed class SectorComponent(SectorCoordinates coordinates = default) : IComponent
+/// <summary>Текущая постоянная принадлежность игровой сущности к сектору галактики.</summary>
+public sealed class SectorComponent(SectorId id) : IComponent
 {
-    public SectorCoordinates Coordinates { get; internal set; } = coordinates;
+    public SectorId Id { get; internal set; } = id;
 }
