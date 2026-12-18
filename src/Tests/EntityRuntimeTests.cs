@@ -91,6 +91,46 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntityManager_TransfersEntityBetweenWorldsWithoutChangingItsIdentityOrComponents()
+    {
+        var (prototypes, factories) = CreateContent();
+        var factory = new EntityFactory(prototypes, factories);
+        var source = new EntityManager(factory);
+        var destination = new EntityManager(factory);
+        Entity scout = source.Spawn("ship_scout");
+        TransformComponent transform = scout.GetComponent<TransformComponent>();
+        PhysicsComponent physics = scout.GetComponent<PhysicsComponent>();
+        transform.Position = new Vector3(150f, -25f, 90f);
+        physics.LinearVelocity = new Vector3(3f, 1f, -2f);
+        long id = scout.Id;
+
+        Assert.True(source.TryTransferTo(destination, id));
+
+        Assert.False(source.TryGet(id, out _));
+        Assert.True(destination.TryGet(id, out Entity? transferred));
+        Assert.Same(scout, transferred);
+        Assert.Equal(id, transferred!.Id);
+        Assert.Same(transform, transferred.GetComponent<TransformComponent>());
+        Assert.Same(physics, transferred.GetComponent<PhysicsComponent>());
+        Assert.Equal(new Vector3(150f, -25f, 90f), transferred.GetComponent<TransformComponent>().Position);
+        Assert.Equal(new Vector3(3f, 1f, -2f), transferred.GetComponent<PhysicsComponent>().LinearVelocity);
+        Assert.False(source.TryTransferTo(destination, id));
+        Assert.Equal(0, source.Count);
+        Assert.Equal(1, destination.Count);
+    }
+
+    [Fact]
+    public void EntityManager_TransferRequiresSharedFactory()
+    {
+        var (prototypes, factories) = CreateContent();
+        var source = new EntityManager(new EntityFactory(prototypes, factories));
+        var destination = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity scout = source.Spawn("ship_scout");
+
+        Assert.Throws<InvalidOperationException>(() => source.TryTransferTo(destination, scout.Id));
+    }
+
+    [Fact]
     public void EntityManager_InstancesKeepEntitiesIsolated()
     {
         var (prototypes, factories) = CreateContent();
