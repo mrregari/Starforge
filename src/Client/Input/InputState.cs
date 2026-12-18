@@ -119,11 +119,11 @@ public sealed class InputState
         _hasCursorPosition = true;
     }
 
-    /// <summary>Оси управления кораблём: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.</summary>
+    /// <summary>Оси управления кораблём: W/S — тяга, A/D — рыскание, стрелки — тангаж, Q/E — крен.</summary>
     public ShipControlState GetShipControlState()
     {
-        float throttle = Axis(GlfwKey.I, GlfwKey.K);
-        float yaw = Axis(GlfwKey.L, GlfwKey.J);
+        float throttle = Axis(GlfwKey.W, GlfwKey.S);
+        float yaw = Axis(GlfwKey.D, GlfwKey.A);
         float pitch = Axis(GlfwKey.Up, GlfwKey.Down);
         float roll = Axis(GlfwKey.E, GlfwKey.Q);
         return new ShipControlState(throttle, pitch, yaw, roll);
