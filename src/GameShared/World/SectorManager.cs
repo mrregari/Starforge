@@ -22,12 +22,16 @@ public sealed class SectorManager
     {
         ArgumentNullException.ThrowIfNull(entity);
         if (!entity.TryGetComponent<TransformComponent>(out TransformComponent? transform)
-            || transform is null
-            || !entity.TryGetComponent<SectorComponent>(out SectorComponent? sector)
-            || sector is null)
+            || transform is null)
         {
             throw new InvalidOperationException(
-                $"Сущность {entity.Id} должна иметь TransformComponent и SectorComponent для регистрации в секторе.");
+                $"Сущность {entity.Id} должна иметь TransformComponent для регистрации в секторе.");
+        }
+
+        if (!entity.TryGetComponent<SectorComponent>(out SectorComponent? sector) || sector is null)
+        {
+            sector = new SectorComponent();
+            entity.SetComponent(sector);
         }
 
         SetMembership(entity.Id, sector, SectorCoordinates.FromWorldPosition(transform.Position));
@@ -43,8 +47,7 @@ public sealed class SectorManager
         {
             if (!entities.TryGet(entityId, out Entity? entity)
                 || entity is null
-                || !entity.HasComponent<TransformComponent>()
-                || !entity.HasComponent<SectorComponent>())
+                || !entity.HasComponent<TransformComponent>())
             {
                 _staleEntityIds.Add(entityId);
             }
@@ -53,10 +56,15 @@ public sealed class SectorManager
         foreach (long entityId in _staleEntityIds)
             RemoveEntity(entityId);
 
-        foreach (Entity entity in entities.Query<TransformComponent, SectorComponent>())
+        foreach (Entity entity in entities.Query<TransformComponent>())
         {
             TransformComponent transform = entity.GetComponent<TransformComponent>();
-            SectorComponent sector = entity.GetComponent<SectorComponent>();
+            if (!entity.TryGetComponent<SectorComponent>(out SectorComponent? sector) || sector is null)
+            {
+                sector = new SectorComponent();
+                entity.SetComponent(sector);
+            }
+
             SectorCoordinates target = SectorCoordinates.FromWorldPosition(transform.Position);
 
             if (!_entitySectors.TryGetValue(entity.Id, out SectorCoordinates current)

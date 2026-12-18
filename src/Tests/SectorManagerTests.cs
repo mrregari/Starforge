@@ -75,6 +75,22 @@ public sealed class SectorManagerTests
     }
 
     [Fact]
+    public void SectorManager_AutomaticallyAssignsSectorToNewTransformEntities()
+    {
+        EntityManager entities = CreateEntityManager();
+        Entity ship = entities.Spawn("ship");
+        ship.GetComponent<TransformComponent>().Position = new Vector3(2048f, -1f, 0f);
+        var sectors = new SectorManager();
+
+        sectors.Update(entities);
+
+        Assert.True(ship.TryGetComponent<SectorComponent>(out SectorComponent? component));
+        Assert.NotNull(component);
+        Assert.Equal(new SectorCoordinates(2, -1, 0), component!.Coordinates);
+        Assert.Contains(ship.Id, sectors.GetEntityIds(new SectorCoordinates(2, -1, 0)));
+    }
+
+    [Fact]
     public void SectorManager_MovesEntityWhenItCrossesSectorBoundary()
     {
         EntityManager entities = CreateEntityManager();
