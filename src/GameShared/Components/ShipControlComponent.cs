@@ -34,3 +34,33 @@ public readonly record struct ShipControlState(
     private static bool IsAxisValid(float value) =>
         float.IsFinite(value) && value >= -1f && value <= 1f;
 }
+
+
+/// <summary>Преобразует относительное движение мыши в ожидаемое направление поворота корабля.</summary>
+public static class ShipMouseSteering
+{
+    private const float MouseSensitivity = 0.0025f;
+    private const float MaximumAngularRate = 1.2f;
+
+    /// <summary>
+    /// Движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос.
+    /// Положительный yaw в System.Numerics вращает нос корабля влево, поэтому ось X мыши инвертируется.
+    /// </summary>
+    public static (float Pitch, float Yaw) FromRelativeMotion(
+        float deltaX,
+        float deltaY,
+        float deltaSeconds)
+    {
+        if (!float.IsFinite(deltaX) || !float.IsFinite(deltaY))
+            return default;
+
+        float frameTime = float.IsFinite(deltaSeconds) && deltaSeconds > 0f
+            ? Math.Clamp(deltaSeconds, 1f / 240f, 1f / 15f)
+            : 1f / 60f;
+
+        float scale = MouseSensitivity / frameTime / MaximumAngularRate;
+        float yaw = Math.Clamp(-deltaX * scale, -1f, 1f);
+        float pitch = Math.Clamp(-deltaY * scale, -1f, 1f);
+        return (pitch, yaw);
+    }
+}

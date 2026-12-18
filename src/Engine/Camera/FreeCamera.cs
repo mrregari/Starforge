@@ -41,6 +41,10 @@ public sealed class FreeCamera
 
     public float MoveSpeed { get; set; } = 8f;
     public float MouseSensitivity { get; set; } = 0.0035f;
+
+    /// <summary>Скорость мягкого возврата к направлению корабля после свободного обзора, в 1/с.</summary>
+    public float FollowResponsiveness { get; set; } = 11f;
+
     public float FieldOfViewRadians { get; set; } = MathF.PI / 3f;
     public float NearPlane { get; set; } = 0.05f;
     public float FarPlane { get; set; } = 1000f;
@@ -180,6 +184,31 @@ public sealed class FreeCamera
 
         _yaw += mouseDeltaX * MouseSensitivity;
         _pitch = Math.Clamp(_pitch - mouseDeltaY * MouseSensitivity, MinimumPitch, MaximumPitch);
+        RefreshOrbitPosition();
+    }
+
+    /// <summary>
+    /// Плавно подводит орбитальную камеру к направлению корабля. Используется вместо жёсткого
+    /// присваивания Yaw/Pitch: камера сохраняет инерцию и мягко возвращается после свободного обзора.
+    /// </summary>
+    public void FollowOrientation(float targetYaw, float targetPitch, float deltaSeconds)
+    {
+        if (!float.IsFinite(targetYaw) || !float.IsFinite(targetPitch)
+            || !float.IsFinite(deltaSeconds) || deltaSeconds <= 0f)
+            return;
+
+        if (!float.IsFinite(FollowResponsiveness) || FollowResponsiveness <= 0f)
+            return;
+
+        // Экспоненциальное сглаживание не зависит от частоты кадров.
+        float blend = 1f - MathF.Exp(-FollowResponsiveness * deltaSeconds);
+        float yawDelta = MathF.IEEERemainder(targetYaw - _yaw, MathF.Tau);
+
+        _yaw += yawDelta * blend;
+        _pitch = Math.Clamp(
+            _pitch + (targetPitch - _pitch) * blend,
+            MinimumPitch,
+            MaximumPitch);
         RefreshOrbitPosition();
     }
 
