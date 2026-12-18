@@ -255,15 +255,23 @@ public sealed class TcpGameClient : IDisposable
     }
 
     /// <summary>Запрашивает отмену или повтор последней серверно-подтверждённой строительной операции.</summary>
-    public bool SendBuilderHistory(bool redo)
+    public bool SendBuilderHistory(bool redo) => SendBuilderHistory(redo, out _);
+
+    public bool SendBuilderHistory(bool redo, out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested)
             return false;
 
+        requestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientBuilderHistoryCommand(
             redo ? NetworkMessageTypes.RedoBuilderEdit : NetworkMessageTypes.UndoBuilderEdit,
-            Interlocked.Increment(ref _nextRequestId));
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+            requestId);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
     }
 
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
