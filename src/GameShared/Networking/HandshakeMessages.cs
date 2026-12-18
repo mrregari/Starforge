@@ -74,6 +74,9 @@ public sealed record ClientBlockBatchCommand(string Type, long RequestId, BlockE
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>
 public readonly record struct BlockState(int X, int Y, int Z, ushort BlockId, ushort Health);
 
+/// <summary>Компактное представление блочной модели одного удалённого корабля.</summary>
+public sealed record RemoteShipState(long EntityId, int SizeX, int SizeY, int SizeZ, BlockState[] Blocks);
+
 /// <summary>Сообщение сервера. Снимки имеют возрастающий Revision, чтобы клиент игнорировал устаревшие данные.</summary>
 public sealed record ServerMessage(
     string Type,
@@ -85,4 +88,5 @@ public sealed record ServerMessage(
     long EntityRevision = 0,
     EntityTransformState[]? Entities = null,
     long[]? RemovedEntityIds = null,
-    long ControlledEntityId = 0);
+    long ControlledEntityId = 0,
+    RemoteShipState[]? RemoteShips = null);
