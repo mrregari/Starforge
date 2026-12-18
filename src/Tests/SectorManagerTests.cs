@@ -101,7 +101,7 @@ public sealed class SectorManagerTests
         ship.GetComponent<TransformComponent>().Position = new Vector3(1024f, 0f, 0f);
         sectors.Update(entities);
 
-        Assert.False(sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)).Contains(ship.Id));
+        Assert.DoesNotContain(ship.Id, sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
         Assert.Contains(ship.Id, sectors.GetEntityIds(new SectorCoordinates(1, 0, 0)));
         Assert.True(sectors.TryGetSector(ship.Id, out SectorCoordinates current));
         Assert.Equal(new SectorCoordinates(1, 0, 0), current);

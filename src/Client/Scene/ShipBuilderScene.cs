@@ -517,16 +517,16 @@ public sealed class ShipBuilderScene
                         continue;
 
                     float health = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
-                    Vector3 color = definition.Color * (0.4f + 0.6f * health);
+                    Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
                     Vector3 localPosition = new(
                         block.X + 0.5f - remoteShip.SizeX * 0.5f,
                         block.Y + 0.5f - remoteShip.SizeY * 0.5f,
                         block.Z + 0.5f - remoteShip.SizeZ * 0.5f);
-                    Matrix4x4 model = Matrix4x4.CreateTranslation(localPosition) * remoteTransform;
+                    Matrix4x4 remoteModel = Matrix4x4.CreateTranslation(localPosition) * remoteTransform;
                     items.Add(new DrawItem
                     {
-                        Mvp = model * viewProjection,
-                        Color = new Vector4(color, 1f),
+                        Mvp = remoteModel * viewProjection,
+                        Color = new Vector4(remoteColor, 1f),
                         LightTint = new Vector4(LightDirection, 0.25f),
                     });
                 }
