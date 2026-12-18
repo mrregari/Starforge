@@ -35,9 +35,11 @@ public partial class BlockStructure
         lock (_builderHistoryLock)
         {
             BuilderEditSnapshot before = CaptureBuilderEditSnapshot();
+            long revisionBefore = _geometryRevision;
             if (!operation())
             {
-                if (!TryApplyBuilderEditSnapshot(before))
+                if (_geometryRevision != revisionBefore
+                    && !TryApplyBuilderEditSnapshot(before))
                     throw new InvalidOperationException("Не удалось откатить неуспешную строительную транзакцию.");
                 return false;
             }
