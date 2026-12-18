@@ -24,7 +24,7 @@ public sealed class SpatialBlockWorldTests
 
         Assert.True(world.TryAdd(CreateBlock(1, new Vector3(0f, 0f, 0f), new Vector3(0.01f))));
         Assert.True(world.TryAdd(CreateBlock(2, new Vector3(4f, 0f, 0f), new Vector3(1f, 2f, 0.25f))));
-        Assert.True(world.TryAdd(CreateBlock(3, new Vector3(-3f, 0f, 0f), new Vector3(8f, 0.5f, 0.5f))));
+        Assert.True(world.TryAdd(CreateBlock(3, new Vector3(-10f, 0f, 0f), new Vector3(8f, 0.5f, 0.5f))));
 
         Assert.Equal(3, world.Count);
         Assert.True(world.TryGet(1, out SpatialBlock tiny));

@@ -29,6 +29,7 @@ public sealed class SpatialBlockWorld
     public const int DefaultMaximumCellsPerBlock = 4096;
 
     private const float DirectionEpsilon = 1e-8f;
+    private const double MaximumExactCellCoordinate = 9_000_000_000_000_000d;
     private readonly Dictionary<long, SpatialBlock> _blocks = [];
     private readonly Dictionary<CellKey, HashSet<long>> _cells = [];
     private readonly HashSet<long> _largeBlocks = [];
@@ -186,9 +187,11 @@ public sealed class SpatialBlockWorld
         out SpatialBlockRaycastHit hit)
     {
         hit = default;
+        float directionLengthSquared = direction.LengthSquared();
         if (!IsFinite(origin)
             || !IsFinite(direction)
-            || direction.LengthSquared() < DirectionEpsilon
+            || !float.IsFinite(directionLengthSquared)
+            || directionLengthSquared < DirectionEpsilon
             || !float.IsFinite(maximumDistance)
             || maximumDistance < 0f)
             return false;
@@ -310,7 +313,9 @@ public sealed class SpatialBlockWorld
     private bool TryCellCoordinate(float coordinate, out long cell)
     {
         double value = Math.Floor((double)coordinate / CellSize);
-        if (!double.IsFinite(value) || value < long.MinValue + 1d || value > long.MaxValue - 1d)
+        if (!double.IsFinite(value)
+            || value < -MaximumExactCellCoordinate
+            || value > MaximumExactCellCoordinate)
         {
             cell = 0;
             return false;
