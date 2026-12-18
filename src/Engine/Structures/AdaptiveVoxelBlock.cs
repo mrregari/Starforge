@@ -20,6 +20,10 @@ public readonly record struct VoxelMaterial(
 }
 
 /// <summary>A surviving leaf in an adaptive block's subdivision tree.</summary>
+public sealed record AdaptiveVoxelNodeSnapshot(Vector3 Min, Vector3 Size, int Depth, float MaxIntegrity, float Integrity, bool Removed, byte SplitMask, AdaptiveVoxelNodeSnapshot[]? Children);
+
+public sealed record AdaptiveVoxelBlockSnapshot(Vector3 Size, VoxelMaterial Material, float MinimumFragmentSize, int MaximumDepth, int MaximumNodeCount, int SubdivisionBudget, AdaptiveVoxelNodeSnapshot Root);
+
 public readonly record struct VoxelLeaf(
     Vector3 NormalizedMin,
     Vector3 NormalizedSize,
@@ -78,7 +82,7 @@ public sealed class AdaptiveVoxelBlock
         public Node[]? Children { get; set; }
     }
 
-    private readonly Node _root;
+    private Node _root;
     private int _nodeCount = 1;
     private int _remainingSubdivisionBudget;
 
@@ -166,6 +170,120 @@ public sealed class AdaptiveVoxelBlock
     public bool IsDestroyed => RemainingVolume <= 0f;
     public int LeafCount => CountLeaves(_root);
     public int SplitNodeCount => CountSplitNodes(_root);
+    public AdaptiveVoxelBlockSnapshot CaptureSnapshot() => new(
+        Size, Material, MinimumFragmentSize, MaximumDepth, MaximumNodeCount,
+        SubdivisionBudget, CaptureNode(_root));
+
+    public static AdaptiveVoxelBlock RestoreSnapshot(
+        AdaptiveVoxelBlockSnapshot snapshot,
+        SubdivisionBudgetPool? sharedSubdivisionBudgetPool = null,
+        VoxelMaterial? expectedMaterial = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (expectedMaterial is { } expected && snapshot.Material != expected)
+            throw new InvalidDataException("Материал адаптивного блока не совпадает с определением блока.");
+        if (snapshot.Root is null || snapshot.Root.Min != Vector3.Zero || snapshot.Root.Size != Vector3.One)
+            throw new InvalidDataException("Корневой voxel-узел должен занимать весь блок.");
+
+        AdaptiveVoxelBlock restored;
+        try
+        {
+            restored = new AdaptiveVoxelBlock(snapshot.Size, snapshot.Material, snapshot.MaximumDepth,
+                snapshot.MaximumNodeCount, snapshot.SubdivisionBudget, snapshot.MinimumFragmentSize, sharedSubdivisionBudgetPool);
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            throw new InvalidDataException("Настройки adaptive voxel tree выходят за допустимые пределы.", exception);
+        }
+        float expectedRootIntegrity = snapshot.Size.X * snapshot.Size.Y * snapshot.Size.Z
+            * snapshot.Material.IntegrityPerUnitVolume;
+        if (!float.IsFinite(expectedRootIntegrity)
+            || Math.Abs(snapshot.Root.MaxIntegrity - expectedRootIntegrity) > Math.Max(1e-4f, expectedRootIntegrity * 1e-4f))
+            throw new InvalidDataException("Корневой voxel-узел содержит неверный запас целостности.");
+
+        int nodeCount = 0, splitCount = 0;
+        Node root = RestoreNode(snapshot.Root, snapshot, 0, ref nodeCount, ref splitCount);
+        if (splitCount > snapshot.SubdivisionBudget)
+            throw new InvalidDataException("Дерево адаптивного блока превышает subdivision budget.");
+        if (sharedSubdivisionBudgetPool is not null && splitCount > 0
+            && !sharedSubdivisionBudgetPool.TryConsume(splitCount))
+            throw new InvalidDataException("Общего subdivision budget недостаточно для восстановления дерева.");
+
+        restored._root = root;
+        restored._nodeCount = nodeCount;
+        restored._remainingSubdivisionBudget = snapshot.SubdivisionBudget - splitCount;
+        return restored;
+    }
+
+    private static AdaptiveVoxelNodeSnapshot CaptureNode(Node node) => new(
+        node.Min, node.Size, node.Depth, node.MaxIntegrity, node.Integrity,
+        node.Removed, node.SplitMask, node.Children?.Select(CaptureNode).ToArray());
+
+    private static Node RestoreNode(AdaptiveVoxelNodeSnapshot snapshot, AdaptiveVoxelBlockSnapshot owner,
+        int expectedDepth, ref int nodeCount, ref int splitCount)
+    {
+        if (++nodeCount > owner.MaximumNodeCount || snapshot.Depth != expectedDepth
+            || expectedDepth > owner.MaximumDepth
+            || !IsFinitePositive(snapshot.Size.X) || !IsFinitePositive(snapshot.Size.Y) || !IsFinitePositive(snapshot.Size.Z)
+            || !IsFiniteNonNegative(snapshot.Min.X) || !IsFiniteNonNegative(snapshot.Min.Y) || !IsFiniteNonNegative(snapshot.Min.Z)
+            || !float.IsFinite(snapshot.MaxIntegrity) || snapshot.MaxIntegrity <= 0f
+            || !float.IsFinite(snapshot.Integrity) || snapshot.Integrity < 0f || snapshot.Integrity > snapshot.MaxIntegrity
+            || snapshot.Min.X + snapshot.Size.X > 1.00001f
+            || snapshot.Min.Y + snapshot.Size.Y > 1.00001f
+            || snapshot.Min.Z + snapshot.Size.Z > 1.00001f)
+            throw new InvalidDataException("Узел adaptive voxel tree содержит недопустимые значения.");
+
+        var node = new Node(snapshot.Min, snapshot.Size, snapshot.Depth, snapshot.MaxIntegrity, snapshot.Integrity)
+        {
+            Removed = snapshot.Removed,
+            SplitMask = snapshot.SplitMask
+        };
+        if (snapshot.Removed)
+        {
+            if (snapshot.Children is { Length: > 0 } || snapshot.Integrity != 0f || snapshot.SplitMask != 0)
+                throw new InvalidDataException("Удалённый voxel-узел не может иметь потомков или целостность.");
+            return node;
+        }
+        if (snapshot.Children is not { } children)
+        {
+            if (snapshot.Integrity <= 0f || snapshot.SplitMask != 0)
+                throw new InvalidDataException("Лист adaptive voxel tree содержит split mask без потомков.");
+            return node;
+        }
+        if (snapshot.SplitMask is 0 or > 7 || snapshot.Integrity != 0f || expectedDepth >= owner.MaximumDepth)
+            throw new InvalidDataException("Внутренний узел adaptive voxel tree некорректен.");
+
+        int splitAxes = System.Numerics.BitOperations.PopCount((uint)snapshot.SplitMask);
+        int expectedChildren = 1 << splitAxes;
+        if (children.Length != expectedChildren)
+            throw new InvalidDataException("Количество дочерних voxel-узлов не соответствует split mask.");
+
+        Vector3 childSize = new(
+            (snapshot.SplitMask & 1) != 0 ? snapshot.Size.X * 0.5f : snapshot.Size.X,
+            (snapshot.SplitMask & 2) != 0 ? snapshot.Size.Y * 0.5f : snapshot.Size.Y,
+            (snapshot.SplitMask & 4) != 0 ? snapshot.Size.Z * 0.5f : snapshot.Size.Z);
+        float childMaxIntegrity = snapshot.MaxIntegrity / expectedChildren;
+        splitCount++;
+        node.Children = new Node[children.Length];
+        for (int i = 0; i < children.Length; i++)
+        {
+            int bit = 0, x = 0, y = 0, z = 0;
+            if ((snapshot.SplitMask & 1) != 0) x = (i >> bit++) & 1;
+            if ((snapshot.SplitMask & 2) != 0) y = (i >> bit++) & 1;
+            if ((snapshot.SplitMask & 4) != 0) z = (i >> bit) & 1;
+            Vector3 expectedMin = snapshot.Min + new Vector3(x * childSize.X, y * childSize.Y, z * childSize.Z);
+            if (Vector3.DistanceSquared(children[i].Min, expectedMin) > 1e-8f
+                || Vector3.DistanceSquared(children[i].Size, childSize) > 1e-8f
+                || Math.Abs(children[i].MaxIntegrity - childMaxIntegrity) > Math.Max(1e-4f, childMaxIntegrity * 1e-4f))
+                throw new InvalidDataException("Геометрия дочернего voxel-узла не соответствует родителю.");
+            node.Children[i] = RestoreNode(children[i], owner, expectedDepth + 1, ref nodeCount, ref splitCount);
+        }
+        return node;
+    }
+
+    private static bool IsFinitePositive(float value) => float.IsFinite(value) && value > 0f;
+    private static bool IsFiniteNonNegative(float value) => float.IsFinite(value) && value >= 0f;
+
 
     /// <summary>
     /// Applies a localized impact. The hit point uses normalized block-local coordinates [0,1].

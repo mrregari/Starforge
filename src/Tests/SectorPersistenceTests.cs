@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using Engine.Entities;
+using Engine.Parameters;
 using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
@@ -24,6 +25,10 @@ public sealed class SectorPersistenceTests
         Entity ship = source.Entities.Spawn("ship_scout");
         var shipStructure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
         Assert.True(shipStructure.PlaceBlockAt(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z, "block_hull"));
+        int hullX = shipStructure.Core.X + 1, hullY = shipStructure.Core.Y, hullZ = shipStructure.Core.Z;
+        Assert.True(shipStructure.TrySubdivideBlockAt(hullX, hullY, hullZ, new Vector3(0.25f)));
+        Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "owner", ParameterValue.Text("player")));
+        Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "temperature", ParameterValue.Number(42.5)));
         ship.SetComponent(new ShipStructureComponent(shipStructure));
         var expectedPosition = new Vector3(12.5f, -4f, 90f);
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
@@ -34,7 +39,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(3, captured.Version);
+        Assert.Equal(4, captured.Version);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
@@ -85,6 +90,13 @@ public sealed class SectorPersistenceTests
             Assert.Equal(
                 shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
                 restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
+            Assert.True(restoredStructure.TryGetAdaptiveBlock(hullX, hullY, hullZ, out AdaptiveVoxelBlock restoredAdaptive));
+            Assert.True(shipStructure.TryGetAdaptiveBlock(hullX, hullY, hullZ, out AdaptiveVoxelBlock sourceAdaptive));
+            Assert.Equal(sourceAdaptive.NodeCount, restoredAdaptive.NodeCount);
+            Assert.Equal(sourceAdaptive.RemainingSubdivisionBudget, restoredAdaptive.RemainingSubdivisionBudget);
+            Assert.True(restoredStructure.TryGetBlockParameters(hullX, hullY, hullZ, out var restoredParameters));
+            Assert.Equal("player", restoredParameters.Get("owner").AsText());
+            Assert.Equal(42.5, restoredParameters.Get("temperature").AsNumber());
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
             Assert.True(await store.DeleteAsync(source.Id));
@@ -381,7 +393,7 @@ public sealed class SectorPersistenceTests
         SectorEntitySnapshot entity = Assert.Single(captured.Entities);
         ShipStructureSnapshot structure = entity.Structure!;
         BlockCellSnapshot[] invalidBlocks = [.. structure.Blocks];
-        invalidBlocks[0] = invalidBlocks[0] with { BlockId = ushort.MaxValue };
+        invalidBlocks[0] = invalidBlocks[0] with { PrototypeId = "missing_block_prototype" };
         SectorSnapshot invalid = captured with
         {
             Entities = [entity with
@@ -397,7 +409,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void Capture_RejectsAdaptiveDamageUntilItsTreeHasAPersistenceCodec()
+    public void BinaryCodec_VersionThreeGridMigratesAndVersionFourUsesStablePrototypeIds()
     {
         GameContent content = ContentLoader.Load();
         GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
@@ -405,12 +417,82 @@ public sealed class SectorPersistenceTests
         SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Entity ship = runtime.Entities.Spawn("ship_scout");
         var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
+        Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
         ship.SetComponent(new ShipStructureComponent(structure));
 
-        Assert.True(structure.TrySubdivideBlockAt(
-            structure.Core.X, structure.Core.Y, structure.Core.Z, new Vector3(0.5f)));
+        SectorSnapshot current = SectorSnapshotService.Capture(runtime);
+        SectorEntitySnapshot currentEntity = Assert.Single(current.Entities);
+        ShipStructureSnapshot currentStructure = currentEntity.Structure!;
+        BlockCellSnapshot[] shuffledNumericIds = currentStructure.Blocks
+            .Select(block => block with { BlockId = ushort.MaxValue }).ToArray();
+        SectorSnapshot stableIdSnapshot = current with
+        {
+            Entities = [currentEntity with
+            {
+                Structure = currentStructure with { Blocks = shuffledNumericIds }
+            }]
+        };
 
-        Assert.Throws<NotSupportedException>(() => SectorSnapshotService.Capture(runtime));
+        SectorSnapshot decodedV4 = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(stableIdSnapshot));
+        var stableDestinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime stableDestination = stableDestinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorSnapshotService.Restore(decodedV4, stableDestination, content);
+        Assert.Equal(2, Assert.Single(stableDestination.Entities)
+            .GetComponent<ShipStructureComponent>().Structure.Stats.BlockCount);
+
+        BlockCellSnapshot[] legacyBlocks = currentStructure.Blocks
+            .Select(block => block with { PrototypeId = null, Adaptive = null, Parameters = null }).ToArray();
+        SectorSnapshot legacyV3 = current with
+        {
+            Version = SectorSnapshotService.ThirdVersion,
+            Entities = [currentEntity with
+            {
+                Structure = currentStructure with { Blocks = legacyBlocks }
+            }]
+        };
+        SectorSnapshot decodedV3 = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(legacyV3));
+        var legacyDestinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime legacyDestination = legacyDestinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorSnapshotService.Restore(decodedV3, legacyDestination, content);
+        Assert.Equal(2, Assert.Single(legacyDestination.Entities)
+            .GetComponent<ShipStructureComponent>().Structure.Stats.BlockCount);
+    }
+
+    [Fact]
+    public void BinaryCodec_RoundTripsAdaptiveVoxelTreeAndTypedBlockParameters()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var manager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = runtime.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
+        int x = structure.Core.X, y = structure.Core.Y, z = structure.Core.Z;
+        Assert.True(structure.TrySubdivideBlockAt(x, y, z, new Vector3(0.5f)));
+        Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out AdaptiveVoxelBlock sourceAdaptive));
+        VoxelDamageResult damage = sourceAdaptive.ApplyDamage(new Vector3(0.1f), 1_000_000f);
+        Assert.True(damage.LeavesDestroyed > 0);
+        Assert.True(structure.SetBlockParameter(x, y, z, "module", ParameterValue.Text("reactor")));
+        Assert.True(structure.SetBlockParameter(x, y, z, "enabled", ParameterValue.Boolean(true)));
+        Assert.True(structure.SetBlockParameter(x, y, z, "offset", ParameterValue.Vector(new Vector3(1, 2, 3))));
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
+        SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(snapshot));
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorSnapshotService.Restore(decoded, destination, content);
+
+        BlockStructure restored = Assert.Single(destination.Entities.All)
+            .GetComponent<ShipStructureComponent>().Structure;
+        Assert.True(restored.TryGetAdaptiveBlock(x, y, z, out AdaptiveVoxelBlock adaptive));
+        Assert.Equal(sourceAdaptive.NodeCount, adaptive.NodeCount);
+        Assert.False(adaptive.ContainsMaterial(new Vector3(0.1f)));
+        Assert.True(restored.TryGetBlockParameters(x, y, z, out var parameters));
+        Assert.Equal("reactor", parameters.Get("module").AsText());
+        Assert.True(parameters.Get("enabled").AsBoolean());
+        Assert.Equal(new Vector3(1, 2, 3), parameters.Get("offset").AsVector());
     }
 
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()

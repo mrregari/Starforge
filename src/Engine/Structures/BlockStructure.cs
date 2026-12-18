@@ -296,6 +296,32 @@ public class BlockStructure : SceneObject
 
         return true;
     }
+    
+    public bool SetBlockParameter(int x, int y, int z, string name, ParameterValue value)
+    {
+        if (!TryGetOrCreateBlockParameters(x, y, z, out ParameterSet parameters))
+            return false;
+        parameters.Set(name, value);
+        return true;
+    }
+
+    public bool TryRestoreAdaptiveBlock(int x, int y, int z, AdaptiveVoxelBlockSnapshot snapshot)
+    {
+        if (!Grid.IsInside(x, y, z) || Grid.GetBlock(x, y, z).IsAir || snapshot.Size != Vector3.One)
+            return false;
+        int index = Index(x, y, z);
+        if (_adaptiveBlocks.ContainsKey(index))
+            return false;
+
+        BlockDefinition? definition = Registry.Find(Grid.GetBlock(x, y, z).Id);
+        if (definition is null)
+            return false;
+        var material = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
+        AdaptiveVoxelBlock restored = AdaptiveVoxelBlock.RestoreSnapshot(snapshot, SubdivisionBudget, material);
+        _adaptiveBlocks[index] = restored;
+        _geometryRevision++;
+        return true;
+    }
 
     public bool Raycast(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit hit)
     {
