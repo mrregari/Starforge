@@ -479,32 +479,29 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
-        bool IsOccupiedAfterMove(int x, int y, int z)
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+            if (!ignoredSpatialIds.Contains(current.InstanceId)
+                && !staging.TryAdd(current, rejectOverlaps: false))
+                return false;
+
+        foreach (var source in sourceSet)
         {
-            var cell = (x, y, z);
-            if (destinationSet.Contains(cell)) return true;
-            if (sourceSet.Contains(cell)) return false;
-            return !Grid.GetBlock(x, y, z).IsAir;
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            long instanceId = _legacySpatialIdsByCell[sourceIndex];
+            if (!_spatialWorld.TryGet(instanceId, out SpatialBlock current))
+                return false;
+
+            var destination = (X: source.X + deltaX, Y: source.Y + deltaY, Z: source.Z + deltaZ);
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                current.Geometry.Dimensions,
+                current.Geometry.Orientation);
+            if (!staging.TryAdd(current with { Geometry = geometry }))
+                return false;
         }
 
-        var visited = new HashSet<(int X, int Y, int Z)> { Core };
-        var pending = new Queue<(int X, int Y, int Z)>();
-        pending.Enqueue(Core);
-        while (pending.Count > 0)
-        {
-            var current = pending.Dequeue();
-            foreach (var offset in Neighbors)
-            {
-                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
-                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
-                    || !IsOccupiedAfterMove(next.Item1, next.Item2, next.Item3))
-                    continue;
-                visited.Add(next);
-                pending.Enqueue(next);
-            }
-        }
-
-        return visited.Count == Stats.BlockCount;
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
 
     /// <summary>
@@ -664,32 +661,39 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
-        bool IsOccupiedAfterRotation(int x, int y, int z)
-        {
-            var cell = (x, y, z);
-            if (destinationSet.Contains(cell)) return true;
-            if (sourceSet.Contains(cell)) return false;
-            return !Grid.GetBlock(x, y, z).IsAir;
-        }
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+            if (!ignoredSpatialIds.Contains(current.InstanceId)
+                && !staging.TryAdd(current, rejectOverlaps: false))
+                return false;
 
-        var visited = new HashSet<(int X, int Y, int Z)> { Core };
-        var pending = new Queue<(int X, int Y, int Z)>();
-        pending.Enqueue(Core);
-        while (pending.Count > 0)
-        {
-            var current = pending.Dequeue();
-            foreach (var offset in Neighbors)
+        Quaternion rotationDelta = Quaternion.CreateFromAxisAngle(
+            axis switch
             {
-                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
-                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
-                    || !IsOccupiedAfterRotation(next.Item1, next.Item2, next.Item3))
-                    continue;
-                visited.Add(next);
-                pending.Enqueue(next);
-            }
+                BlockRotationAxis.X => Vector3.UnitX,
+                BlockRotationAxis.Y => Vector3.UnitY,
+                BlockRotationAxis.Z => Vector3.UnitZ,
+                _ => throw new ArgumentOutOfRangeException(nameof(axis))
+            },
+            quarterTurns * (MathF.PI * 0.5f));
+        foreach (var source in sourceSet)
+        {
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            long instanceId = _legacySpatialIdsByCell[sourceIndex];
+            if (!_spatialWorld.TryGet(instanceId, out SpatialBlock current)
+                || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+                return false;
+
+            Quaternion orientation = Quaternion.Normalize(rotationDelta * current.Geometry.Orientation);
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                current.Geometry.Dimensions,
+                orientation);
+            if (!staging.TryAdd(current with { Geometry = geometry }))
+                return false;
         }
 
-        return visited.Count == Stats.BlockCount;
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
 
     /// <summary>Преобразует координату ячейки поворотом вокруг целочисленного pivot.</summary>
