@@ -33,7 +33,7 @@ public enum ClientGameMode
 public sealed record ClientModeChange(string Type, ClientGameMode Mode)
 {
     public bool IsValid => Type == NetworkMessageTypes.ChangeMode
-        && Enum.IsDefined(Mode);
+        && Mode is ClientGameMode.Gameplay or ClientGameMode.Builder;
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
