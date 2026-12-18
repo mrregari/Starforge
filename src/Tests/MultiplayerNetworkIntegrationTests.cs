@@ -116,6 +116,24 @@ public sealed class MultiplayerNetworkIntegrationTests
             movement.Entities!.Single(entity => entity.EntityId == secondEntityId);
         Assert.True(movedSecondTransform.Position.Z < initialSecondTransform.Position.Z);
 
+        // A/D sends lateral thrust through the same authoritative TCP path.
+        await second.SendAsync(new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            Sequence: 2,
+            new ShipControlState(Throttle: 0f, Pitch: 0f, Yaw: 0f, Roll: 0f, Strafe: 1f)));
+
+        ServerMessage strafeMovement = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity =>
+                    entity.EntityId == secondEntityId
+                    && entity.Position.X > movedSecondTransform.Position.X + 0.001f) == true,
+            NetworkTimeout);
+        EntityTransformState strafedSecondTransform =
+            strafeMovement.Entities!.Single(entity => entity.EntityId == secondEntityId);
+
+        Assert.True(strafedSecondTransform.Position.X > movedSecondTransform.Position.X);
+        Assert.Equal(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
+
         // Both clients leave their private Builder rooms before a sector transition.
         await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
         ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);

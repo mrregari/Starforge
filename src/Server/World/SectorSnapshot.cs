@@ -50,12 +50,13 @@ public sealed record PhysicsSnapshot(
     Vector3Snapshot LinearVelocity,
     Vector3Snapshot AngularVelocity);
 
-public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw, float Roll);
+public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw, float Roll, float Strafe = 0f);
 
 /// <summary>Создание и восстановление версионированных ECS-снимков секторов.</summary>
 public static class SectorSnapshotService
 {
-    public const int CurrentVersion = 1;
+    public const int LegacyVersion = 1;
+    public const int CurrentVersion = 2;
 
     public static SectorSnapshot Capture(SectorRuntime runtime)
     {
@@ -110,7 +111,7 @@ public static class SectorSnapshotService
             if (entity.TryGetComponent(out ShipControlComponent? controlComponent) && controlComponent is not null)
             {
                 ShipControlState input = controlComponent.Input;
-                control = new ShipControlSnapshot(input.Throttle, input.Pitch, input.Yaw, input.Roll);
+                control = new ShipControlSnapshot(input.Throttle, input.Pitch, input.Yaw, input.Roll, input.Strafe);
             }
 
             entities.Add(new SectorEntitySnapshot(
@@ -195,7 +196,7 @@ public static class SectorSnapshotService
                 ShipControlComponent component = entity.TryGetComponent<ShipControlComponent>(out ShipControlComponent? existingControl)
                     ? existingControl!
                     : new ShipControlComponent();
-                component.SetInput(new ShipControlState(control.Throttle, control.Pitch, control.Yaw, control.Roll));
+                component.SetInput(new ShipControlState(control.Throttle, control.Pitch, control.Yaw, control.Roll, control.Strafe));
                 entity.SetComponent(component);
             }
 
@@ -207,9 +208,9 @@ public static class SectorSnapshotService
     public static void Validate(SectorSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Version != CurrentVersion)
+        if (snapshot.Version != LegacyVersion && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; текущая версия {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -254,7 +255,8 @@ public static class SectorSnapshotService
 
             if (entity.Control is { } control
                 && (!IsAxisValid(control.Throttle) || !IsAxisValid(control.Pitch)
-                    || !IsAxisValid(control.Yaw) || !IsAxisValid(control.Roll)))
+                    || !IsAxisValid(control.Yaw) || !IsAxisValid(control.Roll)
+                    || !IsAxisValid(control.Strafe)))
             {
                 throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный ShipControl.");
             }

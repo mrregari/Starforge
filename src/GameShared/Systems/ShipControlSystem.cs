@@ -36,8 +36,19 @@ public sealed class ShipControlSystem : IEntitySystem
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             ShipControlState input = control.Input;
 
-            // Продольная тяга направлена вдоль локальной отрицательной оси Z.
-            Vector3 localAcceleration = new(0f, 0f, -input.Throttle * MaximumThrust / physics.Mass);
+            // W/S задают продольную тягу вдоль локальной оси Z,
+            // A/D — боковую тягу вдоль локальной оси X.
+            // Нормализация не позволяет диагональному движению получить больше мощности.
+            Vector2 translationInput = new(input.Strafe, input.Throttle);
+            float inputLengthSquared = translationInput.LengthSquared();
+            if (inputLengthSquared > 1f)
+                translationInput /= MathF.Sqrt(inputLengthSquared);
+
+            float accelerationMagnitude = MaximumThrust / physics.Mass;
+            Vector3 localAcceleration = new(
+                translationInput.X * accelerationMagnitude,
+                0f,
+                -translationInput.Y * accelerationMagnitude);
             Vector3 acceleration = Vector3.Transform(localAcceleration, transform.Rotation);
             Vector3 velocity = physics.LinearVelocity + acceleration * deltaSeconds;
 

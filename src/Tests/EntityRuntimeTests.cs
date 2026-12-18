@@ -298,6 +298,77 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void ShipControlSystem_AppliesStrafeWithoutRotatingTheShip()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity scout = manager.Spawn("ship_scout");
+        PhysicsComponent physics = scout.GetComponent<PhysicsComponent>();
+        physics.LinearVelocity = Vector3.Zero;
+        physics.AngularVelocity = Vector3.Zero;
+        scout.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(0f, 0f, 0f, 0f, Strafe: 1f));
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
+        runner.Add(new KinematicMovementSystem());
+        runner.Update(manager, 0.5f);
+
+        TransformComponent transform = scout.GetComponent<TransformComponent>();
+        Assert.True(physics.LinearVelocity.X > 0f);
+        Assert.Equal(0f, physics.LinearVelocity.Z, 5);
+        Assert.True(transform.Position.X > 1f);
+        Assert.Equal(3f, transform.Position.Z, 5);
+        Assert.Equal(Quaternion.Identity, transform.Rotation);
+    }
+
+    [Fact]
+    public void ShipControlSystem_NormalizesDiagonalTranslationPower()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity forward = manager.Spawn("ship_scout");
+        Entity diagonal = manager.Spawn("ship_scout");
+
+        forward.GetComponent<PhysicsComponent>().LinearVelocity = Vector3.Zero;
+        diagonal.GetComponent<PhysicsComponent>().LinearVelocity = Vector3.Zero;
+        forward.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+        diagonal.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f, Strafe: 1f));
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
+        runner.Update(manager, 0.25f);
+
+        float forwardSpeed = forward.GetComponent<PhysicsComponent>().LinearVelocity.Length();
+        float diagonalSpeed = diagonal.GetComponent<PhysicsComponent>().LinearVelocity.Length();
+        Assert.Equal(forwardSpeed, diagonalSpeed, 5);
+    }
+
+    [Fact]
+    public void ShipControlSystem_AppliesReverseThrust()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity scout = manager.Spawn("ship_scout");
+        scout.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(-1f, 0f, 0f, 0f));
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new ShipControlSystem());
+        runner.Add(new KinematicMovementSystem());
+        runner.Update(manager, 0.5f);
+
+        PhysicsComponent physics = scout.GetComponent<PhysicsComponent>();
+        TransformComponent transform = scout.GetComponent<TransformComponent>();
+
+        Assert.True(physics.LinearVelocity.Z > 0f);
+        Assert.True(transform.Position.Z > 3f);
+        Assert.Equal(Quaternion.Identity, transform.Rotation);
+    }
+
+    [Fact]
     public void ShipControlSystem_PreservesInertiaAfterInputIsReleased()
     {
         var (prototypes, factories) = CreateContent();
@@ -326,7 +397,7 @@ public sealed class EntityRuntimeTests
         var message = new ClientShipInput(
             NetworkMessageTypes.ShipInput,
             17,
-            new ShipControlState(1f, -0.5f, 0.25f, -1f));
+            new ShipControlState(1f, -0.5f, 0.25f, -1f, Strafe: 0.6f));
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
         string json = JsonSerializer.Serialize(message, options);
@@ -345,6 +416,8 @@ public sealed class EntityRuntimeTests
             control.SetInput(new ShipControlState(1.1f, 0f, 0f, 0f)));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             control.SetInput(new ShipControlState(float.NaN, 0f, 0f, 0f)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            control.SetInput(new ShipControlState(0f, 0f, 0f, 0f, Strafe: 1.1f)));
     }
 
     [Fact]
