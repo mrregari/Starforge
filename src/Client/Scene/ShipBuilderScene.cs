@@ -64,6 +64,7 @@ public sealed class ShipBuilderScene
     private long _entityRevision = -1;
     private long _controlledEntityId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
+    private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private ShipControlState? _lastSentShipInput;
 
@@ -329,6 +330,7 @@ public sealed class ShipBuilderScene
                 }
 
                 _networkEntities.Clear();
+                _remoteShipStates.Clear();
                 foreach (EntityTransformState state in message.Entities)
                 {
                     if (!state.IsValid)
@@ -337,6 +339,7 @@ public sealed class ShipBuilderScene
                     _networkEntities[state.EntityId] = new EntityTransformInterpolator(state);
                 }
 
+                ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
@@ -358,7 +361,10 @@ public sealed class ShipBuilderScene
                 if (message.RemovedEntityIds is not null)
                 {
                     foreach (long entityId in message.RemovedEntityIds)
+                    {
                         _networkEntities.Remove(entityId);
+                        _remoteShipStates.Remove(entityId);
+                    }
                 }
 
                 if (message.Entities is not null)
@@ -380,6 +386,7 @@ public sealed class ShipBuilderScene
                     }
                 }
 
+                ApplyRemoteShipSnapshots(message.RemoteShips);
                 _entityRevision = message.EntityRevision;
                 continue;
             }
@@ -438,6 +445,34 @@ public sealed class ShipBuilderScene
         }
     }
 
+    private void ApplyRemoteShipSnapshots(RemoteShipState[]? snapshots)
+    {
+        if (snapshots is null)
+            return;
+
+        foreach (RemoteShipState snapshot in snapshots)
+        {
+            if (snapshot.EntityId <= 0
+                || snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
+                || snapshot.Blocks is null || snapshot.Blocks.Length == 0
+                || snapshot.Blocks.Length > 4096
+                || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000)
+                continue;
+
+            bool valid = snapshot.Blocks.All(block =>
+            {
+                BlockDefinition? definition = _registry.Find(block.BlockId);
+                return block.X >= 0 && block.X < snapshot.SizeX
+                    && block.Y >= 0 && block.Y < snapshot.SizeY
+                    && block.Z >= 0 && block.Z < snapshot.SizeZ
+                    && block.BlockId != 0 && block.Health > 0
+                    && definition is not null && block.Health <= definition.MaxHealth;
+            });
+            if (valid)
+                _remoteShipStates[snapshot.EntityId] = snapshot;
+        }
+    }
+
     /// <summary>Шаг симуляции с фиксированным интервалом.</summary>
     public void FixedUpdate(float stepSeconds)
     {
@@ -468,6 +503,36 @@ public sealed class ShipBuilderScene
             EntityTransformState state = interpolator.Current;
             if (state.EntityId == _controlledEntityId)
                 continue;
+
+            if (_remoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? remoteShip))
+            {
+                Matrix4x4 remoteTransform = Matrix4x4.CreateScale(state.Scale.ToVector3())
+                    * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
+                    * Matrix4x4.CreateTranslation(state.Position.ToVector3());
+
+                foreach (BlockState block in remoteShip.Blocks)
+                {
+                    BlockDefinition? definition = _registry.Find(block.BlockId);
+                    if (definition is null)
+                        continue;
+
+                    float health = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
+                    Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
+                    Vector3 localPosition = new(
+                        block.X + 0.5f - remoteShip.SizeX * 0.5f,
+                        block.Y + 0.5f - remoteShip.SizeY * 0.5f,
+                        block.Z + 0.5f - remoteShip.SizeZ * 0.5f);
+                    Matrix4x4 remoteModel = Matrix4x4.CreateTranslation(localPosition) * remoteTransform;
+                    items.Add(new DrawItem
+                    {
+                        Mvp = remoteModel * viewProjection,
+                        Color = new Vector4(remoteColor, 1f),
+                        LightTint = new Vector4(LightDirection, 0.25f),
+                    });
+                }
+
+                continue;
+            }
 
             Vector3 proxyScale = state.Scale.ToVector3();
             if (state.PrototypeId == "ship_scout")

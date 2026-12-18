@@ -188,6 +188,55 @@ public class BlockStructure : SceneObject
     }
 
     /// <summary>
+    /// Replaces this structure's block layout with a validated copy of another structure.
+    /// Used when a player leaves the private builder and deploys their ship into gameplay.
+    /// Adaptive damage trees and per-block editor parameters are intentionally not copied:
+    /// builder edits currently operate on the compact block grid only.
+    /// </summary>
+    public bool TryReplaceContentsFrom(BlockStructure source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (ReferenceEquals(this, source)
+            || Grid.SizeX != source.Grid.SizeX
+            || Grid.SizeY != source.Grid.SizeY
+            || Grid.SizeZ != source.Grid.SizeZ
+            || !ReferenceEquals(Registry, source.Registry)
+            || source.IsDestroyed
+            || source.Stats.DisconnectedCount != 0)
+            return false;
+
+        Block core = source.Grid.GetBlock(source.Core.X, source.Core.Y, source.Core.Z);
+        if (core.IsAir || Registry.Find(core.Id)?.IsCore != true)
+            return false;
+
+        // Validate the entire source before mutating the destination.
+        for (int z = 0; z < Grid.SizeZ; z++)
+        for (int y = 0; y < Grid.SizeY; y++)
+        for (int x = 0; x < Grid.SizeX; x++)
+        {
+            Block block = source.Grid.GetBlock(x, y, z);
+            if (block.IsAir)
+                continue;
+
+            BlockDefinition? definition = Registry.Find(block.Id);
+            if (definition is null || block.Health == 0 || block.Health > definition.MaxHealth)
+                return false;
+        }
+
+        _blockParameters.Clear();
+        _adaptiveBlocks.Clear();
+        IsDestroyed = false;
+
+        for (int z = 0; z < Grid.SizeZ; z++)
+        for (int y = 0; y < Grid.SizeY; y++)
+        for (int x = 0; x < Grid.SizeX; x++)
+            Grid.SetBlock(x, y, z, source.Grid.GetBlock(x, y, z));
+
+        Recalculate();
+        return Stats.DisconnectedCount == 0 && !Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir;
+    }
+
+    /// <summary>
     /// Builder hook: subdivides only the selected surviving fragment inside one grid cell.
     /// The operation consumes the same structure-wide reserve as impact-driven subdivision.
     /// </summary>

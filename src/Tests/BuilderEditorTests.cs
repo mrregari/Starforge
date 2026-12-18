@@ -192,6 +192,61 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void BlockStructure_ReplaceContentsFromCopiesOnlyValidConnectedShip()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var builder = new BlockStructure("builder", 7, 7, 7, registry);
+        var gameplay = new BlockStructure("gameplay", 7, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+
+        Assert.True(builder.TryPlaceBlocks([
+            (4, 3, 3, hull),
+            (5, 3, 3, hull),
+        ]));
+        Assert.True(gameplay.PlaceBlockAt(2, 3, 3, hull));
+
+        Assert.True(gameplay.TryReplaceContentsFrom(builder));
+        Assert.Equal(builder.Stats.BlockCount, gameplay.Stats.BlockCount);
+        Assert.True(gameplay.Grid.GetBlock(4, 3, 3).Id == hull);
+        Assert.True(gameplay.Grid.GetBlock(2, 3, 3).IsAir);
+        Assert.Equal(0, gameplay.Stats.DisconnectedCount);
+
+        // A disconnected builder layout must never partially overwrite the live ship.
+        Assert.True(builder.PlaceBlockAt(0, 0, 0, hull));
+        int previousGameplayCount = gameplay.Stats.BlockCount;
+        Assert.False(gameplay.TryReplaceContentsFrom(builder));
+        Assert.Equal(previousGameplayCount, gameplay.Stats.BlockCount);
+    }
+
+    [Fact]
+    public void RemoteShipState_RoundTripsInsideEntitySnapshot()
+    {
+        var remoteShip = new RemoteShipState(
+            42,
+            9,
+            3,
+            5,
+            [new BlockState(4, 1, 2, 7, 85), new BlockState(4, 2, 2, 3, 40)]);
+        var message = new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: 5,
+            ControlledEntityId: 12,
+            RemoteShips: [remoteShip]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
+
+        Assert.NotNull(restored.RemoteShips);
+        RemoteShipState restoredShip = Assert.Single(restored.RemoteShips);
+        Assert.Equal(remoteShip.EntityId, restoredShip.EntityId);
+        Assert.Equal(remoteShip.SizeX, restoredShip.SizeX);
+        Assert.Equal(remoteShip.SizeY, restoredShip.SizeY);
+        Assert.Equal(remoteShip.SizeZ, restoredShip.SizeZ);
+        Assert.Equal(remoteShip.Blocks, restoredShip.Blocks);
+    }
+
+    [Fact]
     public void ClientBlockBatchCommand_ValidatesAndRoundTrips()
     {
         var message = new ClientBlockBatchCommand(
