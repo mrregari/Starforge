@@ -55,6 +55,26 @@ public static class BlockConnectivitySystem
         return outcome;
     }
 
+    /// <summary>
+    /// Applies a projectile/beam hit using the structure raycast and then removes sections disconnected by a destroyed block.
+    /// </summary>
+    public static DamageOutcome DamageBlockFromRay(
+        BlockStructure structure,
+        Vector3 worldOrigin,
+        Vector3 worldDirection,
+        float reach,
+        float amount,
+        out BlockRaycastHit hit)
+    {
+        ArgumentNullException.ThrowIfNull(structure);
+        DamageOutcome outcome = structure.DamageBlockFromRay(
+            worldOrigin, worldDirection, reach, amount, out hit);
+        if (outcome == DamageOutcome.Destroyed)
+            DestroyDisconnected(structure);
+
+        return outcome;
+    }
+
     /// <summary>Удаляет все блоки без пути к ядру. При гибели ядра удаляет всю конструкцию.</summary>
     public static int DestroyDisconnected(BlockStructure structure)
     {
