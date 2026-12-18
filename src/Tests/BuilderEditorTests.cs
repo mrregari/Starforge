@@ -57,6 +57,50 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void FreeCamera_ScreenRayAtViewportCenterMatchesCameraForward()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.01f };
+        camera.BeginOrbit(new Vector3(3f, -2f, 5f), 18f);
+
+        bool created = camera.TryCreateScreenRay(
+            640f, 360f, 1280f, 720f,
+            out Vector3 origin,
+            out Vector3 direction);
+
+        Assert.True(created);
+        Assert.Equal(camera.Position, origin);
+        Assert.InRange(Vector3.Distance(direction, camera.Forward), 0f, 0.0001f);
+        Assert.InRange(direction.Length(), 0.9999f, 1.0001f);
+    }
+
+    [Fact]
+    public void FreeCamera_ScreenRayMovesWithCursorAcrossViewport()
+    {
+        var camera = new FreeCamera();
+        camera.BeginOrbit(Vector3.Zero, 20f);
+
+        Assert.True(camera.TryCreateScreenRay(640f, 360f, 1280f, 720f, out _, out Vector3 center));
+        Assert.True(camera.TryCreateScreenRay(1120f, 360f, 1280f, 720f, out _, out Vector3 right));
+        Assert.True(camera.TryCreateScreenRay(640f, 90f, 1280f, 720f, out _, out Vector3 top));
+        Assert.True(camera.TryCreateScreenRay(640f, 630f, 1280f, 720f, out _, out Vector3 bottom));
+
+        Assert.True(Vector3.Dot(right, camera.Right) > Vector3.Dot(center, camera.Right));
+        Assert.True(Vector3.Dot(top, camera.Up) > Vector3.Dot(center, camera.Up));
+        Assert.True(Vector3.Dot(bottom, camera.Up) < Vector3.Dot(center, camera.Up));
+    }
+
+    [Fact]
+    public void FreeCamera_ScreenRayRejectsInvalidViewportAndCursorCoordinates()
+    {
+        var camera = new FreeCamera();
+        camera.BeginOrbit(Vector3.Zero, 10f);
+
+        Assert.False(camera.TryCreateScreenRay(10f, 10f, 0f, 720f, out _, out _));
+        Assert.False(camera.TryCreateScreenRay(float.NaN, 10f, 1280f, 720f, out _, out _));
+        Assert.False(camera.TryCreateScreenRay(1281f, 10f, 1280f, 720f, out _, out _));
+    }
+
+    [Fact]
     public void FreeCamera_ZoomChangesOrbitDistanceWithoutMovingTarget()
     {
         var target = new Vector3(1f, 2f, 3f);
