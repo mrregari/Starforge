@@ -276,17 +276,17 @@ public sealed class BuilderEditorTests
 
         Assert.True(structure.TryPlaceBlocks([
             (4, 3, 3, hull),
-            (3, 4, 3, hull),
+            (4, 3, 4, hull),
             (5, 3, 3, hull),
             (6, 3, 3, hull),
         ]));
 
-        Assert.True(structure.TryMoveBlocks([(5, 3, 3), (6, 3, 3)], -1, 1, 0));
+        Assert.True(structure.TryMoveBlocks([(5, 3, 3), (6, 3, 3)], 0, 0, 1));
 
         Assert.True(structure.Grid.GetBlock(5, 3, 3).IsAir);
         Assert.True(structure.Grid.GetBlock(6, 3, 3).IsAir);
-        Assert.Equal(hull, structure.Grid.GetBlock(4, 4, 3).Id);
-        Assert.Equal(hull, structure.Grid.GetBlock(5, 4, 3).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 4).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 3, 4).Id);
         Assert.Equal(0, structure.Stats.DisconnectedCount);
     }
 
