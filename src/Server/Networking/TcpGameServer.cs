@@ -334,11 +334,10 @@ public sealed class TcpGameServer(
         ClientBlockBatchCommand command,
         CancellationToken cancellationToken)
     {
-        string message;
-        bool accepted = sender.IsBuilderMode
-            && TryExecuteBatchCommand(sender.BuilderWorld, command, out message);
-        if (!sender.IsBuilderMode)
-            message = "Пакетное редактирование доступно только в строительном пространстве.";
+        string message = "Пакетное редактирование доступно только в строительном пространстве.";
+        bool accepted = false;
+        if (sender.IsBuilderMode)
+            accepted = TryExecuteBatchCommand(sender.BuilderWorld, command, out message);
         if (accepted)
             sender.Revision++;
 
