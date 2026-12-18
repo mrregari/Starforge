@@ -86,19 +86,19 @@ public sealed class TcpGameServer(
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
 
-                SectorSnapshot[] snapshots;
-                SectorId[] inactiveAtCapture;
-                lock (_simulationLock)
-                {
-                    snapshots = _sectorRuntimes.CaptureSnapshots();
-                    inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
-                        .Where(runtime => !runtime.IsActive)
-                        .Select(runtime => runtime.Id)
-                        .ToArray();
-                }
-
                 try
                 {
+                    SectorSnapshot[] snapshots;
+                    SectorId[] inactiveAtCapture;
+                    lock (_simulationLock)
+                    {
+                        snapshots = _sectorRuntimes.CaptureSnapshots();
+                        inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
+                            .Where(runtime => !runtime.IsActive)
+                            .Select(runtime => runtime.Id)
+                            .ToArray();
+                    }
+
                     await _sectorRuntimes.SaveSnapshotsAsync(snapshots, cancellationToken);
                     lock (_simulationLock)
                     {
