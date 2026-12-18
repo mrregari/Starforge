@@ -1,4 +1,3 @@
-using System.Numerics;
 using GameShared.World;
 using Xunit;
 
@@ -7,33 +6,26 @@ namespace Starforge.Tests;
 public sealed class SectorTransitionTests
 {
     [Fact]
-    public void TransitionToAdjacentSector_PreservesLocalPosition()
+    public void Hyperjump_AllowsAdjacentGalaxyMapPosition()
     {
-        var current = new SectorCoordinates(0, 0, 0);
-        var target = new SectorCoordinates(1, 0, 0);
-        var position = new Vector3(125.5f, 64f, 900f);
-
-        bool accepted = SectorTransitionRules.TryCalculateDestination(
-            position, current, target, out Vector3 destination);
-
-        Assert.True(accepted);
-        Assert.Equal(new Vector3(1149.5f, 64f, 900f), destination);
-        Assert.Equal(target, SectorCoordinates.FromWorldPosition(destination));
+        Assert.True(SectorTransitionRules.CanHyperjump(
+            new SectorCoordinates(0, 0, 0),
+            new SectorCoordinates(1, 0, 0)));
     }
 
     [Fact]
-    public void TransitionToNegativeAdjacentSector_PreservesLocalPosition()
+    public void Hyperjump_AllowsNegativeGalaxyMapPosition()
     {
-        var current = new SectorCoordinates(0, -1, 0);
-        var target = new SectorCoordinates(-1, -1, 0);
-        var position = new Vector3(10f, -900f, 512f);
+        Assert.True(SectorTransitionRules.CanHyperjump(
+            new SectorCoordinates(-5, 2, 7),
+            new SectorCoordinates(-5, 1, 7)));
+    }
 
-        bool accepted = SectorTransitionRules.TryCalculateDestination(
-            position, current, target, out Vector3 destination);
-
-        Assert.True(accepted);
-        Assert.Equal(new Vector3(-1014f, -900f, 512f), destination);
-        Assert.Equal(target, SectorCoordinates.FromWorldPosition(destination));
+    [Fact]
+    public void Hyperjump_RejectsSameSector()
+    {
+        var sector = new SectorCoordinates(4, -2, 8);
+        Assert.False(SectorTransitionRules.CanHyperjump(sector, sector));
     }
 
     [Theory]
@@ -41,38 +33,32 @@ public sealed class SectorTransitionTests
     [InlineData(2, 0, 0)]
     [InlineData(0, 0, 0)]
     [InlineData(-1, -1, -1)]
-    public void TransitionRejectsNonAdjacentTargets(int x, int y, int z)
+    public void Hyperjump_RejectsTargetsOutsideDefaultRange(int x, int y, int z)
     {
-        bool accepted = SectorTransitionRules.TryCalculateDestination(
-            Vector3.Zero,
+        Assert.False(SectorTransitionRules.CanHyperjump(
             new SectorCoordinates(0, 0, 0),
-            new SectorCoordinates(x, y, z),
-            out _);
-
-        Assert.False(accepted);
+            new SectorCoordinates(x, y, z)));
     }
 
     [Fact]
-    public void TransitionRejectsPositionOutsideDeclaredCurrentSector()
+    public void Hyperjump_UsesConfigurableGalaxyMapRange()
     {
-        bool accepted = SectorTransitionRules.TryCalculateDestination(
-            new Vector3(1024f, 0f, 0f),
+        Assert.True(SectorTransitionRules.CanHyperjump(
             new SectorCoordinates(0, 0, 0),
-            new SectorCoordinates(1, 0, 0),
-            out _);
-
-        Assert.False(accepted);
+            new SectorCoordinates(2, -1, 0),
+            maximumRange: 3));
+        Assert.False(SectorTransitionRules.CanHyperjump(
+            new SectorCoordinates(0, 0, 0),
+            new SectorCoordinates(2, -1, 0),
+            maximumRange: 2));
     }
 
     [Fact]
-    public void TransitionRejectsNonFinitePosition()
+    public void Hyperjump_RejectsNonPositiveRange()
     {
-        bool accepted = SectorTransitionRules.TryCalculateDestination(
-            new Vector3(float.NaN, 0f, 0f),
+        Assert.False(SectorTransitionRules.CanHyperjump(
             new SectorCoordinates(0, 0, 0),
             new SectorCoordinates(1, 0, 0),
-            out _);
-
-        Assert.False(accepted);
+            maximumRange: 0));
     }
 }

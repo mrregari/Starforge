@@ -64,6 +64,7 @@ public sealed class ShipBuilderScene
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private long _controlledEntityId;
+    private SectorCoordinates? _controlledSector;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
@@ -177,11 +178,15 @@ public sealed class ShipBuilderScene
         if (input.ConsumeToggleMode())
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
 
+        // Сначала применяем серверный snapshot. При переходе между секторами
+        // он содержит новую принадлежность корабля и актуальное ECS-состояние.
+        ApplyNetworkMessages();
+
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
 
-        // Блочная модель следует за ECS-кораблём только в игровом пространстве.
-        // В строительной комнате у корабля собственная локальная позиция (начало координат).
+        // Блочная модель и камера синхронизируются с уже обновлённым ECS-состоянием.
+        // Локальные координаты корабля не меняются только из-за смены сектора.
         if (Mode == ClientGameMode.Gameplay
             && _controlledEntityId > 0
             && _networkEntities.TryGetValue(_controlledEntityId, out EntityTransformInterpolator? ownShip))
@@ -193,8 +198,6 @@ public sealed class ShipBuilderScene
                 Ship.Transform.Rotation = state.Rotation.ToQuaternion();
             }
         }
-
-        ApplyNetworkMessages();
 
         if (input.ConsumeSectorTransition())
             RequestSectorTransition();
@@ -328,6 +331,7 @@ public sealed class ShipBuilderScene
             if (message.Type == NetworkMessageTypes.EntitySnapshot)
             {
                 if (message.Entities is null
+                    || message.ControlledSector is null
                     || message.EntityRevision <= _entityRevision
                     || message.ControlledEntityId <= 0)
                     continue;
@@ -354,6 +358,7 @@ public sealed class ShipBuilderScene
 
                 ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
+                _controlledSector = message.ControlledSector.Value;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;
@@ -926,15 +931,15 @@ public sealed class ShipBuilderScene
         }
 
         if (_controlledEntityId <= 0
+            || _controlledSector is not SectorCoordinates current
             || !_networkEntities.TryGetValue(_controlledEntityId, out EntityTransformInterpolator? ownShip))
         {
-            Console.WriteLine("Пока нельзя определить положение управляемого корабля.");
+            Console.WriteLine("Пока нельзя определить текущий сектор управляемого корабля.");
             return;
         }
 
         EntityTransformState state = ownShip.Current;
         Vector3 forward = Vector3.Transform(-Vector3.UnitZ, state.Rotation.ToQuaternion());
-        var current = SectorCoordinates.FromWorldPosition(state.Position.ToVector3());
 
         int targetX = current.X;
         int targetY = current.Y;
@@ -960,7 +965,7 @@ public sealed class ShipBuilderScene
         }
 
         if (_networkClient.SendSectorTransition(targetX, targetY, targetZ))
-            Console.WriteLine($"Запрошен переход в сектор ({targetX}, {targetY}, {targetZ}).");
+            Console.WriteLine($"Запрошен гиперпрыжок в сектор ({targetX}, {targetY}, {targetZ}).");
         else
             Console.WriteLine("Не удалось отправить запрос перехода между секторами.");
     }

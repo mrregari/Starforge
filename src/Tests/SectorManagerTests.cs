@@ -26,42 +26,25 @@ public sealed class SectorManagerTests
         return new EntityManager(new EntityFactory(prototypes, factories));
     }
 
-    private static Entity CreateSectorShip(EntityManager entities, Vector3 position)
+    private static Entity CreateSectorShip(
+        EntityManager entities,
+        Vector3 localPosition,
+        SectorCoordinates sector)
     {
         Entity ship = entities.Spawn("ship");
-        ship.GetComponent<TransformComponent>().Position = position;
-        ship.SetComponent(new SectorComponent());
+        ship.GetComponent<TransformComponent>().Position = localPosition;
+        ship.SetComponent(new SectorComponent(sector));
         return ship;
     }
 
     [Fact]
-    public void SectorCoordinates_UsesFloorForPositiveAndNegativePositions()
-    {
-        Assert.Equal(new SectorCoordinates(0, 0, 0),
-            SectorCoordinates.FromWorldPosition(Vector3.Zero));
-        Assert.Equal(new SectorCoordinates(1, 0, 0),
-            SectorCoordinates.FromWorldPosition(new Vector3(1024f, 0f, 0f)));
-        Assert.Equal(new SectorCoordinates(-1, 0, 0),
-            SectorCoordinates.FromWorldPosition(new Vector3(-0.01f, 0f, 0f)));
-        Assert.Equal(new SectorCoordinates(-2, 0, 0),
-            SectorCoordinates.FromWorldPosition(new Vector3(-1024.01f, 0f, 0f)));
-    }
-
-    [Fact]
-    public void SectorCoordinates_RejectsNonFiniteAndOutOfRangePositions()
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            SectorCoordinates.FromWorldPosition(new Vector3(float.NaN, 0f, 0f)));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            SectorCoordinates.FromWorldPosition(new Vector3(float.MaxValue, 0f, 0f)));
-    }
-
-    [Fact]
-    public void SectorManager_IndexesEntitiesAndKeepsSectorsIsolated()
+    public void SectorManager_IndexesExplicitGalaxySectorsAndKeepsThemIsolated()
     {
         EntityManager entities = CreateEntityManager();
-        Entity first = CreateSectorShip(entities, new Vector3(12f, 0f, 0f));
-        Entity second = CreateSectorShip(entities, new Vector3(1024f, 0f, 0f));
+        Entity first = CreateSectorShip(
+            entities, new Vector3(12f, 0f, 0f), new SectorCoordinates(0, 0, 0));
+        Entity second = CreateSectorShip(
+            entities, new Vector3(1024f, 0f, 0f), new SectorCoordinates(1, 0, 0));
         var sectors = new SectorManager();
 
         sectors.Register(first);
@@ -75,7 +58,26 @@ public sealed class SectorManagerTests
     }
 
     [Fact]
-    public void SectorManager_AutomaticallyAssignsSectorToNewTransformEntities()
+    public void SectorManager_LocalMovementDoesNotChangeGalaxyMembership()
+    {
+        EntityManager entities = CreateEntityManager();
+        var sector = new SectorCoordinates(-17, 240, 3);
+        Entity ship = CreateSectorShip(entities, Vector3.Zero, sector);
+        var sectors = new SectorManager();
+        sectors.Register(ship);
+
+        ship.GetComponent<TransformComponent>().Position = new Vector3(1_000_000_000f, -50_000_000f, 90_000_000f);
+        sectors.Update(entities);
+
+        Assert.True(sectors.TryGetSector(ship.Id, out SectorCoordinates current));
+        Assert.Equal(sector, current);
+        Assert.Equal(sector, ship.GetComponent<SectorComponent>().Coordinates);
+        Assert.Contains(ship.Id, sectors.GetEntityIds(sector));
+        Assert.Equal(1, sectors.SectorCount);
+    }
+
+    [Fact]
+    public void SectorManager_DoesNotAutomaticallyRegisterUnassignedEntities()
     {
         EntityManager entities = CreateEntityManager();
         Entity ship = entities.Spawn("ship");
@@ -84,35 +86,48 @@ public sealed class SectorManagerTests
 
         sectors.Update(entities);
 
-        Assert.True(ship.TryGetComponent<SectorComponent>(out SectorComponent? component));
-        Assert.NotNull(component);
-        Assert.Equal(new SectorCoordinates(2, -1, 0), component!.Coordinates);
-        Assert.Contains(ship.Id, sectors.GetEntityIds(new SectorCoordinates(2, -1, 0)));
+        Assert.False(ship.TryGetComponent<SectorComponent>(out _));
+        Assert.False(sectors.TryGetSector(ship.Id, out _));
+        Assert.Equal(0, sectors.TrackedEntityCount);
     }
 
     [Fact]
-    public void SectorManager_MovesEntityWhenItCrossesSectorBoundary()
+    public void SectorManager_ExplicitTravelChangesMembershipButPreservesLocalTransform()
     {
         EntityManager entities = CreateEntityManager();
-        Entity ship = CreateSectorShip(entities, new Vector3(1023f, 0f, 0f));
+        Vector3 localPosition = new(1234.5f, -87f, 456f);
+        Entity ship = CreateSectorShip(
+            entities, localPosition, new SectorCoordinates(0, 0, 0));
         var sectors = new SectorManager();
         sectors.Register(ship);
+        var destination = new SectorCoordinates(1_000_000, -2_000_000, 99);
 
-        ship.GetComponent<TransformComponent>().Position = new Vector3(1024f, 0f, 0f);
-        sectors.Update(entities);
+        bool moved = sectors.TryMoveToSector(ship, destination);
 
+        Assert.True(moved);
         Assert.DoesNotContain(ship.Id, sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
-        Assert.Contains(ship.Id, sectors.GetEntityIds(new SectorCoordinates(1, 0, 0)));
+        Assert.Contains(ship.Id, sectors.GetEntityIds(destination));
         Assert.True(sectors.TryGetSector(ship.Id, out SectorCoordinates current));
-        Assert.Equal(new SectorCoordinates(1, 0, 0), current);
-        Assert.Equal(current, ship.GetComponent<SectorComponent>().Coordinates);
+        Assert.Equal(destination, current);
+        Assert.Equal(destination, ship.GetComponent<SectorComponent>().Coordinates);
+        Assert.Equal(localPosition, ship.GetComponent<TransformComponent>().Position);
+    }
+
+    [Fact]
+    public void SectorManager_RejectsTravelForUnregisteredEntity()
+    {
+        EntityManager entities = CreateEntityManager();
+        Entity ship = entities.Spawn("ship");
+        var sectors = new SectorManager();
+
+        Assert.False(sectors.TryMoveToSector(ship, new SectorCoordinates(2, 0, 0)));
     }
 
     [Fact]
     public void SectorManager_RemovesEntitiesThatLeaveTheEntityWorld()
     {
         EntityManager entities = CreateEntityManager();
-        Entity ship = CreateSectorShip(entities, Vector3.Zero);
+        Entity ship = CreateSectorShip(entities, Vector3.Zero, default);
         var sectors = new SectorManager();
         sectors.Register(ship);
 
@@ -120,7 +135,7 @@ public sealed class SectorManagerTests
         sectors.Update(entities);
 
         Assert.False(sectors.TryGetSector(ship.Id, out _));
-        Assert.Empty(sectors.GetEntityIds(new SectorCoordinates(0, 0, 0)));
+        Assert.Empty(sectors.GetEntityIds(default));
         Assert.Equal(0, sectors.TrackedEntityCount);
         Assert.Equal(0, sectors.SectorCount);
     }
