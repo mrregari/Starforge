@@ -307,9 +307,43 @@ public class BlockStructure : SceneObject
         if (replacements.Count > MaximumSpatialBlockCount)
             return false;
 
+        var incomingIds = new HashSet<long>();
+        foreach (SpatialBlock replacement in replacements)
+            if (replacement.InstanceId <= 0 || !incomingIds.Add(replacement.InstanceId))
+                return false;
+
         SynchronizeLegacyGrid();
         if (_coreSpatialInstanceId == 0)
             return false;
+
+        // Grid legacy IDs are local implementation details and may differ between client and server.
+        // Move any colliding legacy IDs out of the incoming server-owned ID set before replacing
+        // freeform state, otherwise a perfectly valid server snapshot could be rejected on a client.
+        if (incomingIds.Count > 0)
+            _nextSpatialInstanceId = Math.Max(_nextSpatialInstanceId, incomingIds.Max());
+
+        foreach (SpatialBlock legacy in _spatialWorld.Enumerate().Where(block => _legacySpatialIds.Contains(block.InstanceId)).ToArray())
+        {
+            if (!incomingIds.Contains(legacy.InstanceId))
+                continue;
+
+            long oldId = legacy.InstanceId;
+            if (!_legacyCellBySpatialId.TryGetValue(oldId, out int cellIndex)
+                || !_spatialWorld.TryRemove(oldId, out _))
+                return false;
+
+            long replacementId = NextSpatialInstanceId();
+            if (!_spatialWorld.TryAdd(legacy with { InstanceId = replacementId }, rejectOverlaps: false))
+                throw new InvalidOperationException("Failed to reassign a legacy spatial ID while applying an authoritative snapshot.");
+
+            _legacyCellBySpatialId.Remove(oldId);
+            _legacySpatialIds.Remove(oldId);
+            _legacyCellBySpatialId.Add(replacementId, cellIndex);
+            _legacySpatialIds.Add(replacementId);
+            _legacySpatialIdsByCell[cellIndex] = replacementId;
+            if (_coreSpatialInstanceId == oldId)
+                _coreSpatialInstanceId = replacementId;
+        }
 
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
@@ -366,7 +400,15 @@ public class BlockStructure : SceneObject
                 staging.Enumerate().Max(block => block.InstanceId));
 
         Recalculate();
-        return _connectedSpatialIds.Count == _spatialWorld.Count;
+        if (_connectedSpatialIds.Count == _spatialWorld.Count)
+            return true;
+
+        foreach (long addedId in added)
+            _spatialWorld.TryRemove(addedId, out _);
+        foreach (SpatialBlock oldBlock in previous)
+            _spatialWorld.TryAdd(oldBlock, rejectOverlaps: false);
+        Recalculate();
+        return false;
     }
 
     /// <summary>Атомарно удаляет группу freeform-блоков и дочищает все части, потерявшие контакт с ядром.</summary>
