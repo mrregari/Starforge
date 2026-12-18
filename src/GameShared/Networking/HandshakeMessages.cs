@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 16;
+    public const int Version = 17;
 }
 
 public static class NetworkMessageTypes
@@ -21,6 +21,7 @@ public static class NetworkMessageTypes
     public const string PlaceSpatialBlocks = "placeSpatialBlocks";
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
+    public const string TransformSpatialBlocks = "transformSpatialBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -234,6 +235,44 @@ public sealed record ClientSpatialBlockRemoveCommand(
         && InstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
         && InstanceIds.All(id => id > 0)
         && InstanceIds.Distinct().Count() == InstanceIds.Length;
+}
+
+/// <summary>Вид атомарного преобразования группы свободных OBB-блоков.</summary>
+public enum SpatialBlockTransformKind
+{
+    Move,
+    Rotate,
+}
+
+/// <summary>
+/// Серверная команда преобразования группы OBB. Для Move поля X/Y/Z задают смещение;
+/// для Rotate — точку поворота в локальных координатах корабля.
+/// </summary>
+public sealed record ClientSpatialBlockTransformCommand(
+    string Type,
+    long RequestId,
+    long[]? InstanceIds,
+    SpatialBlockTransformKind Operation,
+    float X,
+    float Y,
+    float Z,
+    BlockRotationAxis Axis = BlockRotationAxis.Z,
+    int QuarterTurns = 1)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.TransformSpatialBlocks
+        && RequestId > 0
+        && InstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && InstanceIds.All(id => id > 0)
+        && InstanceIds.Distinct().Count() == InstanceIds.Length
+        && float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Z)
+        && (Operation switch
+        {
+            SpatialBlockTransformKind.Move => X != 0f || Y != 0f || Z != 0f,
+            SpatialBlockTransformKind.Rotate => Enum.IsDefined(Axis)
+                && QuarterTurns is >= -3 and <= 3 and not 0,
+            _ => false
+        });
 }
 
 /// <summary>Передаваемое состояние spatial-экземпляра в снимке мира или удалённого корабля.</summary>

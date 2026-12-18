@@ -314,12 +314,45 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(2, secondPlacementDelta.SpatialBlocks!.Length);
         long secondSpatialId = secondPlacementDelta.SpatialBlocks.Single(block => block.InstanceId != firstSpatialId).InstanceId;
 
+        await first.SendAsync(new ClientSpatialBlockTransformCommand(
+            NetworkMessageTypes.TransformSpatialBlocks,
+            RequestId: 105,
+            InstanceIds: [secondSpatialId],
+            Operation: SpatialBlockTransformKind.Move,
+            X: 0f, Y: 0.5f, Z: 0f));
+        ServerMessage moveResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 105,
+            NetworkTimeout);
+        Assert.True(moveResult.Accepted, moveResult.Message);
+        ServerMessage moveDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState moved = Assert.Single(
+            moveDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
+        Assert.Equal(0.5f, moved.CenterY, 4);
+
+        await first.SendAsync(new ClientSpatialBlockTransformCommand(
+            NetworkMessageTypes.TransformSpatialBlocks,
+            RequestId: 106,
+            InstanceIds: [secondSpatialId],
+            Operation: SpatialBlockTransformKind.Rotate,
+            X: 2.5f, Y: 0f, Z: 0f,
+            Axis: Engine.Structures.BlockRotationAxis.Z,
+            QuarterTurns: 1));
+        ServerMessage rotateResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 106,
+            NetworkTimeout);
+        Assert.True(rotateResult.Accepted, rotateResult.Message);
+        ServerMessage rotateDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState rotated = Assert.Single(
+            rotateDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
+        Assert.Equal(2f, rotated.CenterX, 4);
+        Assert.Equal(1.25f, rotated.CenterY, 4);
+
         await first.SendAsync(new ClientSpatialBlockRemoveCommand(
             NetworkMessageTypes.RemoveSpatialBlocks,
-            RequestId: 105,
+            RequestId: 107,
             InstanceIds: [secondSpatialId]));
         ServerMessage removeResult = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 105,
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 107,
             NetworkTimeout);
         Assert.True(removeResult.Accepted, removeResult.Message);
         ServerMessage removeDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);

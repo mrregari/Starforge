@@ -288,6 +288,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.TransformSpatialBlocks)
+                {
+                    ClientSpatialBlockTransformCommand? spatialTransform =
+                        JsonSerializer.Deserialize<ClientSpatialBlockTransformCommand>(line, JsonOptions);
+                    if (spatialTransform is null)
+                        break;
+
+                    await ProcessSpatialTransformCommandAsync(connection, spatialTransform, serverToken);
+                    continue;
+                }
+
                 ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
                 if (command is null)
                     break;
@@ -878,6 +889,65 @@ public sealed class TcpGameServer(
 
         message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
         return true;
+    }
+
+    private async Task ProcessSpatialTransformCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockTransformCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Преобразование свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = TryExecuteSpatialTransformCommand(sender.BuilderWorld, command, out message);
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialTransformCommand(
+        BlockStructure world,
+        ClientSpatialBlockTransformCommand command,
+        out string message)
+    {
+        message = "Некорректная команда преобразования свободных блоков.";
+        if (!command.IsValid || command.InstanceIds is null)
+            return false;
+
+        bool accepted;
+        if (command.Operation == SpatialBlockTransformKind.Move)
+        {
+            accepted = world.TryMoveSpatialBlocks(
+                command.InstanceIds,
+                new Vector3(command.X, command.Y, command.Z));
+            message = accepted
+                ? $"Перемещено свободных блоков: {command.InstanceIds.Length}."
+                : "Перенос отклонён: проверь коллизии и контакт группы с остальной конструкцией.";
+            return accepted;
+        }
+
+        accepted = world.TryRotateSpatialBlocks(
+            command.InstanceIds,
+            new Vector3(command.X, command.Y, command.Z),
+            command.Axis,
+            command.QuarterTurns);
+        message = accepted
+            ? $"Повернуто свободных блоков: {command.InstanceIds.Length} ({command.Axis}, {command.QuarterTurns * 90}°)."
+            : "Поворот отклонён: проверь коллизии и связность корабля с ядром.";
+        return accepted;
     }
 
     private bool TryExecuteBatchCommand(

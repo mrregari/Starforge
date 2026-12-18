@@ -297,6 +297,40 @@ public class BlockStructure : SceneObject
         TryCreateSpatialResizeGeometry(instanceId, dimensions, out BlockInstanceGeometry geometry)
         && TrySetSpatialGeometry(instanceId, geometry);
 
+    /// <summary>Проверяет перенос выбранной группы свободных OBB-блоков без изменения структуры.</summary>
+    public bool CanMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
+        IsFiniteVector(offset) && offset.LengthSquared() >= 1e-12f
+        && TryBuildSpatialTransform(instanceIds,
+            block => new BlockInstanceGeometry(
+                block.Geometry.Center + offset, block.Geometry.Dimensions, block.Geometry.Orientation),
+            offset,
+            out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements);
+
+    /// <summary>Атомарно переносит группу свободных OBB-блоков, сохраняя их размеры и ориентации.</summary>
+    public bool TryMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
+        IsFiniteVector(offset) && offset.LengthSquared() >= 1e-12f
+        && TryBuildSpatialTransform(instanceIds,
+            block => new BlockInstanceGeometry(
+                block.Geometry.Center + offset, block.Geometry.Dimensions, block.Geometry.Orientation),
+            offset,
+            out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements)
+        && TryReplaceSpatialBlocks(replacements);
+
+    /// <summary>Проверяет поворот выбранной группы вокруг точки в локальных координатах корабля.</summary>
+    public bool CanRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
+        TryBuildSpatialRotation(instanceIds, pivot, axis, quarterTurns, out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements);
+
+    /// <summary>Атомарно поворачивает группу вокруг указанной точки на кратный 90° угол.</summary>
+    public bool TryRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
+        TryBuildSpatialRotation(instanceIds, pivot, axis, quarterTurns, out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements)
+        && TryReplaceSpatialBlocks(replacements);
+
     /// <summary>
     /// Заменяет полный набор freeform-блоков авторитетным снимком. Legacy-ячейки сохраняются;
     /// их локальные ID переназначаются только при коллизии с серверными InstanceId.
@@ -1841,6 +1875,110 @@ public class BlockStructure : SceneObject
 
         return true;
     }
+
+    private bool TryBuildSpatialTransform(
+        IReadOnlyList<long> instanceIds,
+        Func<SpatialBlock, BlockInstanceGeometry> transform,
+        Vector3 validationVector,
+        out SpatialBlock[] replacements)
+    {
+        replacements = [];
+        if (instanceIds is null || instanceIds.Count == 0
+            || instanceIds.Count > MaximumBatchPlacementCount
+            || !IsFiniteVector(validationVector))
+            return false;
+
+        var selected = new HashSet<long>();
+        foreach (long instanceId in instanceIds)
+        {
+            if (instanceId <= 0 || !selected.Add(instanceId)
+                || instanceId == _coreSpatialInstanceId
+                || _legacySpatialIds.Contains(instanceId)
+                || !_spatialWorld.TryGet(instanceId, out _))
+                return false;
+        }
+
+        try
+        {
+            replacements = _spatialWorld.GetAll()
+                .Where(block => !_legacySpatialIds.Contains(block.InstanceId))
+                .Select(block => selected.Contains(block.InstanceId)
+                    ? block with { Geometry = transform(block) }
+                    : block)
+                .ToArray();
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            replacements = [];
+            return false;
+        }
+
+        return replacements.Length > 0
+            && replacements.All(block => block.Geometry.IsValid);
+    }
+
+    private bool TryBuildSpatialRotation(
+        IReadOnlyList<long> instanceIds,
+        Vector3 pivot,
+        BlockRotationAxis axis,
+        int quarterTurns,
+        out SpatialBlock[] replacements)
+    {
+        replacements = [];
+        if (!IsFiniteVector(pivot) || !Enum.IsDefined(axis)
+            || quarterTurns is < -3 or > 3 or 0)
+            return false;
+
+        Vector3 axisVector = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.Zero
+        };
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(axisVector, quarterTurns * (MathF.PI / 2f));
+        return TryBuildSpatialTransform(
+            instanceIds,
+            block => new BlockInstanceGeometry(
+                pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
+                block.Geometry.Dimensions,
+                Quaternion.Normalize(rotation * block.Geometry.Orientation)),
+            pivot,
+            out replacements);
+    }
+
+    private bool CanReplaceSpatialGeometry(IReadOnlyList<SpatialBlock> replacements)
+    {
+        SynchronizeLegacyGrid();
+        if (_coreSpatialInstanceId == 0
+            || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
+            return false;
+
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
+        {
+            if (_legacySpatialIds.Contains(legacy.InstanceId)
+                && !staging.TryAdd(legacy, rejectOverlaps: false))
+                return false;
+        }
+
+        foreach (SpatialBlock replacement in replacements)
+        {
+            BlockDefinition? definition = Registry.Find(replacement.Block.Id);
+            if (definition is null || definition.IsCore || !definition.CanResize
+                || !replacement.Geometry.IsValid
+                || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
+                || replacement.Block.Health == 0
+                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry)
+                || !staging.TryAdd(replacement))
+                return false;
+        }
+
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
+    }
+
+    private static bool IsFiniteVector(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     private static HashSet<long> FindConnectedSpatialInstances(SpatialBlockWorld world, long coreInstanceId)
     {
