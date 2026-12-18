@@ -136,7 +136,7 @@ public sealed class TcpGameServer(
             {
                 scout = _gameplayEntities.Spawn("ship_scout");
                 scout.GetComponent<TransformComponent>().Position =
-                    new Vector3((clientId - 1) * 30f, 0f, 0f);
+                    new Vector3((clientId - 1) * 12f, 0f, 0f);
 
                 connection = new ClientConnection(
                     client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
