@@ -40,8 +40,19 @@ public static class SectorTransitionRules
             (float)(targetSector.Y * (double)SectorCoordinates.SectorSize + localY),
             (float)(targetSector.Z * (double)SectorCoordinates.SectorSize + localZ));
 
-        return IsFinite(destination)
-            && SectorCoordinates.FromWorldPosition(destination) == targetSector;
+        if (!IsFinite(destination))
+            return false;
+
+        try
+        {
+            return SectorCoordinates.FromWorldPosition(destination) == targetSector;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // Не позволяем координатам за пределами поддерживаемого мира ломать сетевой обработчик.
+            destination = default;
+            return false;
+        }
     }
 
     private static bool IsFinite(Vector3 value) =>
