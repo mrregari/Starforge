@@ -219,6 +219,41 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Отправляет серверу перенос выбранной группы свободных OBB-блоков.</summary>
+    public bool SendMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
+        SendSpatialTransform(
+            instanceIds, SpatialBlockTransformKind.Move, offset, BlockRotationAxis.Z, 1);
+
+    /// <summary>Отправляет серверу поворот выбранной группы свободных OBB-блоков.</summary>
+    public bool SendRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
+        SendSpatialTransform(instanceIds, SpatialBlockTransformKind.Rotate, pivot, axis, quarterTurns);
+
+    private bool SendSpatialTransform(
+        IReadOnlyList<long> instanceIds,
+        SpatialBlockTransformKind operation,
+        Vector3 vector,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        if (_shutdown.IsCancellationRequested || instanceIds is null
+            || instanceIds.Count == 0
+            || instanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientSpatialBlockTransformCommand(
+            NetworkMessageTypes.TransformSpatialBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            instanceIds.ToArray(),
+            operation,
+            vector.X,
+            vector.Y,
+            vector.Z,
+            axis,
+            quarterTurns);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
     {
