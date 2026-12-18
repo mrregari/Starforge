@@ -1218,9 +1218,10 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+        if (_targetStructure != Ship || IsSpatialTargetActive
+            || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
         {
-            Console.WriteLine("Для переноса наведи курсор на грань корабля.");
+            Console.WriteLine("Для переноса наведи курсор на грань legacy-сетки корабля.");
             return;
         }
 
@@ -1405,9 +1406,9 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (_targetStructure != Ship)
+        if (_targetStructure != Ship || IsSpatialTargetActive)
         {
-            Console.WriteLine("Для вставки наведи прицел на блок своего корабля.");
+            Console.WriteLine("Для вставки наведи прицел на подходящую поверхность старого grid-редактора.");
             return;
         }
 
@@ -1572,6 +1573,12 @@ public sealed class ShipBuilderScene
 
     private void Fire()
     {
+        if (IsSpatialTargetActive)
+        {
+            Console.WriteLine("Попадание в свободный spatial-блок пока не поддерживает боевое повреждение.");
+            return;
+        }
+
         if (_targetStructure is null)
             return;
 
