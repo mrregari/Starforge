@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 7;
+    public const int Version = 8;
 }
 
 public static class NetworkMessageTypes
@@ -84,4 +84,5 @@ public sealed record ServerMessage(
     BlockState[]? Blocks = null,
     long EntityRevision = 0,
     EntityTransformState[]? Entities = null,
-    long[]? RemovedEntityIds = null);
+    long[]? RemovedEntityIds = null,
+    long ControlledEntityId = 0);
