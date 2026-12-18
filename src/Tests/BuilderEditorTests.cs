@@ -192,6 +192,34 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void RemoteShipState_RoundTripsInsideEntitySnapshot()
+    {
+        var remoteShip = new RemoteShipState(
+            42,
+            9,
+            3,
+            5,
+            [new BlockState(4, 1, 2, 7, 85), new BlockState(4, 2, 2, 3, 40)]);
+        var message = new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: 5,
+            ControlledEntityId: 12,
+            RemoteShips: [remoteShip]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
+
+        Assert.NotNull(restored.RemoteShips);
+        RemoteShipState restoredShip = Assert.Single(restored.RemoteShips);
+        Assert.Equal(remoteShip.EntityId, restoredShip.EntityId);
+        Assert.Equal(remoteShip.SizeX, restoredShip.SizeX);
+        Assert.Equal(remoteShip.SizeY, restoredShip.SizeY);
+        Assert.Equal(remoteShip.SizeZ, restoredShip.SizeZ);
+        Assert.Equal(remoteShip.Blocks, restoredShip.Blocks);
+    }
+
+    [Fact]
     public void ClientBlockBatchCommand_ValidatesAndRoundTrips()
     {
         var message = new ClientBlockBatchCommand(
