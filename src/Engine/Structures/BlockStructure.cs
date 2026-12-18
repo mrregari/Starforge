@@ -613,6 +613,7 @@ public class BlockStructure : SceneObject
     {
         ArgumentNullException.ThrowIfNull(placements);
         if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount
+            || _spatialWorld.Count > MaximumSpatialBlockCount - placements.Count
             || _coreSpatialInstanceId == 0
             || _nextSpatialInstanceId > long.MaxValue - placements.Count)
             return false;
