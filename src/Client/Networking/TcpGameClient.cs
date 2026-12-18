@@ -106,6 +106,19 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
+    public bool SendModeChange(ClientGameMode mode)
+    {
+        if (_shutdown.IsCancellationRequested || !Enum.IsDefined(mode))
+            return false;
+
+        return _outgoing.Writer.TryWrite(new ClientModeChange(NetworkMessageTypes.ChangeMode, mode));
+    }
+
+    /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
+    public bool SendDamage(Vector3 origin, Vector3 direction) =>
+        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);
+
     /// <summary>Отправляет серверу новое состояние органов управления кораблём.</summary>
     public bool SendShipInput(ShipControlState input)
     {

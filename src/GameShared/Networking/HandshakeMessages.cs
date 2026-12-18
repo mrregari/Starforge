@@ -3,7 +3,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 6;
+    public const int Version = 7;
 }
 
 public static class NetworkMessageTypes
@@ -18,6 +18,22 @@ public static class NetworkMessageTypes
     public const string EntitySnapshot = "entitySnapshot";
     public const string EntityDelta = "entityDelta";
     public const string ShipInput = "shipInput";
+    public const string ChangeMode = "changeMode";
+    public const string DamageBlock = "damageBlock";
+}
+
+/// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
+public enum ClientGameMode
+{
+    Gameplay,
+    Builder
+}
+
+/// <summary>Запрос на переключение между игровым миром и личной строительной комнатой.</summary>
+public sealed record ClientModeChange(string Type, ClientGameMode Mode)
+{
+    public bool IsValid => Type == NetworkMessageTypes.ChangeMode
+        && Mode is ClientGameMode.Gameplay or ClientGameMode.Builder;
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>

@@ -52,6 +52,10 @@ public sealed class ShipBuilderScene
     private const int ShotDamage = 10;
 
     private readonly BlockRegistry _registry;
+    private readonly BlockStructure _builderShip;
+    private readonly BlockStructure _gameplayShip;
+    private readonly FreeCamera _builderCamera;
+    private readonly FreeCamera _gameplayCamera;
     private readonly List<BlockStructure> _structures = [];
     private readonly Mesh _cube = Mesh.CreateCube(1f);
     private readonly TcpGameClient? _networkClient;
@@ -79,34 +83,44 @@ public sealed class ShipBuilderScene
         if (registry.Buildable.Count == 0)
             throw new InvalidOperationException("Нет ни одного блока, доступного для стройки (buildable: true).");
 
-        Ship = StarterShipFactory.Create(registry);
+        _builderShip = StarterShipFactory.Create(registry);
+        _gameplayShip = StarterShipFactory.Create(registry);
+        Ship = _builderShip;
         Drone = new BlockStructure("Дрон", 9, 3, 5, registry);
-        Camera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
-        Camera.BeginOrbit(Ship.Transform.Position, 18f);
+        _builderCamera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
+        _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
+        _gameplayCamera = new FreeCamera { Pitch = -0.12f, MouseSensitivity = 0.0025f };
+        _gameplayCamera.BeginOrbit(Ship.Transform.Position, 18f);
+        Camera = _builderCamera;
+        Mode = ClientGameMode.Builder;
         SelectedBlock = registry.Buildable[0];
 
         BuildDrone();
 
-        _structures.Add(Ship);
-        _structures.Add(Drone);
+        RefreshActiveStructures();
 
-        Ship.Parameters.Set("Название", ParameterValue.Text("Первый корабль"));
+        _builderShip.Parameters.Set("Название", ParameterValue.Text("Строительный корабль"));
+        _gameplayShip.Parameters.Set("Название", ParameterValue.Text("Игровой корабль"));
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         PrintStats();
 
-        Console.WriteLine("Редактор: ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
+        Console.WriteLine("B — переключить пространство: Мир / Строительство.");
+        Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полётный ввод пока отдельно: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
     }
 
-    public BlockStructure Ship { get; }
+    public BlockStructure Ship { get; private set; }
 
     /// <summary>Дрон: ещё одна структура из блоков. Он тоже собран из блоков, и по нему можно стрелять.</summary>
     public BlockStructure Drone { get; }
 
-    public FreeCamera Camera { get; }
+    /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
+    public ClientGameMode Mode { get; private set; }
+
+    public FreeCamera Camera { get; private set; }
 
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
     public BlockDefinition SelectedBlock { get; private set; }
@@ -138,14 +152,34 @@ public sealed class ShipBuilderScene
     /// <summary>Обработка ввода и действий игрока. Вызывается каждый кадр.</summary>
     public void Update(InputState input, float deltaSeconds)
     {
+        if (input.ConsumeToggleMode())
+            SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
+
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
+
+        // Блочная модель следует за ECS-кораблём только в игровом пространстве.
+        // В строительной комнате у корабля собственная локальная позиция (начало координат).
+        if (Mode == ClientGameMode.Gameplay)
+        {
+            foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+            {
+                if (entity.Current.PrototypeId != "ship_scout")
+                    continue;
+
+                Ship.Transform.Position = entity.Current.Position.ToVector3();
+                Ship.Transform.Rotation = entity.Current.Rotation.ToQuaternion();
+                break;
+            }
+        }
 
         ApplyNetworkMessages();
 
         if (_networkClient is not null)
         {
-            ShipControlState shipInput = input.GetShipControlState();
+            ShipControlState shipInput = Mode == ClientGameMode.Gameplay
+                ? input.GetShipControlState()
+                : ShipControlState.Neutral;
             if (_lastSentShipInput != shipInput)
             {
                 _networkClient.SendShipInput(shipInput);
@@ -153,12 +187,23 @@ public sealed class ShipBuilderScene
             }
         }
 
-        // Строительная камера всегда смотрит на центр корабля. ПКМ вращает её по орбите,
-        // колесо меняет дистанцию; WASD больше не используется для перемещения камеры.
-        Camera.SetOrbitTarget(Ship.Transform.Position);
-        var (mouseX, mouseY) = input.ConsumeOrbitDelta();
-        Camera.Rotate(mouseX, mouseY);
-        Camera.Zoom(input.ConsumeZoomDelta());
+        // У режимов разные камеры: редактор всегда орбитальный, игровой режим следует за кораблём.
+        if (Mode == ClientGameMode.Builder)
+        {
+            Camera = _builderCamera;
+            Camera.SetOrbitTarget(Ship.Transform.Position);
+            var (mouseX, mouseY) = input.ConsumeOrbitDelta();
+            Camera.Rotate(mouseX, mouseY);
+            Camera.Zoom(input.ConsumeZoomDelta());
+        }
+        else
+        {
+            Camera = _gameplayCamera;
+            Camera.SetOrbitTarget(Ship.Transform.Position);
+            var (mouseX, mouseY) = input.ConsumeLookDelta();
+            Camera.Rotate(mouseX, mouseY);
+            Camera.Zoom(input.ConsumeZoomDelta());
+        }
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
         int selection = input.ConsumeBlockSelection();
@@ -183,21 +228,25 @@ public sealed class ShipBuilderScene
         // Луч из центра экрана определяет блок под курсором-прицелом.
         FindTarget();
 
-        if (input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection))
+        bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
+        if (Mode == ClientGameMode.Builder && selectClicked)
             SelectTarget(selectGroup, addToSelection);
 
-        if (input.ConsumeCopySelection())
+        bool copyClicked = input.ConsumeCopySelection();
+        if (Mode == ClientGameMode.Builder && copyClicked)
             CopySelection();
 
-        if (input.ConsumeRemoveClick())
+        bool removeClicked = input.ConsumeRemoveClick();
+        if (Mode == ClientGameMode.Builder && removeClicked)
             RemoveSelection();
 
-        if (input.ConsumePasteSelection())
+        bool pasteClicked = input.ConsumePasteSelection();
+        if (Mode == ClientGameMode.Builder && pasteClicked)
             PasteSelection();
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
-        if (input.ConsumePlaceClick() && _targetStructure == Ship)
+        if (Mode == ClientGameMode.Builder && input.ConsumePlaceClick() && _targetStructure == Ship)
         {
             if (_networkClient is not null)
                 _networkClient.SendPlace(Camera.Position, Camera.Forward, SelectedBlock.Id);
@@ -206,9 +255,17 @@ public sealed class ShipBuilderScene
                 PrintStats();
         }
 
-        // Выстрел бьёт по ближайшему блоку любой структуры, в том числе по своему кораблю.
-        if (input.ConsumeFire())
-            Fire();
+        // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
+        if (Mode == ClientGameMode.Gameplay)
+        {
+            bool fire = input.ConsumePlaceClick() | input.ConsumeFire();
+            if (fire)
+                Fire();
+        }
+        else
+        {
+            input.ConsumeFire();
+        }
 
         FindTarget();
     }
@@ -371,10 +428,13 @@ public sealed class ShipBuilderScene
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
 
-        // ECS-сущности пока отображаются простыми кубами-прокси; их Transform приходит от сервера.
+        // ECS-сущности игрового мира не попадают в личную строительную комнату.
+        if (Mode == ClientGameMode.Gameplay)
         foreach (EntityTransformInterpolator interpolator in _networkEntities.Values)
         {
             EntityTransformState state = interpolator.Current;
+            if (state.PrototypeId == "ship_scout")
+                continue;
             var model = Matrix4x4.CreateScale(state.Scale.ToVector3())
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
@@ -671,6 +731,38 @@ public sealed class ShipBuilderScene
             : "Вставка не выполнена: группа должна помещаться в пустые ячейки и соединяться с ядром.");
     }
 
+    private void SetMode(ClientGameMode mode)
+    {
+        if (Mode == mode)
+            return;
+
+        Mode = mode;
+        Ship = mode == ClientGameMode.Builder ? _builderShip : _gameplayShip;
+        if (mode == ClientGameMode.Builder)
+        {
+            Ship.Transform.Position = Vector3.Zero;
+            Ship.Transform.Rotation = Quaternion.Identity;
+        }
+        RefreshActiveStructures();
+        _selectedBlocks.Clear();
+        _clipboard = null;
+        _targetStructure = null;
+        if (_networkClient is not null && !_networkClient.SendModeChange(mode))
+            Console.WriteLine("Не удалось отправить переключение пространства на сервер.");
+
+        Console.WriteLine(mode == ClientGameMode.Builder
+            ? "Личное пространство строительства: курсор свободен, урон отключён."
+            : "Игровой мир: курсор захвачен, ЛКМ/F — выстрел, управление кораблём активно.");
+    }
+
+    private void RefreshActiveStructures()
+    {
+        _structures.Clear();
+        _structures.Add(Ship);
+        if (_networkClient is null && Mode == ClientGameMode.Gameplay)
+            _structures.Add(Drone);
+    }
+
     private void Fire()
     {
         if (_targetStructure is null)
@@ -678,14 +770,20 @@ public sealed class ShipBuilderScene
 
         var structure = _targetStructure;
         var hit = _target;
-        // В сетевом режиме повреждение собственного корабля также должно быть серверным.
-        // Команды урона появятся отдельным этапом; не допускаем локального расхождения состояния.
-        if (_networkClient is not null && structure == Ship)
+        // В сетевом режиме сервер сам проверяет луч и применяет урон в игровом пространстве.
+        if (_networkClient is not null)
+        {
+            _networkClient.SendDamage(Camera.Position, Camera.Forward);
             return;
+        }
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
-        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlock(structure, hit.X, hit.Y, hit.Z, ShotDamage);
+        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlockFromRay(
+            structure, Camera.Position, Camera.Forward, Reach, ShotDamage, out var damagedHit);
+        if (outcome != DamageOutcome.None)
+            hit = damagedHit;
+
         switch (outcome)
         {
             case DamageOutcome.Damaged:

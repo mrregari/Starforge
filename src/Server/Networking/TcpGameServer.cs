@@ -16,8 +16,8 @@ using GameShared.Systems;
 namespace Starforge.Server.Networking;
 
 /// <summary>
-/// Авторитетный TCP-сервер. Каждое подключение получает отдельный экземпляр строительной песочницы:
-/// команды и снимки одного игрока никогда не попадают в соединения других игроков.
+/// Авторитетный TCP-сервер. Игровое пространство и личная строительная комната хранятся отдельно
+/// для каждой сессии; команды одного игрока не изменяют состояние другой сессии.
 /// </summary>
 public sealed class TcpGameServer(
     IPAddress address,
@@ -122,13 +122,17 @@ public sealed class TcpGameServer(
 
             // Важно: фабрика вызывается для каждого подключения отдельно.
             // Никакая другая сессия не получает ссылку на эту структуру.
-            BlockStructure privateWorld = createSandbox();
+            // Игровое пространство и строительная комната — разные экземпляры состояния.
+            // Строительная комната остаётся личной; игровой мир пока создаётся на сессию
+            // и будет переведён в общий секторный мир отдельным сетевым этапом.
+            BlockStructure gameplayWorld = createSandbox();
+            BlockStructure builderWorld = createSandbox();
             EntityManager entities = content.CreateEntityManager();
             Entity scout = entities.Spawn("ship_scout");
-            // Размещаем ECS-прокси рядом со стартовым кораблём, чтобы он не совпадал с его центральным блоком.
-            scout.GetComponent<TransformComponent>().Position = new Vector3(8f, 0f, 0f);
+            // ECS-сущность и блочная модель представляют один управляемый корабль.
+            scout.GetComponent<TransformComponent>().Position = Vector3.Zero;
             EntitySystemRunner systems = content.CreateSystemRunner();
-            connection = new ClientConnection(client, reader, writer, privateWorld, entities, systems, scout.Id);
+            connection = new ClientConnection(client, reader, writer, gameplayWorld, builderWorld, entities, systems, scout.Id);
             Console.WriteLine($"ECS-сессия игрока {clientId}: создана сущность {scout.PrototypeId} #{scout.Id}.");
 
             await connection.SendAsync(CreateWorldSnapshot(connection), serverToken);
@@ -155,6 +159,16 @@ public sealed class TcpGameServer(
                     break;
 
                 string? messageType = typeElement.GetString();
+                if (messageType == NetworkMessageTypes.ChangeMode)
+                {
+                    ClientModeChange? modeChange = JsonSerializer.Deserialize<ClientModeChange>(line, JsonOptions);
+                    if (modeChange is null || !modeChange.IsValid)
+                        break;
+
+                    await ProcessModeChangeAsync(connection, modeChange, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ShipInput)
                 {
                     ClientShipInput? shipInput = JsonSerializer.Deserialize<ClientShipInput>(line, JsonOptions);
@@ -229,6 +243,16 @@ public sealed class TcpGameServer(
         {
             try
             {
+                if (connection.IsBuilderMode)
+                {
+                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? builderShip)
+                        && builderShip is not null
+                        && builderShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? builderControl)
+                        && builderControl is not null)
+                        builderControl.SetInput(ShipControlState.Neutral);
+                    continue;
+                }
+
                 if (connection.TryTakeShipInput(out ShipControlState shipInput)
                     && connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
                     && controlledShip is not null
@@ -261,12 +285,33 @@ public sealed class TcpGameServer(
         }
     }
 
+    private async Task ProcessModeChangeAsync(
+        ClientConnection sender,
+        ClientModeChange command,
+        CancellationToken cancellationToken)
+    {
+        bool builderMode = command.Mode == ClientGameMode.Builder;
+        if (sender.IsBuilderMode == builderMode)
+            return;
+
+        sender.IsBuilderMode = builderMode;
+        sender.Revision++;
+        await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            Accepted: true,
+            Message: builderMode
+                ? "Открыта личная строительная комната."
+                : "Выполнен вход в игровое пространство.",
+            Revision: sender.Revision), cancellationToken);
+    }
+
     private async Task ProcessCommandAsync(
         ClientConnection sender,
         ClientCommand command,
         CancellationToken cancellationToken)
     {
-        bool accepted = TryExecuteCommand(sender.World, command, out string message);
+        bool accepted = TryExecuteCommand(sender, command, out string message);
         if (accepted)
             sender.Revision++;
 
@@ -289,7 +334,10 @@ public sealed class TcpGameServer(
         ClientBlockBatchCommand command,
         CancellationToken cancellationToken)
     {
-        bool accepted = TryExecuteBatchCommand(sender.World, command, out string message);
+        string message = "Пакетное редактирование доступно только в строительном пространстве.";
+        bool accepted = false;
+        if (sender.IsBuilderMode)
+            accepted = TryExecuteBatchCommand(sender.BuilderWorld, command, out message);
         if (accepted)
             sender.Revision++;
 
@@ -384,9 +432,19 @@ public sealed class TcpGameServer(
         return true;
     }
 
-    private bool TryExecuteCommand(BlockStructure world, ClientCommand command, out string message)
+    private bool TryExecuteCommand(ClientConnection sender, ClientCommand command, out string message)
     {
         message = "Неизвестный тип команды.";
+        bool isDamage = command.Type == NetworkMessageTypes.DamageBlock;
+        if (isDamage == sender.IsBuilderMode)
+        {
+            message = sender.IsBuilderMode
+                ? "Урон отключён в строительном пространстве."
+                : "Строительные команды доступны только в строительном пространстве.";
+            return false;
+        }
+
+        BlockStructure world = sender.World;
         if (command.RequestId <= 0)
         {
             message = "Некорректный идентификатор команды.";
@@ -406,6 +464,22 @@ public sealed class TcpGameServer(
         {
             message = "Команда содержит некорректный луч.";
             return false;
+        }
+
+        if (command.Type == NetworkMessageTypes.DamageBlock)
+        {
+            DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRay(
+                world, origin, direction, BuildReach, 10f, out _);
+            if (outcome == DamageOutcome.None)
+            {
+                message = "Выстрел не попал в блок.";
+                return false;
+            }
+
+            message = outcome == DamageOutcome.Destroyed
+                ? "Блок разрушен в игровом мире."
+                : "Блок получил урон в игровом мире.";
+            return true;
         }
 
         if (command.Type == NetworkMessageTypes.PlaceBlock)
@@ -629,7 +703,8 @@ public sealed class TcpGameServer(
             TcpClient client,
             StreamReader reader,
             StreamWriter writer,
-            BlockStructure world,
+            BlockStructure gameplayWorld,
+            BlockStructure builderWorld,
             EntityManager entities,
             EntitySystemRunner systems,
             long controlledEntityId)
@@ -637,15 +712,20 @@ public sealed class TcpGameServer(
             _client = client;
             _reader = reader;
             _writer = writer;
-            World = world;
+            GameplayWorld = gameplayWorld;
+            BuilderWorld = builderWorld;
+            IsBuilderMode = true;
             Entities = entities;
             Systems = systems;
             ControlledEntityId = controlledEntityId;
-            LastSentBlocks = new Block[world.Grid.BlockCount];
+            LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
         }
 
-        public BlockStructure World { get; }
+        public BlockStructure GameplayWorld { get; }
+        public BlockStructure BuilderWorld { get; }
+        public bool IsBuilderMode { get; set; }
+        public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
         public EntityManager Entities { get; }
         public EntitySystemRunner Systems { get; }
         public long ControlledEntityId { get; }
