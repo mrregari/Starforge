@@ -9,8 +9,18 @@ public sealed class InputState
     private readonly HashSet<GlfwKey> _heldKeys = [];
 
     private bool _hasCursor;
+    private bool _hasCursorPosition;
     private double _lastCursorX;
     private double _lastCursorY;
+
+    public bool HasCursorPosition => _hasCursorPosition;
+    public (float X, float Y) CursorPosition => ((float)_lastCursorX, (float)_lastCursorY);
+
+    /// <summary>Текущая позиция курсора; до первого GLFW-события возвращается центр окна.</summary>
+    public (float X, float Y) GetCursorPosition(float viewportWidth, float viewportHeight) =>
+        _hasCursorPosition
+            ? CursorPosition
+            : (viewportWidth * 0.5f, viewportHeight * 0.5f);
     private float _mouseDeltaX;
     private float _mouseDeltaY;
     private float _scrollDelta;
@@ -103,6 +113,7 @@ public sealed class InputState
         _lastCursorX = x;
         _lastCursorY = y;
         _hasCursor = true;
+        _hasCursorPosition = true;
     }
 
     /// <summary>Оси управления кораблём: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.</summary>
