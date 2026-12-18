@@ -28,7 +28,8 @@ public sealed record SectorEntitySnapshot(
     string Name,
     TransformSnapshot? Transform,
     PhysicsSnapshot? Physics,
-    ShipControlSnapshot? Control);
+    ShipControlSnapshot? Control,
+    ShipStructureSnapshot? Structure = null);
 
 public readonly record struct Vector3Snapshot(float X, float Y, float Z)
 {
@@ -228,7 +229,7 @@ public static class SectorSnapshotService
         ArgumentNullException.ThrowIfNull(snapshot);
         if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
