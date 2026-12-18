@@ -14,6 +14,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using Engine;
 using GameShared.Content;
+using GameShared.Networking;
 using Starforge.Client;
 using Starforge.Client.Networking;
 
@@ -518,6 +519,7 @@ static unsafe void Run(string[] args)
     var clock = Stopwatch.StartNew();
     double lastTime = 0;
     var drawList = new List<DrawItem>(4096);
+    var activeCursorMode = Glfw.Constants.GLFW_CURSOR_NORMAL;
 
     while (!window.ShouldClose)
     {
@@ -531,9 +533,10 @@ static unsafe void Run(string[] args)
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
-        if (window.GetInputMode(GlfwInputMode.Cursor) != desiredCursorMode)
+        if (activeCursorMode != desiredCursorMode)
         {
             window.SetInputMode(GlfwInputMode.Cursor, desiredCursorMode);
+            activeCursorMode = desiredCursorMode;
             input.ResetCursorDelta();
         }
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
