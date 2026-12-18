@@ -67,8 +67,29 @@ public static class SectorSnapshotBinaryCodec
                         writer.Write(control.Pitch);
                         writer.Write(control.Yaw);
                         writer.Write(control.Roll);
-                        if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                        if (snapshot.Version >= SectorSnapshotService.PreviousVersion)
                             writer.Write(control.Strafe);
+                    }
+
+                    if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                    {
+                        writer.Write(entity.Structure is not null);
+                        if (entity.Structure is { } structure)
+                        {
+                            writer.Write(structure.SizeX);
+                            writer.Write(structure.SizeY);
+                            writer.Write(structure.SizeZ);
+                            writer.Write(structure.SubdivisionBudgetCapacity);
+                            writer.Write(structure.Blocks.Length);
+                            foreach (BlockCellSnapshot block in structure.Blocks)
+                            {
+                                writer.Write(block.X);
+                                writer.Write(block.Y);
+                                writer.Write(block.Z);
+                                writer.Write(block.BlockId);
+                                writer.Write(block.Health);
+                            }
+                        }
                     }
                 }
             }
@@ -100,6 +121,7 @@ public static class SectorSnapshotBinaryCodec
             {
                 int version = reader.ReadInt32();
                 if (version != SectorSnapshotService.LegacyVersion
+                    && version != SectorSnapshotService.PreviousVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -149,13 +171,33 @@ public static class SectorSnapshotBinaryCodec
                         float pitch = reader.ReadSingle();
                         float yaw = reader.ReadSingle();
                         float roll = reader.ReadSingle();
-                        float strafe = version >= SectorSnapshotService.CurrentVersion
+                        float strafe = version >= SectorSnapshotService.PreviousVersion
                             ? reader.ReadSingle()
                             : 0f;
                         control = new ShipControlSnapshot(throttle, pitch, yaw, roll, strafe);
                     }
 
-                    entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control);
+                    ShipStructureSnapshot? structure = null;
+                    if (version >= SectorSnapshotService.CurrentVersion && ReadBoolean(reader))
+                    {
+                        int sizeX = reader.ReadInt32();
+                        int sizeY = reader.ReadInt32();
+                        int sizeZ = reader.ReadInt32();
+                        int subdivisionBudgetCapacity = reader.ReadInt32();
+                        int blockCount = reader.ReadInt32();
+                        if (blockCount < 0 || blockCount > 4096)
+                            throw new InvalidDataException($"Количество блоков в снимке недопустимо: {blockCount}.");
+
+                        var blocks = new BlockCellSnapshot[blockCount];
+                        for (int blockIndex = 0; blockIndex < blockCount; blockIndex++)
+                            blocks[blockIndex] = new BlockCellSnapshot(
+                                reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(),
+                                reader.ReadUInt16(), reader.ReadUInt16());
+
+                        structure = new ShipStructureSnapshot(sizeX, sizeY, sizeZ, subdivisionBudgetCapacity, blocks);
+                    }
+
+                    entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control, structure);
                 }
 
                 if (buffer.Position != buffer.Length)

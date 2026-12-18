@@ -148,6 +148,7 @@ public sealed class TcpGameServer(
             {
                 SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
                 scout = homeRuntime.Entities.Spawn("ship_scout");
+                scout.SetComponent(new ShipStructureComponent(gameplayWorld));
                 scout.GetComponent<TransformComponent>().Position =
                     new Vector3((clientId - 1) * 12f, 0f, 0f);
                 homeRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
