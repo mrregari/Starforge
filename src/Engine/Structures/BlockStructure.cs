@@ -190,18 +190,21 @@ public class BlockStructure : SceneObject
         if (definition is null || !definition.AllowsSize(geometry.Dimensions.Value))
             return false;
 
+        ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
+        Block resizedBlock = original.Block.WithHealth(resizedHealth);
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
         foreach (SpatialBlock block in _spatialWorld.GetAll())
         {
             SpatialBlock candidate = block.InstanceId == instanceId
-                ? block with { Geometry = geometry }
+                ? block with { Geometry = geometry, Block = resizedBlock }
                 : block;
             if (!staging.TryAdd(candidate))
                 return false;
         }
 
         if (FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count != staging.Count
-            || !_spatialWorld.TryUpdateGeometry(instanceId, geometry))
+            || !_spatialWorld.TryUpdateGeometry(instanceId, geometry)
+            || !_spatialWorld.TrySetBlock(instanceId, resizedBlock))
             return false;
 
         Recalculate();
@@ -209,6 +212,7 @@ public class BlockStructure : SceneObject
             return true;
 
         _spatialWorld.TryUpdateGeometry(instanceId, original.Geometry);
+        _spatialWorld.TrySetBlock(instanceId, original.Block);
         Recalculate();
         return false;
     }
@@ -497,6 +501,7 @@ public class BlockStructure : SceneObject
         if (_legacyCellBySpatialId.Remove(instanceId, out int legacyIndex))
         {
             _legacySpatialIdsByCell[legacyIndex] = 0;
+            _legacySpatialIds.Remove(instanceId);
             int x = legacyIndex % Grid.SizeX;
             int y = legacyIndex / Grid.SizeX % Grid.SizeY;
             int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
@@ -528,6 +533,7 @@ public class BlockStructure : SceneObject
             if (_legacyCellBySpatialId.Remove(block.InstanceId, out int legacyIndex))
             {
                 _legacySpatialIdsByCell[legacyIndex] = 0;
+                _legacySpatialIds.Remove(block.InstanceId);
                 int x = legacyIndex % Grid.SizeX;
                 int y = legacyIndex / Grid.SizeX % Grid.SizeY;
                 int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
