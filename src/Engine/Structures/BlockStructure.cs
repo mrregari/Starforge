@@ -29,6 +29,13 @@ public enum DamageOutcome
 /// <summary>Информация об уничтоженном блоке для подписчиков события <see cref="BlockStructure.BlockDestroyed"/>.</summary>
 public readonly record struct BlockDestroyedInfo(int X, int Y, int Z, Block Block, bool WasCore);
 
+/// <summary>Запрос на размещение блока произвольного физического размера.</summary>
+public readonly record struct SpatialBlockPlacement(ushort BlockId, BlockInstanceGeometry Geometry);
+
+/// <summary>Информация об удалённом spatial-экземпляре блока.</summary>
+public readonly record struct SpatialBlockDestroyedInfo(
+    long InstanceId, Block Block, BlockInstanceGeometry Geometry, bool WasCore);
+
 /// <summary>
 /// Составной объект из блоков: корабль, станция, дрон, астероид. Это один объект сцены (положение, поворот,
 /// родитель, дети, параметры), внутри которого трёхмерная сетка блоков. У каждого блока есть тип и здоровье,
@@ -49,6 +56,13 @@ public class BlockStructure : SceneObject
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
     private readonly bool[] _connected;
+    private readonly SpatialBlockWorld _spatialWorld = new();
+    private readonly long[] _legacySpatialIdsByCell;
+    private readonly Dictionary<long, int> _legacyCellBySpatialId = [];
+    private readonly HashSet<long> _connectedSpatialIds = [];
+    private long _nextSpatialInstanceId;
+    private long _coreSpatialInstanceId;
+    private const float SpatialContactTolerance = 1e-4f;
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
@@ -75,6 +89,7 @@ public class BlockStructure : SceneObject
         Sandbox = new BlockSandbox(Grid);
         Core = (sizeX / 2, sizeY / 2, sizeZ / 2);
         _connected = new bool[Grid.BlockCount];
+        _legacySpatialIdsByCell = new long[Grid.BlockCount];
 
         PlaceBlockAt(Core.X, Core.Y, Core.Z, core.Id);
     }
@@ -84,10 +99,27 @@ public class BlockStructure : SceneObject
     /// <summary>Общий резерв подразделения всех блоков этой структуры.</summary>
     public SubdivisionBudgetPool SubdivisionBudget => _subdivisionBudget;
 
+    /// <summary>Legacy-проекция 1×1×1 для существующего UI и сетевого кода.</summary>
     public BlockWorld Grid { get; }
     public BlockSandbox Sandbox { get; }
 
-    /// <summary>Ячейка мостика. Все блоки структуры должны быть связаны с ним.</summary>
+    /// <summary>Количество экземпляров в пространственной модели.</summary>
+    public int SpatialBlockCount => _spatialWorld.Count;
+
+    /// <summary>Неизменяемый снимок всех пространственных блоков в порядке InstanceId.</summary>
+    public IReadOnlyList<SpatialBlock> SpatialBlocks => _spatialWorld.GetAll();
+
+    /// <summary>Идентификатор пространственного экземпляра ядра, если ядро существует.</summary>
+    public long CoreSpatialInstanceId => _coreSpatialInstanceId;
+
+    /// <summary>Проверяет связь spatial-экземпляра с ядром.</summary>
+    public bool IsSpatialBlockConnected(long instanceId) => _connectedSpatialIds.Contains(instanceId);
+
+    /// <summary>Получает spatial-экземпляр блока по стабильному для конструкции ID.</summary>
+    public bool TryGetSpatialBlock(long instanceId, out SpatialBlock block) =>
+        _spatialWorld.TryGet(instanceId, out block);
+
+    /// <summary>Ячейка мостика. Legacy-совместимость.</summary>
     public (int X, int Y, int Z) Core { get; }
 
     public StructureStats Stats { get; private set; }
@@ -99,29 +131,37 @@ public class BlockStructure : SceneObject
     /// <summary>Вызывается при уничтожении блока (здоровье закончилось).</summary>
     public event Action<BlockDestroyedInfo>? BlockDestroyed;
 
+    /// <summary>Вызывается при удалении экземпляра произвольного размера.</summary>
+    public event Action<SpatialBlockDestroyedInfo>? SpatialBlockDestroyed;
+
     /// <summary>Центр ячейки в локальных координатах структуры (начало координат в центре сетки).</summary>
     public Vector3 CellToLocal(int x, int y, int z) =>
         new(x + 0.5f - Grid.SizeX * 0.5f, y + 0.5f - Grid.SizeY * 0.5f, z + 0.5f - Grid.SizeZ * 0.5f);
 
-    /// <summary>Связан ли блок цепочкой соседних блоков с мостиком.</summary>
-    public bool IsConnected(int x, int y, int z) => Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
+    /// <summary>Связан ли legacy-блок цепочкой физических контактов граней с ядром.</summary>
+    public bool IsConnected(int x, int y, int z) =>
+        Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
 
-    /// <summary>Проверяет одиночное размещение блока без изменения структуры.</summary>
+    /// <summary>Проверяет одиночное legacy-размещение без изменения структуры.</summary>
     public bool CanPlaceBlockAt(int x, int y, int z, ushort blockId)
     {
         if (IsDestroyed || !Grid.IsInside(x, y, z) || !Grid.GetBlock(x, y, z).IsAir)
             return false;
 
-        BlockDefinition? definition = Registry.Find(blockId);
-        if (definition is null || !definition.Buildable)
+        var definition = Registry.Find(blockId);
+        if (definition is null || !definition.Buildable || !definition.AllowsSize(Vector3.One))
             return false;
 
-        return (Grid.IsInside(x + 1, y, z) && IsConnected(x + 1, y, z))
-            || (Grid.IsInside(x - 1, y, z) && IsConnected(x - 1, y, z))
-            || (Grid.IsInside(x, y + 1, z) && IsConnected(x, y + 1, z))
-            || (Grid.IsInside(x, y - 1, z) && IsConnected(x, y - 1, z))
-            || (Grid.IsInside(x, y, z + 1) && IsConnected(x, y, z + 1))
-            || (Grid.IsInside(x, y, z - 1) && IsConnected(x, y, z - 1));
+        var geometry = new BlockInstanceGeometry(CellToLocal(x, y, z), BlockDimensions.Unit, Quaternion.Identity);
+        if (!IsGeometryFree(geometry))
+            return false;
+
+        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
+            if (_connectedSpatialIds.Contains(candidate.InstanceId)
+                && geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                return true;
+
+        return false;
     }
 
     /// <summary>
@@ -135,7 +175,14 @@ public class BlockStructure : SceneObject
     public bool PlaceBlockAt(int x, int y, int z, ushort blockId)
     {
         var definition = Registry.Find(blockId);
-        if (definition is null)
+        if (definition is null || !definition.AllowsSize(Vector3.One) || !Grid.IsInside(x, y, z))
+            return false;
+
+        int targetIndex = Index(x, y, z);
+        long ignoredSpatialId = _legacySpatialIdsByCell[targetIndex];
+        var targetGeometry = new BlockInstanceGeometry(
+            CellToLocal(x, y, z), BlockDimensions.Unit, Quaternion.Identity);
+        if (!IsGeometryFree(targetGeometry, ignoredSpatialId))
             return false;
 
         if (!Grid.SetBlock(x, y, z, new Block(blockId, definition.MaxHealth)))
@@ -158,53 +205,25 @@ public class BlockStructure : SceneObject
         if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount)
             return false;
 
-        var placementSet = new HashSet<(int X, int Y, int Z)>(placements.Count);
-        foreach (var placement in placements)
+        var spatialPlacements = new SpatialBlockPlacement[placements.Count];
+        var uniqueCells = new HashSet<(int X, int Y, int Z)>();
+        for (int i = 0; i < placements.Count; i++)
         {
+            var placement = placements[i];
             if (!Grid.IsInside(placement.X, placement.Y, placement.Z)
-                || !placementSet.Add((placement.X, placement.Y, placement.Z))
+                || !uniqueCells.Add((placement.X, placement.Y, placement.Z))
                 || !Grid.GetBlock(placement.X, placement.Y, placement.Z).IsAir)
                 return false;
 
-            BlockDefinition? definition = Registry.Find(placement.BlockId);
-            if (definition is null || !definition.Buildable)
-                return false;
+            spatialPlacements[i] = new SpatialBlockPlacement(
+                placement.BlockId,
+                new BlockInstanceGeometry(
+                    CellToLocal(placement.X, placement.Y, placement.Z),
+                    BlockDimensions.Unit,
+                    Quaternion.Identity));
         }
 
-        // Начинаем обход со всех новых блоков, которые непосредственно касаются
-        // уже связанной с ядром конструкции.
-        var reachable = new HashSet<(int X, int Y, int Z)>();
-        var pending = new Queue<(int X, int Y, int Z)>();
-        foreach (var placement in placements)
-        {
-            foreach (var offset in Neighbors)
-            {
-                int x = placement.X + offset.X;
-                int y = placement.Y + offset.Y;
-                int z = placement.Z + offset.Z;
-                if (!Grid.IsInside(x, y, z) || !IsConnected(x, y, z))
-                    continue;
-
-                var cell = (placement.X, placement.Y, placement.Z);
-                if (reachable.Add(cell))
-                    pending.Enqueue(cell);
-                break;
-            }
-        }
-
-        // Затем распространяем достижимость только по ячейкам этой вставки.
-        while (pending.Count > 0)
-        {
-            var current = pending.Dequeue();
-            foreach (var offset in Neighbors)
-            {
-                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
-                if (placementSet.Contains(next) && reachable.Add(next))
-                    pending.Enqueue(next);
-            }
-        }
-
-        return reachable.Count == placementSet.Count;
+        return CanPlaceSpatialBlocks(spatialPlacements);
     }
 
     /// <summary>
@@ -215,7 +234,7 @@ public class BlockStructure : SceneObject
     public bool TryPlaceBlocks(IReadOnlyList<(int X, int Y, int Z, ushort BlockId)> placements)
     {
         ArgumentNullException.ThrowIfNull(placements);
-        if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount)
+        if (!CanPlaceBlocks(placements))
             return false;
 
         var indexes = new HashSet<int>(placements.Count);
@@ -265,6 +284,147 @@ public class BlockStructure : SceneObject
         return true;
     }
 
+    /// <summary>Проверяет размещение произвольных блоков и связность всей итоговой конструкции по площади контакта граней.</summary>
+    public bool CanPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements)
+    {
+        ArgumentNullException.ThrowIfNull(placements);
+        if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount
+            || _coreSpatialInstanceId == 0
+            || _nextSpatialInstanceId > long.MaxValue - placements.Count)
+            return false;
+
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock existing in _spatialWorld.GetAll())
+            if (!staging.TryAdd(existing, rejectOverlaps: false))
+                return false;
+
+        for (int i = 0; i < placements.Count; i++)
+        {
+            SpatialBlockPlacement placement = placements[i];
+            BlockDefinition? definition = Registry.Find(placement.BlockId);
+            if (definition is null || !definition.Buildable
+                || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
+                || !placement.Geometry.IsValid)
+                return false;
+
+            double mass = definition.Mass * placement.Geometry.Dimensions.Volume;
+            if (!double.IsFinite(mass) || mass <= 0d || mass > float.MaxValue)
+                return false;
+
+            long id = _nextSpatialInstanceId + i + 1;
+            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry));
+            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+                return false;
+        }
+
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
+    }
+
+    /// <summary>Атомарно добавляет connected-набор spatial-блоков и возвращает присвоенные стабильные ID.</summary>
+    public bool TryPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements, out long[] instanceIds)
+    {
+        instanceIds = [];
+        if (!CanPlaceSpatialBlocks(placements))
+            return false;
+
+        var added = new List<long>(placements.Count);
+        for (int i = 0; i < placements.Count; i++)
+        {
+            SpatialBlockPlacement placement = placements[i];
+            BlockDefinition definition = Registry.Find(placement.BlockId)!;
+            long id = _nextSpatialInstanceId + i + 1;
+            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry));
+            if (!_spatialWorld.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+            {
+                foreach (long rollbackId in added)
+                    _spatialWorld.TryRemove(rollbackId, out _);
+                Recalculate();
+                return false;
+            }
+
+            added.Add(id);
+        }
+
+        _nextSpatialInstanceId += placements.Count;
+        Recalculate();
+        if (added.Any(id => !_connectedSpatialIds.Contains(id)))
+        {
+            foreach (long rollbackId in added)
+                _spatialWorld.TryRemove(rollbackId, out _);
+            _nextSpatialInstanceId -= placements.Count;
+            Recalculate();
+            return false;
+        }
+
+        instanceIds = added.ToArray();
+        return true;
+    }
+
+    /// <summary>Удаляет spatial-блок и автоматически уничтожает все части, потерявшие связь с ядром.</summary>
+    public bool TryRemoveSpatialBlock(long instanceId)
+    {
+        if (instanceId == _coreSpatialInstanceId
+            || !_spatialWorld.TryGet(instanceId, out SpatialBlock removed)
+            || !_spatialWorld.TryRemove(instanceId, out _))
+            return false;
+
+        if (_legacyCellBySpatialId.Remove(instanceId, out int legacyIndex))
+        {
+            _legacySpatialIdsByCell[legacyIndex] = 0;
+            int x = legacyIndex % Grid.SizeX;
+            int y = legacyIndex / Grid.SizeX % Grid.SizeY;
+            int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
+            Grid.RemoveBlock(x, y, z);
+            _blockParameters.Remove(legacyIndex);
+            _adaptiveBlocks.Remove(legacyIndex);
+        }
+
+        Recalculate();
+        SpatialBlockDestroyed?.Invoke(new SpatialBlockDestroyedInfo(
+            removed.InstanceId, removed.Block, removed.Geometry, WasCore: false));
+        RemoveDisconnectedSpatialBlocks();
+        return true;
+    }
+
+    /// <summary>Удаляет все пространственные блоки без непрерывного пути по контактам граней к ядру.</summary>
+    public int RemoveDisconnectedSpatialBlocks()
+    {
+        Recalculate();
+        SpatialBlock[] disconnected = _spatialWorld.GetAll()
+            .Where(block => !_connectedSpatialIds.Contains(block.InstanceId))
+            .ToArray();
+        if (disconnected.Length == 0)
+            return 0;
+
+        foreach (SpatialBlock block in disconnected)
+        {
+            bool wasCore = block.InstanceId == _coreSpatialInstanceId;
+            if (_legacyCellBySpatialId.Remove(block.InstanceId, out int legacyIndex))
+            {
+                _legacySpatialIdsByCell[legacyIndex] = 0;
+                int x = legacyIndex % Grid.SizeX;
+                int y = legacyIndex / Grid.SizeX % Grid.SizeY;
+                int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
+                Grid.RemoveBlock(x, y, z);
+                _blockParameters.Remove(legacyIndex);
+                _adaptiveBlocks.Remove(legacyIndex);
+                BlockDestroyed?.Invoke(new BlockDestroyedInfo(x, y, z, block.Block, wasCore));
+            }
+
+            _spatialWorld.TryRemove(block.InstanceId, out _);
+            SpatialBlockDestroyed?.Invoke(new SpatialBlockDestroyedInfo(
+                block.InstanceId, block.Block, block.Geometry, wasCore));
+            if (wasCore)
+            {
+                _coreSpatialInstanceId = 0;
+                IsDestroyed = true;
+            }
+        }
+
+        Recalculate();
+        return disconnected.Length;
+    }
+
     /// <summary>
     /// Проверяет перенос группы без мутации сетки: учитывает исходные/целевые ячейки
     /// и проверяет связность всей конструкции от ядра.
@@ -296,36 +456,52 @@ public class BlockStructure : SceneObject
         if (destinationSet.Count != sources.Count)
             return false;
 
+        var ignoredSpatialIds = sourceSet
+            .Select(source => _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)])
+            .Where(id => id != 0)
+            .ToHashSet();
         foreach (var destination in destinationSet)
-            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+        {
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceSet.Contains(destination))
                 return false;
 
-        bool IsOccupiedAfterMove(int x, int y, int z)
-        {
-            var cell = (x, y, z);
-            if (destinationSet.Contains(cell)) return true;
-            if (sourceSet.Contains(cell)) return false;
-            return !Grid.GetBlock(x, y, z).IsAir;
+            var source = (X: destination.X - deltaX, Y: destination.Y - deltaY, Z: destination.Z - deltaZ);
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            Quaternion orientation = _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters)
+                ? ReadBlockOrientation(parameters)
+                : Quaternion.Identity;
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                BlockDimensions.Unit,
+                orientation);
+            if (!IsGeometryFree(geometry, ignoredSpatialIds))
+                return false;
         }
 
-        var visited = new HashSet<(int X, int Y, int Z)> { Core };
-        var pending = new Queue<(int X, int Y, int Z)>();
-        pending.Enqueue(Core);
-        while (pending.Count > 0)
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+            if (!ignoredSpatialIds.Contains(current.InstanceId)
+                && !staging.TryAdd(current, rejectOverlaps: false))
+                return false;
+
+        foreach (var source in sourceSet)
         {
-            var current = pending.Dequeue();
-            foreach (var offset in Neighbors)
-            {
-                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
-                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
-                    || !IsOccupiedAfterMove(next.Item1, next.Item2, next.Item3))
-                    continue;
-                visited.Add(next);
-                pending.Enqueue(next);
-            }
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            long instanceId = _legacySpatialIdsByCell[sourceIndex];
+            if (!_spatialWorld.TryGet(instanceId, out SpatialBlock current))
+                return false;
+
+            var destination = (X: source.X + deltaX, Y: source.Y + deltaY, Z: source.Z + deltaZ);
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                current.Geometry.Dimensions,
+                current.Geometry.Orientation);
+            if (!staging.TryAdd(current with { Geometry = geometry }))
+                return false;
         }
 
-        return visited.Count == Stats.BlockCount;
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
 
     /// <summary>
@@ -450,36 +626,48 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
+        var ignoredSpatialIds = sourceSet
+            .Select(source => _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)])
+            .Where(id => id != 0)
+            .ToHashSet();
         foreach (var destination in destinationSet)
-            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceSet.Contains(destination))
                 return false;
 
-        bool IsOccupiedAfterRotation(int x, int y, int z)
-        {
-            var cell = (x, y, z);
-            if (destinationSet.Contains(cell)) return true;
-            if (sourceSet.Contains(cell)) return false;
-            return !Grid.GetBlock(x, y, z).IsAir;
-        }
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+            if (!ignoredSpatialIds.Contains(current.InstanceId)
+                && !staging.TryAdd(current, rejectOverlaps: false))
+                return false;
 
-        var visited = new HashSet<(int X, int Y, int Z)> { Core };
-        var pending = new Queue<(int X, int Y, int Z)>();
-        pending.Enqueue(Core);
-        while (pending.Count > 0)
-        {
-            var current = pending.Dequeue();
-            foreach (var offset in Neighbors)
+        Quaternion rotationDelta = Quaternion.CreateFromAxisAngle(
+            axis switch
             {
-                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
-                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
-                    || !IsOccupiedAfterRotation(next.Item1, next.Item2, next.Item3))
-                    continue;
-                visited.Add(next);
-                pending.Enqueue(next);
-            }
+                BlockRotationAxis.X => Vector3.UnitX,
+                BlockRotationAxis.Y => Vector3.UnitY,
+                BlockRotationAxis.Z => Vector3.UnitZ,
+                _ => throw new ArgumentOutOfRangeException(nameof(axis))
+            },
+            quarterTurns * (MathF.PI * 0.5f));
+        foreach (var source in sourceSet)
+        {
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            long instanceId = _legacySpatialIdsByCell[sourceIndex];
+            if (!_spatialWorld.TryGet(instanceId, out SpatialBlock current)
+                || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+                return false;
+
+            Quaternion orientation = Quaternion.Normalize(rotationDelta * current.Geometry.Orientation);
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(destination.X, destination.Y, destination.Z),
+                current.Geometry.Dimensions,
+                orientation);
+            if (!staging.TryAdd(current with { Geometry = geometry }))
+                return false;
         }
 
-        return visited.Count == Stats.BlockCount;
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
 
     /// <summary>Преобразует координату ячейки поворотом вокруг целочисленного pivot.</summary>
@@ -733,6 +921,18 @@ public class BlockStructure : SceneObject
             parameterCopies.Add(index, copy);
         }
 
+        SpatialBlock[] sourceSpatialBlocks = source._spatialWorld.GetAll().ToArray();
+        var spatialValidation = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
+        {
+            BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
+            if (definition is null || spatialBlock.Block.Health == 0
+                || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry)
+                || !definition.AllowsSize(spatialBlock.Geometry.Dimensions.Value)
+                || !spatialValidation.TryAdd(spatialBlock))
+                return false;
+        }
+
         var adaptiveSnapshots = source._adaptiveBlocks
             .ToDictionary(pair => pair.Key, pair => pair.Value.CaptureSnapshot());
         int requiredSubdivisionBudget = adaptiveSnapshots.Values.Sum(snapshot => CountSplitNodes(snapshot.Root));
@@ -765,6 +965,22 @@ public class BlockStructure : SceneObject
         _adaptiveBlocks.Clear();
         _subdivisionBudget = new SubdivisionBudgetPool(SubdivisionBudget.Capacity);
         IsDestroyed = false;
+
+        _spatialWorld.Clear();
+        _legacyCellBySpatialId.Clear();
+        Array.Clear(_legacySpatialIdsByCell);
+        _connectedSpatialIds.Clear();
+        _coreSpatialInstanceId = 0;
+        _nextSpatialInstanceId = source._nextSpatialInstanceId;
+        foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
+            if (!_spatialWorld.TryAdd(spatialBlock))
+                throw new InvalidOperationException("Validated spatial snapshot could not be copied.");
+        foreach (var (instanceId, cellIndex) in source._legacyCellBySpatialId)
+        {
+            _legacySpatialIdsByCell[cellIndex] = instanceId;
+            _legacyCellBySpatialId.Add(instanceId, cellIndex);
+        }
+        _coreSpatialInstanceId = source._coreSpatialInstanceId;
 
         for (int z = 0; z < Grid.SizeZ; z++)
         for (int y = 0; y < Grid.SizeY; y++)
@@ -1119,78 +1335,198 @@ public class BlockStructure : SceneObject
         return true;
     }
 
-    /// <summary>Пересчитывает связность с мостиком, массу, центр масс и здоровье. Вызывается после каждой правки.</summary>
+    /// <summary>
+    /// Синхронизирует legacy-ячейки с spatial-моделью, затем пересчитывает физическую связность,
+    /// массу, центр масс и здоровье всей конструкции.
+    /// </summary>
     private void Recalculate()
     {
         _geometryRevision++;
-        // Обход в ширину от мостика по соседним занятым ячейкам. Если мостик разрушен, связанных блоков нет.
+        SynchronizeLegacyGrid();
         Array.Clear(_connected);
-        if (!Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir)
+        _connectedSpatialIds.Clear();
+
+        if (_coreSpatialInstanceId != 0)
+            _connectedSpatialIds.UnionWith(FindConnectedSpatialInstances(_spatialWorld, _coreSpatialInstanceId));
+
+        foreach (var (instanceId, cellIndex) in _legacyCellBySpatialId)
+            if (_connectedSpatialIds.Contains(instanceId))
+                _connected[cellIndex] = true;
+
+        long health = 0;
+        long maxHealth = 0;
+        double totalMass = 0d;
+        double weightedX = 0d, weightedY = 0d, weightedZ = 0d;
+
+        foreach (SpatialBlock spatialBlock in _spatialWorld.GetAll())
         {
-            var queue = new Queue<(int X, int Y, int Z)>();
-            queue.Enqueue(Core);
-            _connected[Index(Core.X, Core.Y, Core.Z)] = true;
-
-            while (queue.Count > 0)
-            {
-                var (x, y, z) = queue.Dequeue();
-                foreach (var (dx, dy, dz) in Neighbors)
-                {
-                    int nx = x + dx, ny = y + dy, nz = z + dz;
-                    if (!Grid.IsInside(nx, ny, nz) || Grid.GetBlock(nx, ny, nz).IsAir)
-                        continue;
-
-                    int index = Index(nx, ny, nz);
-                    if (_connected[index])
-                        continue;
-
-                    _connected[index] = true;
-                    queue.Enqueue((nx, ny, nz));
-                }
-            }
-        }
-
-        // Масса, центр масс и здоровье считаются по всем блокам, включая несвязанные.
-        int count = 0, disconnected = 0, health = 0, maxHealth = 0;
-        float totalMass = 0f;
-        var weighted = Vector3.Zero;
-
-        for (int z = 0; z < Grid.SizeZ; z++)
-        for (int y = 0; y < Grid.SizeY; y++)
-        for (int x = 0; x < Grid.SizeX; x++)
-        {
-            var block = Grid.GetBlock(x, y, z);
-            if (block.IsAir)
-                continue;
-
-            count++;
-            if (!_connected[Index(x, y, z)])
-                disconnected++;
-
-            var definition = Registry.Find(block.Id);
+            BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
             if (definition is null)
                 continue;
 
-            float mass = definition.Mass;
-            Vector3 localCenter = CellToLocal(x, y, z);
-            if (_adaptiveBlocks.TryGetValue(Index(x, y, z), out AdaptiveVoxelBlock? adaptive))
+            double volume = spatialBlock.Geometry.Dimensions.Volume;
+            double mass = definition.Mass * volume;
+            Vector3 localCenter = spatialBlock.Geometry.Center;
+
+            if (_legacyCellBySpatialId.TryGetValue(spatialBlock.InstanceId, out int cellIndex)
+                && _adaptiveBlocks.TryGetValue(cellIndex, out AdaptiveVoxelBlock? adaptive))
             {
                 mass = adaptive.Mass;
                 localCenter += adaptive.CenterOfMass - new Vector3(0.5f);
             }
 
             totalMass += mass;
-            weighted += localCenter * mass;
-            health += block.Health;
-            maxHealth += definition?.MaxHealth ?? 0;
+            weightedX += localCenter.X * mass;
+            weightedY += localCenter.Y * mass;
+            weightedZ += localCenter.Z * mass;
+            health += spatialBlock.Block.Health;
+            maxHealth += ScaleMaximumHealth(definition, spatialBlock.Geometry);
         }
 
+        int blockCount = _spatialWorld.Count;
+        int disconnectedCount = Math.Max(0, blockCount - _connectedSpatialIds.Count);
+        Vector3 centerOfMass = totalMass > 0d
+            ? new Vector3(
+                (float)(weightedX / totalMass),
+                (float)(weightedY / totalMass),
+                (float)(weightedZ / totalMass))
+            : Vector3.Zero;
+
         Stats = new StructureStats(
-            count,
-            disconnected,
-            totalMass,
-            totalMass > 0f ? weighted / totalMass : Vector3.Zero,
-            health,
-            maxHealth);
+            blockCount,
+            disconnectedCount,
+            (float)totalMass,
+            centerOfMass,
+            (int)Math.Clamp(health, 0L, int.MaxValue),
+            (int)Math.Clamp(maxHealth, 0L, int.MaxValue));
     }
+
+    private void SynchronizeLegacyGrid()
+    {
+        // First remove stale mappings. This is deliberately a separate pass so grid moves do not
+        // collide with their old spatial entries when a destination index is visited first.
+        for (int index = 0; index < _legacySpatialIdsByCell.Length; index++)
+        {
+            long instanceId = _legacySpatialIdsByCell[index];
+            if (instanceId == 0)
+                continue;
+
+            int x = index % Grid.SizeX;
+            int y = index / Grid.SizeX % Grid.SizeY;
+            int z = index / (Grid.SizeX * Grid.SizeY);
+            if (!Grid.GetBlock(x, y, z).IsAir)
+                continue;
+
+            _spatialWorld.TryRemove(instanceId, out _);
+            _legacyCellBySpatialId.Remove(instanceId);
+            _legacySpatialIdsByCell[index] = 0;
+            if (_coreSpatialInstanceId == instanceId)
+                _coreSpatialInstanceId = 0;
+        }
+
+        for (int z = 0; z < Grid.SizeZ; z++)
+        for (int y = 0; y < Grid.SizeY; y++)
+        for (int x = 0; x < Grid.SizeX; x++)
+        {
+            Block block = Grid.GetBlock(x, y, z);
+            if (block.IsAir)
+                continue;
+
+            int index = Index(x, y, z);
+            Quaternion orientation = _blockParameters.TryGetValue(index, out ParameterSet? parameters)
+                ? ReadBlockOrientation(parameters)
+                : Quaternion.Identity;
+            var geometry = new BlockInstanceGeometry(CellToLocal(x, y, z), BlockDimensions.Unit, orientation);
+            long instanceId = _legacySpatialIdsByCell[index];
+
+            if (instanceId == 0)
+            {
+                instanceId = NextSpatialInstanceId();
+                if (!_spatialWorld.TryAdd(new SpatialBlock(instanceId, block, geometry)))
+                    throw new InvalidOperationException(
+                        $"Legacy block at ({x},{y},{z}) overlaps an existing spatial block.");
+                _legacySpatialIdsByCell[index] = instanceId;
+                _legacyCellBySpatialId.Add(instanceId, index);
+            }
+            else
+            {
+                if (!_spatialWorld.TryUpdateGeometry(instanceId, geometry)
+                    || !_spatialWorld.TrySetBlock(instanceId, block))
+                    throw new InvalidOperationException(
+                        $"Could not synchronize legacy block at ({x},{y},{z}) with spatial storage.");
+            }
+
+            if ((x, y, z) == Core && Registry.Find(block.Id)?.IsCore == true)
+                _coreSpatialInstanceId = instanceId;
+        }
+    }
+
+    private long NextSpatialInstanceId()
+    {
+        if (_nextSpatialInstanceId == long.MaxValue)
+            throw new InvalidOperationException("Spatial instance ID space exhausted.");
+        return ++_nextSpatialInstanceId;
+    }
+
+    private bool IsGeometryFree(BlockInstanceGeometry geometry, long ignoredSpatialId = 0)
+    {
+        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
+        {
+            if (candidate.InstanceId == ignoredSpatialId)
+                continue;
+            if (candidate.Geometry.Overlaps(geometry))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool IsGeometryFree(BlockInstanceGeometry geometry, IReadOnlySet<long> ignoredSpatialIds)
+    {
+        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
+        {
+            if (ignoredSpatialIds.Contains(candidate.InstanceId))
+                continue;
+            if (candidate.Geometry.Overlaps(geometry))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static HashSet<long> FindConnectedSpatialInstances(SpatialBlockWorld world, long coreInstanceId)
+    {
+        var connected = new HashSet<long>();
+        if (coreInstanceId == 0 || !world.TryGet(coreInstanceId, out SpatialBlock core))
+            return connected;
+
+        var pending = new Queue<SpatialBlock>();
+        pending.Enqueue(core);
+        connected.Add(coreInstanceId);
+
+        while (pending.Count > 0)
+        {
+            SpatialBlock current = pending.Dequeue();
+            foreach (SpatialBlock candidate in world.QueryNearby(current.Geometry, SpatialContactTolerance))
+            {
+                if (connected.Contains(candidate.InstanceId)
+                    || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                    continue;
+
+                connected.Add(candidate.InstanceId);
+                pending.Enqueue(candidate);
+            }
+        }
+
+        return connected;
+    }
+
+    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry)
+    {
+        double scaled = Math.Round(
+            definition.MaxHealth * geometry.Dimensions.Volume,
+            MidpointRounding.AwayFromZero);
+        return (ushort)Math.Clamp(scaled, 1d, ushort.MaxValue);
+    }
+
 }

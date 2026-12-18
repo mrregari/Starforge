@@ -137,6 +137,29 @@ public sealed class SpatialBlockWorld
     public IReadOnlyList<SpatialBlock> GetAll() =>
         _blocks.Values.OrderBy(block => block.InstanceId).ToArray();
 
+    /// <summary>
+    /// Возвращает broadphase-кандидатов, чьи индексные ячейки пересекают AABB геометрии с заданным допуском.
+    /// Точная проверка контакта/пересечения остаётся ответственностью вызывающего кода.
+    /// </summary>
+    public IReadOnlyList<SpatialBlock> QueryNearby(BlockInstanceGeometry geometry, float padding = 1e-4f)
+    {
+        if (!geometry.IsValid || !float.IsFinite(padding) || padding < 0f)
+            return [];
+
+        (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+        Vector3 margin = new(padding);
+        min -= margin;
+        max += margin;
+        if (!IsFinite(min) || !IsFinite(max))
+            return [];
+
+        HashSet<long> candidates = CollectCandidates(min, max);
+        return candidates
+            .Select(id => _blocks[id])
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+    }
+
     /// <summary>Находит блок, содержащий указанную точку в локальных координатах конструкции.</summary>
     public bool TryGetContainingPoint(Vector3 point, out SpatialBlock block)
     {
