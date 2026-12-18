@@ -204,10 +204,16 @@ public sealed class BuilderEditorTests
             (4, 3, 3, hull),
             (5, 3, 3, hull),
         ]));
+        Assert.True(builder.SetBlockParameter(4, 3, 3, "builder.test", ParameterValue.Boolean(true)));
+        Assert.True(builder.TrySubdivideBlockAt(4, 3, 3, new Vector3(0.25f, 0.75f, 0.5f)));
         Assert.True(gameplay.PlaceBlockAt(2, 3, 3, hull));
 
         Assert.True(gameplay.TryReplaceContentsFrom(builder));
         Assert.Equal(builder.Stats.BlockCount, gameplay.Stats.BlockCount);
+        Assert.True(gameplay.TryGetBlockParameters(4, 3, 3, out ParameterSet deployedParameters));
+        Assert.True(deployedParameters.Get("builder.test").AsBoolean());
+        Assert.True(gameplay.TryGetAdaptiveBlock(4, 3, 3, out _));
+        Assert.Equal(builder.SubdivisionBudget.Consumed, gameplay.SubdivisionBudget.Consumed);
         Assert.True(gameplay.Grid.GetBlock(4, 3, 3).Id == hull);
         Assert.True(gameplay.Grid.GetBlock(2, 3, 3).IsAir);
         Assert.Equal(0, gameplay.Stats.DisconnectedCount);
