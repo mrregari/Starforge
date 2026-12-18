@@ -298,7 +298,8 @@ public class BlockStructure : SceneObject
         && TrySetSpatialGeometry(instanceId, geometry);
 
     /// <summary>
-    /// Заменяет полный набор freeform-блоков авторитетным снимком. Legacy-ячейки и их ID сохраняются;
+    /// Заменяет полный набор freeform-блоков авторитетным снимком. Legacy-ячейки сохраняются;
+    /// их локальные ID переназначаются только при коллизии с серверными InstanceId.
     /// новый набор сначала проверяется во временном spatial-индексе, затем применяется целиком.
     /// </summary>
     public bool TryReplaceSpatialBlocks(IReadOnlyList<SpatialBlock> replacements)
@@ -627,7 +628,7 @@ public class BlockStructure : SceneObject
         {
             SpatialBlockPlacement placement = placements[i];
             BlockDefinition? definition = Registry.Find(placement.BlockId);
-            if (definition is null || !definition.Buildable || !definition.CanResize
+            if (definition is null || !definition.Buildable
                 || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
                 || !placement.Geometry.IsValid)
                 return false;
@@ -649,7 +650,9 @@ public class BlockStructure : SceneObject
     public bool TryPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements, out long[] instanceIds)
     {
         instanceIds = [];
-        if (!CanPlaceSpatialBlocks(placements))
+        if (placements is null
+            || placements.Any(placement => Registry.Find(placement.BlockId)?.CanResize != true)
+            || !CanPlaceSpatialBlocks(placements))
             return false;
 
         var added = new List<long>(placements.Count);
