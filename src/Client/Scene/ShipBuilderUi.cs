@@ -65,6 +65,8 @@ public static class ShipBuilderUi
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
+            ImGui.Text($"GHOST PREVIEW   {(scene.GhostPreviewCount == 0 ? "—" : scene.GhostPreviewValid ? "VALID" : "BLOCKED")}");
+            ImGui.Text($"PREVIEW BLOCKS  {scene.GhostPreviewCount}");
             ImGui.Separator();
 
             if (ImGui.Button("CLEAR SELECTION"u8))
@@ -76,12 +78,32 @@ public static class ShipBuilderUi
         ImGui.End();
 
         ImGui.SetNextWindowPos(new float2(Math.Max(280, viewportWidth * 0.5f - 230), 14), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(460, 78), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(460, 250), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / SHIPYARD"u8))
         {
             ImGui.Text("PRIVATE SHIP CONSTRUCTION"u8);
-            ImGui.Text("LMB PLACE   |   MMB SELECT   |   RMB ORBIT   |   WHEEL ZOOM"u8);
-            ImGui.Text("SHIFT+MMB GROUP   |   CTRL+C / CTRL+V COPY   |   DELETE REMOVE"u8);
+            ImGui.Text($"ACTIVE TOOL  {scene.ActiveTool}");
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Place ? "> " : "")}PLACE"))
+                scene.SetBuilderTool(ShipBuilderTool.Place);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Select ? "> " : "")}SELECT"))
+                scene.SetBuilderTool(ShipBuilderTool.Select);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Remove ? "> " : "")}REMOVE"))
+                scene.SetBuilderTool(ShipBuilderTool.Remove);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Copy ? "> " : "")}COPY"))
+                scene.SetBuilderTool(ShipBuilderTool.Copy);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Move ? "> " : "")}MOVE"))
+                scene.SetBuilderTool(ShipBuilderTool.Move);
+            ImGui.Separator();
+            ImGui.Text("ROTATE SELECTED GROUP 90°"u8);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
+                scene.SetRotationAxis(BlockRotationAxis.X);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
+                scene.SetRotationAxis(BlockRotationAxis.Y);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
+                scene.SetRotationAxis(BlockRotationAxis.Z);
+            ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
+            ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
+            ImGui.Text("RMB ORBIT  |  WHEEL ZOOM  |  CTRL+V PASTE  |  DELETE REMOVE"u8);
         }
         ImGui.End();
     }

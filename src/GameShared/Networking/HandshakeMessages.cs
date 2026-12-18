@@ -1,3 +1,4 @@
+using Engine.Structures;
 using GameShared.World;
 
 namespace GameShared.Networking;
@@ -5,7 +6,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 13;
+    public const int Version = 15;
 }
 
 public static class NetworkMessageTypes
@@ -13,6 +14,8 @@ public static class NetworkMessageTypes
     public const string PlaceBlock = "placeBlock";
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
+    public const string MoveBlocks = "moveBlocks";
+    public const string RotateBlocks = "rotateBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -85,6 +88,42 @@ public sealed record ClientBlockBatchCommand(string Type, long RequestId, BlockE
         && RequestId > 0
         && Edits is { Length: > 0 and <= 256 }
         && (Edits.All(edit => edit.BlockId == 0) || Edits.All(edit => edit.BlockId != 0));
+}
+
+/// <summary>Одна исходная ячейка группы, перемещаемой сервером с сохранением состояния блоков.</summary>
+public readonly record struct BlockCell(int X, int Y, int Z);
+
+/// <summary>Атомарный перенос выбранных ячеек на общий целочисленный вектор.</summary>
+public sealed record ClientBlockMoveCommand(
+    string Type, long RequestId, BlockCell[]? Sources, int DeltaX, int DeltaY, int DeltaZ)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.MoveBlocks
+        && RequestId > 0
+        && Sources is { Length: > 0 and <= 256 }
+        && (DeltaX != 0 || DeltaY != 0 || DeltaZ != 0)
+        && Sources.Distinct().Count() == Sources.Length;
+}
+
+/// <summary>Атомарный поворот выбранной группы вокруг одной из осей сетки.</summary>
+public sealed record ClientBlockRotateCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? Sources,
+    BlockCell Pivot,
+    BlockRotationAxis Axis,
+    int QuarterTurns)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RotateBlocks
+        && RequestId > 0
+        && Sources is { Length: > 0 and <= 256 }
+        && Sources.Distinct().Count() == Sources.Length
+        && Sources.Contains(Pivot)
+        && Enum.IsDefined(Axis)
+        && QuarterTurns != 0
+        && QuarterTurns >= -3
+        && QuarterTurns <= 3;
 }
 
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>

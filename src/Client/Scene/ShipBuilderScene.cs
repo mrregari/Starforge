@@ -16,6 +16,23 @@ using GameShared.World;
 
 namespace Starforge.Client;
 
+/// <summary>Активный инструмент личной верфи.</summary>
+public enum ShipBuilderTool
+{
+    /// <summary>Устанавливает выбранный блок на грань под курсором.</summary>
+    Place,
+    /// <summary>Выделяет блок; Shift выделяет связанную группу, Ctrl добавляет/снимает.</summary>
+    Select,
+    /// <summary>Удаляет выделение или блок под курсором.</summary>
+    Remove,
+    /// <summary>Выделяет блок/группу и помещает её в буфер копирования.</summary>
+    Copy,
+    /// <summary>Переносит выделенную группу на выбранную грань.</summary>
+    Move,
+    /// <summary>Поворачивает выделенную группу вокруг выбранной оси сетки.</summary>
+    Rotate,
+}
+
 /// <summary>
 /// Данные одного вызова отрисовки. Передаются шейдеру через push constants, размер ровно 96 байт.
 /// </summary>
@@ -81,10 +98,21 @@ public sealed class ShipBuilderScene
     private Vector3 _interactionRayOrigin;
     private Vector3 _interactionRayDirection = -Vector3.UnitZ;
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
+    private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
+    private bool _ghostPreviewValid;
+    private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
+    private readonly Dictionary<long, PendingMove> _pendingMoves = [];
+    private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
+    private sealed record PendingMove((int X, int Y, int Z)[] Sources, int DeltaX, int DeltaY, int DeltaZ);
+    private sealed record PendingRotation(
+        (int X, int Y, int Z)[] Sources,
+        (int X, int Y, int Z) Pivot,
+        BlockRotationAxis Axis,
+        int QuarterTurns);
 
     public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
@@ -118,6 +146,8 @@ public sealed class ShipBuilderScene
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
+        Console.WriteLine("Rotate: выбери группу, укажи ось X/Y/Z в панели и нажми ЛКМ для поворота на 90°.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
@@ -141,6 +171,25 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count;
     public bool HasClipboard => _clipboard is { Length: > 0 };
+    public int GhostPreviewCount => _ghostPreview.Count;
+    public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
+
+    public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
+    public BlockRotationAxis RotationAxis => _rotationAxis;
+
+    public void SetRotationAxis(BlockRotationAxis axis)
+    {
+        if (!Enum.IsDefined(axis))
+            return;
+        _rotationAxis = axis;
+        ActiveTool = ShipBuilderTool.Rotate;
+    }
+
+    public void SetBuilderTool(ShipBuilderTool tool)
+    {
+        if (Enum.IsDefined(tool))
+            ActiveTool = tool;
+    }
 
     public void SelectBlock(BlockDefinition definition)
     {
@@ -306,6 +355,7 @@ public sealed class ShipBuilderScene
         // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
+        UpdateGhostPreview(uiWantsMouse);
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
         if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
@@ -325,20 +375,52 @@ public sealed class ShipBuilderScene
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
-        bool placeClicked = Mode == ClientGameMode.Builder && input.ConsumePlaceClick();
-        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked && _targetStructure == Ship)
+        bool placeClicked = input.ConsumePlaceClick(out bool placeSelectGroup, out bool placeAddToSelection);
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked)
         {
-            if (_networkClient is not null)
-                _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
-            else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
-                PrintStats();
+            switch (ActiveTool)
+            {
+                case ShipBuilderTool.Place:
+                    if (_targetStructure == Ship)
+                    {
+                        if (_networkClient is not null)
+                            _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
+                        else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
+                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
+                            PrintStats();
+                    }
+                    break;
+
+                case ShipBuilderTool.Select:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    break;
+
+                case ShipBuilderTool.Remove:
+                    // Если выделение уже есть, удаляем его целиком. Иначе удаляем блок под курсором.
+                    if (_selectedBlocks.Count == 0)
+                        SelectTarget(placeSelectGroup, placeAddToSelection);
+                    RemoveSelection();
+                    break;
+
+                case ShipBuilderTool.Copy:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    CopySelection();
+                    break;
+
+                case ShipBuilderTool.Move:
+                    MoveSelection();
+                    break;
+
+                case ShipBuilderTool.Rotate:
+                    RotateSelection();
+                    break;
+            }
         }
 
         // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
         if (Mode == ClientGameMode.Gameplay)
         {
-            bool fire = input.ConsumePlaceClick() | input.ConsumeFire();
+            bool fire = placeClicked | input.ConsumeFire();
             if (fire)
                 Fire();
         }
@@ -365,6 +447,26 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (message.Accepted && _pendingMoves.Remove(message.RequestId, out PendingMove? pendingMove))
+                {
+                    if (!Ship.TryMoveBlocks(pendingMove.Sources, pendingMove.DeltaX, pendingMove.DeltaY, pendingMove.DeltaZ))
+                        Console.WriteLine("Ошибка локальной синхронизации: сервер принял перенос, но клиент не смог повторить его.");
+                }
+                else if (message.Accepted && _pendingRotations.Remove(message.RequestId, out PendingRotation? pendingRotation))
+                {
+                    if (!Ship.TryRotateBlocks(
+                        pendingRotation.Sources,
+                        pendingRotation.Pivot,
+                        pendingRotation.Axis,
+                        pendingRotation.QuarterTurns))
+                        Console.WriteLine("Ошибка локальной синхронизации: сервер принял поворот, но клиент не смог повторить его.");
+                }
+                else
+                {
+                    _pendingMoves.Remove(message.RequestId);
+                    _pendingRotations.Remove(message.RequestId);
+                }
+
                 if (!message.Accepted && message.RequestId == 0 && _pendingModeChange.HasValue)
                 {
                     _pendingModeChange = null;
@@ -635,6 +737,9 @@ public sealed class ShipBuilderScene
             });
         }
 
+        if (Mode == ClientGameMode.Builder)
+            AddGhostPreview(viewProjection, items);
+
         // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
         if (Mode == ClientGameMode.Gameplay)
         {
@@ -853,6 +958,198 @@ public sealed class ShipBuilderScene
         Console.WriteLine(_clipboard.Length == 0
             ? "В буфере нет копируемых блоков (ядро корабля копировать нельзя)."
             : $"Скопировано блоков: {_clipboard.Length}. Наведи прицел на грань и нажми Ctrl+V.");
+    }
+
+    private void UpdateGhostPreview(bool uiWantsMouse)
+    {
+        _ghostPreview.Clear();
+        _ghostPreviewValid = false;
+        if (Mode != ClientGameMode.Builder || uiWantsMouse)
+            return;
+
+        if (ActiveTool == ShipBuilderTool.Rotate)
+        {
+            if (_selectedBlocks.Count == 0)
+                return;
+
+            var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+            var rotateSources = _selectedBlocks.ToArray();
+            _ghostPreviewValid = Ship.CanRotateBlocks(rotateSources, pivot, _rotationAxis, 1);
+            foreach (var source in rotateSources)
+            {
+                if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
+                    continue;
+                Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+                if (!block.IsAir)
+                    _ghostPreview.Add((destination.X, destination.Y, destination.Z, block.Id));
+            }
+            return;
+        }
+
+        if (_targetStructure != Ship)
+            return;
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+
+        if (ActiveTool == ShipBuilderTool.Place)
+        {
+            _ghostPreviewValid = Ship.CanPlaceBlockAt(targetX, targetY, targetZ, SelectedBlock.Id);
+            _ghostPreview.Add((targetX, targetY, targetZ, SelectedBlock.Id));
+            return;
+        }
+
+        if (ActiveTool != ShipBuilderTool.Move || _selectedBlocks.Count == 0)
+            return;
+
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            return;
+
+        var sources = _selectedBlocks.ToArray();
+        _ghostPreviewValid = Ship.CanMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        foreach (var source in sources)
+        {
+            Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+            if (!block.IsAir)
+                _ghostPreview.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ, block.Id));
+        }
+    }
+
+    private void AddGhostPreview(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (_ghostPreview.Count == 0)
+            return;
+
+        Vector3 color = _ghostPreviewValid
+            ? new Vector3(0.18f, 0.95f, 0.42f)
+            : new Vector3(1f, 0.16f, 0.12f);
+        Matrix4x4 structureMatrix = Ship.WorldMatrix;
+        foreach (var ghost in _ghostPreview)
+        {
+            Matrix4x4 model = Matrix4x4.CreateTranslation(Ship.CellToLocal(ghost.X, ghost.Y, ghost.Z))
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(color, 0.34f),
+                LightTint = new Vector4(LightDirection, 0.12f),
+                MeshId = -1,
+            });
+        }
+    }
+
+    private void MoveSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
+            return;
+        }
+
+        if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+        {
+            Console.WriteLine("Для переноса наведи курсор на грань корабля.");
+            return;
+        }
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+        {
+            Console.WriteLine("Группа уже находится в выбранной позиции.");
+            return;
+        }
+
+        var sources = _selectedBlocks.ToArray();
+        bool queued;
+        if (_networkClient is not null)
+        {
+            queued = _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ, out long requestId);
+            if (queued)
+                _pendingMoves[requestId] = new PendingMove(sources, deltaX, deltaY, deltaZ);
+        }
+        else
+        {
+            queued = Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        }
+
+        if (queued)
+        {
+            _selectedBlocks.Clear();
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine($"Перенос группы отправлен: {sources.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ}).");
+        }
+        else
+        {
+            Console.WriteLine("Перенос отклонён: проверь свободное место и соединение всей конструкции с ядром.");
+        }
+    }
+
+    private void RotateSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
+            return;
+        }
+
+        var sources = _selectedBlocks.ToArray();
+        var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        var rotated = new List<(int X, int Y, int Z)>(sources.Length);
+        foreach (var source in sources)
+        {
+            if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
+            {
+                Console.WriteLine("Не удалось вычислить координаты поворота.");
+                return;
+            }
+            rotated.Add(destination);
+        }
+
+        bool accepted;
+        if (_networkClient is not null)
+        {
+            accepted = _networkClient.SendRotateBlocks(sources, pivot, _rotationAxis, 1, out long requestId);
+            if (accepted)
+                _pendingRotations[requestId] = new PendingRotation(sources, pivot, _rotationAxis, 1);
+        }
+        else
+        {
+            accepted = Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1);
+        }
+
+        if (!accepted)
+        {
+            Console.WriteLine("Поворот отклонён: проверь коллизии, границы сетки и связность корабля.");
+            return;
+        }
+
+        _selectedBlocks.Clear();
+        if (_networkClient is null)
+        {
+            foreach (var cell in rotated)
+                _selectedBlocks.Add(cell);
+            _selectionAnchor = pivot;
+            PrintStats();
+        }
+        else
+        {
+            // До подтверждения сервера не переносим выделение на новые координаты.
+            _selectedBlocks.Clear();
+        }
+
+        Console.WriteLine($"Поворот группы отправлен: {sources.Length} блок(ов), ось {_rotationAxis}, 90°.");
     }
 
     private void RemoveSelection()

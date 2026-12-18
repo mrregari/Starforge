@@ -215,6 +215,61 @@ public sealed class AdaptiveVoxelBlock
         return restored;
     }
 
+    /// <summary>Поворачивает локальную voxel-геометрию на целое число четверть-оборотов.</summary>
+    public void RotateQuarterTurns(BlockRotationAxis axis, int quarterTurns)
+    {
+        if (!Enum.IsDefined(axis) || quarterTurns is < -3 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(quarterTurns));
+        int turns = (quarterTurns % 4 + 4) % 4;
+        for (int i = 0; i < turns; i++)
+            _root = RotateNode(_root, axis);
+    }
+
+    private static Node RotateNode(Node node, BlockRotationAxis axis)
+    {
+        Vector3 min;
+        Vector3 size;
+        byte splitMask;
+        switch (axis)
+        {
+            case BlockRotationAxis.X:
+                min = new Vector3(node.Min.X, 1f - node.Min.Z - node.Size.Z, node.Min.Y);
+                size = new Vector3(node.Size.X, node.Size.Z, node.Size.Y);
+                splitMask = (byte)((node.SplitMask & 1) | ((node.SplitMask & 2) << 1) | ((node.SplitMask & 4) >> 1));
+                break;
+            case BlockRotationAxis.Y:
+                min = new Vector3(node.Min.Z, node.Min.Y, 1f - node.Min.X - node.Size.X);
+                size = new Vector3(node.Size.Z, node.Size.Y, node.Size.X);
+                splitMask = (byte)(((node.SplitMask & 1) << 2) | (node.SplitMask & 2) | ((node.SplitMask & 4) >> 2));
+                break;
+            case BlockRotationAxis.Z:
+                min = new Vector3(1f - node.Min.Y - node.Size.Y, node.Min.X, node.Min.Z);
+                size = new Vector3(node.Size.Y, node.Size.X, node.Size.Z);
+                splitMask = (byte)(((node.SplitMask & 1) << 1) | ((node.SplitMask & 2) >> 1) | (node.SplitMask & 4));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(axis));
+        }
+
+        var rotated = new Node(min, size, node.Depth, node.MaxIntegrity, node.Integrity)
+        {
+            Removed = node.Removed,
+            SplitMask = splitMask,
+        };
+        if (node.Children is not { } children)
+            return rotated;
+
+        rotated.Children = new Node[children.Length];
+        foreach (Node child in children)
+        {
+            Node rotatedChild = RotateNode(child, axis);
+            int childIndex = GetChildIndex(rotated, rotatedChild.Min + rotatedChild.Size * 0.5f);
+            rotated.Children[childIndex] = rotatedChild;
+        }
+
+        return rotated;
+    }
+
     private static AdaptiveVoxelNodeSnapshot CaptureNode(Node node) => new(
         node.Min, node.Size, node.Depth, node.MaxIntegrity, node.Integrity,
         node.Removed, node.SplitMask, node.Children?.Select(CaptureNode).ToArray());

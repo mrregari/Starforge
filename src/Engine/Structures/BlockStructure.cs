@@ -52,6 +52,7 @@ public class BlockStructure : SceneObject
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
+    private SubdivisionBudgetPool _subdivisionBudget;
 
     /// <param name="registry">Справочник типов блоков (из прототипов).</param>
     /// <param name="coreBlockId">Прототип ядра; по умолчанию берётся блок-ядро реестра.</param>
@@ -64,7 +65,7 @@ public class BlockStructure : SceneObject
         if (!float.IsFinite(minimumFragmentSize) || minimumFragmentSize <= 0f)
             throw new ArgumentOutOfRangeException(nameof(minimumFragmentSize));
         _minimumFragmentSize = minimumFragmentSize;
-        SubdivisionBudget = new SubdivisionBudgetPool(subdivisionBudgetCapacity);
+        _subdivisionBudget = new SubdivisionBudgetPool(subdivisionBudgetCapacity);
 
         var core = coreBlockId is null ? registry.DefaultCore : registry.Get(coreBlockId);
         if (!core.IsCore)
@@ -81,7 +82,7 @@ public class BlockStructure : SceneObject
     public BlockRegistry Registry { get; }
 
     /// <summary>Общий резерв подразделения всех блоков этой структуры.</summary>
-    public SubdivisionBudgetPool SubdivisionBudget { get; }
+    public SubdivisionBudgetPool SubdivisionBudget => _subdivisionBudget;
 
     public BlockWorld Grid { get; }
     public BlockSandbox Sandbox { get; }
@@ -104,6 +105,24 @@ public class BlockStructure : SceneObject
 
     /// <summary>Связан ли блок цепочкой соседних блоков с мостиком.</summary>
     public bool IsConnected(int x, int y, int z) => Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
+
+    /// <summary>Проверяет одиночное размещение блока без изменения структуры.</summary>
+    public bool CanPlaceBlockAt(int x, int y, int z, ushort blockId)
+    {
+        if (IsDestroyed || !Grid.IsInside(x, y, z) || !Grid.GetBlock(x, y, z).IsAir)
+            return false;
+
+        BlockDefinition? definition = Registry.Find(blockId);
+        if (definition is null || !definition.Buildable)
+            return false;
+
+        return (Grid.IsInside(x + 1, y, z) && IsConnected(x + 1, y, z))
+            || (Grid.IsInside(x - 1, y, z) && IsConnected(x - 1, y, z))
+            || (Grid.IsInside(x, y + 1, z) && IsConnected(x, y + 1, z))
+            || (Grid.IsInside(x, y - 1, z) && IsConnected(x, y - 1, z))
+            || (Grid.IsInside(x, y, z + 1) && IsConnected(x, y, z + 1))
+            || (Grid.IsInside(x, y, z - 1) && IsConnected(x, y, z - 1));
+    }
 
     /// <summary>
     /// Ставит блок заданного типа в ячейку (заменяя то, что там было) с полным здоровьем этого типа.
@@ -188,6 +207,427 @@ public class BlockStructure : SceneObject
     }
 
     /// <summary>
+    /// Проверяет перенос группы без мутации сетки: учитывает исходные/целевые ячейки
+    /// и проверяет связность всей конструкции от ядра.
+    /// </summary>
+    public bool CanMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (IsDestroyed || Stats.DisconnectedCount != 0 || sources.Count == 0
+            || sources.Count > MaximumBatchPlacementCount
+            || (deltaX == 0 && deltaY == 0 && deltaZ == 0))
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z) || source == Core
+                || !sourceSet.Add(source) || Grid.GetBlock(source.X, source.Y, source.Z).IsAir)
+                return false;
+
+            long x = (long)source.X + deltaX;
+            long y = (long)source.Y + deltaY;
+            long z = (long)source.Z + deltaZ;
+            if (x < 0 || x >= Grid.SizeX || y < 0 || y >= Grid.SizeY || z < 0 || z >= Grid.SizeZ)
+                return false;
+            destinationSet.Add(((int)x, (int)y, (int)z));
+        }
+
+        if (destinationSet.Count != sources.Count)
+            return false;
+
+        foreach (var destination in destinationSet)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+                return false;
+
+        bool IsOccupiedAfterMove(int x, int y, int z)
+        {
+            var cell = (x, y, z);
+            if (destinationSet.Contains(cell)) return true;
+            if (sourceSet.Contains(cell)) return false;
+            return !Grid.GetBlock(x, y, z).IsAir;
+        }
+
+        var visited = new HashSet<(int X, int Y, int Z)> { Core };
+        var pending = new Queue<(int X, int Y, int Z)>();
+        pending.Enqueue(Core);
+        while (pending.Count > 0)
+        {
+            var current = pending.Dequeue();
+            foreach (var offset in Neighbors)
+            {
+                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
+                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
+                    || !IsOccupiedAfterMove(next.Item1, next.Item2, next.Item3))
+                    continue;
+                visited.Add(next);
+                pending.Enqueue(next);
+            }
+        }
+
+        return visited.Count == Stats.BlockCount;
+    }
+
+    /// <summary>
+    /// Перемещает группу блоков как одну транзакцию. Сохраняет здоровье, параметры и деревья урона.
+    /// Если после переноса хотя бы один блок отсоединяется от ядра, исходная структура восстанавливается.
+    /// </summary>
+    public bool TryMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (!CanMoveBlocks(sources, deltaX, deltaY, deltaZ))
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        var moves = new List<(
+            int SourceX, int SourceY, int SourceZ,
+            int DestinationX, int DestinationY, int DestinationZ,
+            int SourceIndex, int DestinationIndex,
+            Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive)>(sources.Count);
+
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z)
+                || !sourceSet.Add(source)
+                || source == Core)
+                return false;
+
+            Block block = Grid.GetBlock(source.X, source.Y, source.Z);
+            if (block.IsAir)
+                return false;
+
+            int targetX = source.X + deltaX;
+            int targetY = source.Y + deltaY;
+            int targetZ = source.Z + deltaZ;
+            if (!Grid.IsInside(targetX, targetY, targetZ)
+                || !destinationSet.Add((targetX, targetY, targetZ)))
+                return false;
+
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            int destinationIndex = Index(targetX, targetY, targetZ);
+            _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+            _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+            moves.Add((
+                source.X, source.Y, source.Z,
+                targetX, targetY, targetZ,
+                sourceIndex, destinationIndex,
+                block, parameters, adaptive));
+        }
+
+        // Целевые ячейки могут пересекаться с исходной группой, но не с посторонними блоками.
+        foreach (var move in moves)
+        {
+            Block target = Grid.GetBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            if (!target.IsAir && !sourceSet.Contains((move.DestinationX, move.DestinationY, move.DestinationZ)))
+                return false;
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+            _blockParameters.Remove(move.SourceIndex);
+            _adaptiveBlocks.Remove(move.SourceIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.DestinationIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        if (Stats.DisconnectedCount == 0)
+            return true;
+
+        // Откат выполняется целиком: сначала очищаем назначения, затем восстанавливаем источники.
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            _blockParameters.Remove(move.DestinationIndex);
+            _adaptiveBlocks.Remove(move.DestinationIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.SourceX, move.SourceY, move.SourceZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.SourceIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        return false;
+    }
+
+    /// <summary>Проверяет поворот выбранной группы на 90-градусные шаги без изменения сетки.</summary>
+    public bool CanRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (IsDestroyed || Stats.DisconnectedCount != 0 || sources.Count == 0
+            || sources.Count > MaximumBatchPlacementCount
+            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3
+            || !sources.Contains(pivot))
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z) || source == Core
+                || !sourceSet.Add(source) || Grid.GetBlock(source.X, source.Y, source.Z).IsAir
+                || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination)
+                || !Grid.IsInside(destination.X, destination.Y, destination.Z)
+                || !destinationSet.Add(destination))
+                return false;
+        }
+
+        foreach (var destination in destinationSet)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+                return false;
+
+        bool IsOccupiedAfterRotation(int x, int y, int z)
+        {
+            var cell = (x, y, z);
+            if (destinationSet.Contains(cell)) return true;
+            if (sourceSet.Contains(cell)) return false;
+            return !Grid.GetBlock(x, y, z).IsAir;
+        }
+
+        var visited = new HashSet<(int X, int Y, int Z)> { Core };
+        var pending = new Queue<(int X, int Y, int Z)>();
+        pending.Enqueue(Core);
+        while (pending.Count > 0)
+        {
+            var current = pending.Dequeue();
+            foreach (var offset in Neighbors)
+            {
+                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
+                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
+                    || !IsOccupiedAfterRotation(next.Item1, next.Item2, next.Item3))
+                    continue;
+                visited.Add(next);
+                pending.Enqueue(next);
+            }
+        }
+
+        return visited.Count == Stats.BlockCount;
+    }
+
+    /// <summary>Преобразует координату ячейки поворотом вокруг целочисленного pivot.</summary>
+    public static bool TryGetRotatedCell(
+        (int X, int Y, int Z) source,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns,
+        out (int X, int Y, int Z) destination)
+    {
+        destination = default;
+        if (!Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3)
+            return false;
+
+        int x = source.X - pivot.X;
+        int y = source.Y - pivot.Y;
+        int z = source.Z - pivot.Z;
+        int turns = (quarterTurns % 4 + 4) % 4;
+        for (int i = 0; i < turns; i++)
+        {
+            (x, y, z) = axis switch
+            {
+                BlockRotationAxis.X => (x, -z, y),
+                BlockRotationAxis.Y => (z, y, -x),
+                BlockRotationAxis.Z => (-y, x, z),
+                _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+            };
+        }
+
+        destination = (pivot.X + x, pivot.Y + y, pivot.Z + z);
+        return true;
+    }
+
+    /// <summary>
+    /// Поворачивает группу атомарно. Сохраняет здоровье, пользовательские параметры,
+    /// quaternion-ориентацию и локальную геометрию adaptive voxel trees.
+    /// </summary>
+    public bool TryRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (!CanRotateBlocks(sources, pivot, axis, quarterTurns))
+            return false;
+
+        var moves = new List<(
+            int SourceX, int SourceY, int SourceZ,
+            int DestinationX, int DestinationY, int DestinationZ,
+            int SourceIndex, int DestinationIndex,
+            Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive,
+            bool HadOrientation, Quaternion PreviousOrientation,
+            BlockRotationAxis LocalAxis, int LocalTurns)>(sources.Count);
+
+        foreach (var source in sources)
+        {
+            if (!TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+                return false;
+
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            int destinationIndex = Index(destination.X, destination.Y, destination.Z);
+            _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+            _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+            bool hadOrientation = HasBlockOrientation(parameters);
+            Quaternion previousOrientation = ReadBlockOrientation(parameters);
+            (BlockRotationAxis localAxis, int localTurns) =
+                GetLocalRotation(previousOrientation, axis, quarterTurns);
+            moves.Add((
+                source.X, source.Y, source.Z,
+                destination.X, destination.Y, destination.Z,
+                sourceIndex, destinationIndex,
+                Grid.GetBlock(source.X, source.Y, source.Z),
+                parameters, adaptive, hadOrientation, previousOrientation,
+                localAxis, localTurns));
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+            _blockParameters.Remove(move.SourceIndex);
+            _adaptiveBlocks.Remove(move.SourceIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+            ParameterSet parameters = move.Parameters ?? new ParameterSet();
+            Quaternion delta = Quaternion.CreateFromAxisAngle(
+                axis switch
+                {
+                    BlockRotationAxis.X => Vector3.UnitX,
+                    BlockRotationAxis.Y => Vector3.UnitY,
+                    BlockRotationAxis.Z => Vector3.UnitZ,
+                    _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+                },
+                quarterTurns * (MathF.PI * 0.5f));
+            WriteBlockOrientation(parameters, Quaternion.Normalize(delta * move.PreviousOrientation));
+            _blockParameters[move.DestinationIndex] = parameters;
+
+            if (move.Adaptive is not null)
+            {
+                move.Adaptive.RotateQuarterTurns(move.LocalAxis, move.LocalTurns);
+                _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+            }
+        }
+
+        Recalculate();
+        if (Stats.DisconnectedCount == 0)
+            return true;
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            _blockParameters.Remove(move.DestinationIndex);
+            _adaptiveBlocks.Remove(move.DestinationIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.SourceX, move.SourceY, move.SourceZ, move.Block);
+            if (move.Parameters is not null)
+            {
+                if (move.HadOrientation)
+                    WriteBlockOrientation(move.Parameters, move.PreviousOrientation);
+                else
+                    RemoveBlockOrientation(move.Parameters);
+                _blockParameters[move.SourceIndex] = move.Parameters;
+            }
+            if (move.Adaptive is not null)
+            {
+                move.Adaptive.RotateQuarterTurns(move.LocalAxis, -move.LocalTurns);
+                _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
+            }
+        }
+
+        Recalculate();
+        return false;
+    }
+
+    private const string RotationXParameter = "builder.rotation.x";
+    private const string RotationYParameter = "builder.rotation.y";
+    private const string RotationZParameter = "builder.rotation.z";
+    private const string RotationWParameter = "builder.rotation.w";
+
+    private static bool HasBlockOrientation(ParameterSet? parameters) =>
+        parameters is not null
+        && parameters.TryGet(RotationXParameter, out var x) && x.Type == ParameterType.Number
+        && parameters.TryGet(RotationYParameter, out var y) && y.Type == ParameterType.Number
+        && parameters.TryGet(RotationZParameter, out var z) && z.Type == ParameterType.Number
+        && parameters.TryGet(RotationWParameter, out var w) && w.Type == ParameterType.Number;
+
+    private static Quaternion ReadBlockOrientation(ParameterSet? parameters)
+    {
+        if (!HasBlockOrientation(parameters))
+            return Quaternion.Identity;
+
+        var value = new Quaternion(
+            (float)parameters!.Get(RotationXParameter).AsNumber(),
+            (float)parameters.Get(RotationYParameter).AsNumber(),
+            (float)parameters.Get(RotationZParameter).AsNumber(),
+            (float)parameters.Get(RotationWParameter).AsNumber());
+        return !float.IsFinite(value.LengthSquared()) || value.LengthSquared() < 1e-8f
+            ? Quaternion.Identity
+            : Quaternion.Normalize(value);
+    }
+
+    private static void WriteBlockOrientation(ParameterSet parameters, Quaternion orientation)
+    {
+        orientation = Quaternion.Normalize(orientation);
+        parameters.Set(RotationXParameter, ParameterValue.Number(orientation.X));
+        parameters.Set(RotationYParameter, ParameterValue.Number(orientation.Y));
+        parameters.Set(RotationZParameter, ParameterValue.Number(orientation.Z));
+        parameters.Set(RotationWParameter, ParameterValue.Number(orientation.W));
+    }
+
+    private static void RemoveBlockOrientation(ParameterSet parameters)
+    {
+        parameters.Remove(RotationXParameter);
+        parameters.Remove(RotationYParameter);
+        parameters.Remove(RotationZParameter);
+        parameters.Remove(RotationWParameter);
+    }
+
+    private static (BlockRotationAxis Axis, int Turns) GetLocalRotation(
+        Quaternion currentOrientation,
+        BlockRotationAxis worldAxis,
+        int worldTurns)
+    {
+        Vector3 worldDirection = worldAxis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => throw new ArgumentOutOfRangeException(nameof(worldAxis)),
+        };
+        Vector3 localDirection = Vector3.Transform(worldDirection, Quaternion.Conjugate(currentOrientation));
+        if (MathF.Abs(localDirection.X) > 0.9f)
+            return (BlockRotationAxis.X, Math.Sign(localDirection.X) * worldTurns);
+        if (MathF.Abs(localDirection.Y) > 0.9f)
+            return (BlockRotationAxis.Y, Math.Sign(localDirection.Y) * worldTurns);
+        if (MathF.Abs(localDirection.Z) > 0.9f)
+            return (BlockRotationAxis.Z, Math.Sign(localDirection.Z) * worldTurns);
+        throw new InvalidOperationException("Поворот блока больше не соответствует осям строительной сетки.");
+    }
+
+    /// <summary>
     /// Replaces this structure's block layout with a validated copy of another structure.
     /// Used when a player leaves the private builder and deploys their ship into gameplay.
     /// Adaptive damage trees and per-block editor parameters are intentionally not copied:
@@ -223,8 +663,48 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
+        // Copy parameter sets so the private builder and live ship never share mutable state.
+        var parameterCopies = new Dictionary<int, ParameterSet>(source._blockParameters.Count);
+        foreach (var (index, sourceParameters) in source._blockParameters)
+        {
+            var copy = new ParameterSet();
+            foreach (string name in sourceParameters.Names)
+                if (sourceParameters.TryGet(name, out ParameterValue value))
+                    copy.Set(name, value);
+            parameterCopies.Add(index, copy);
+        }
+
+        var adaptiveSnapshots = source._adaptiveBlocks
+            .ToDictionary(pair => pair.Key, pair => pair.Value.CaptureSnapshot());
+        int requiredSubdivisionBudget = adaptiveSnapshots.Values.Sum(snapshot => CountSplitNodes(snapshot.Root));
+        if (requiredSubdivisionBudget > SubdivisionBudget.Capacity)
+            return false;
+
+        // Validate snapshots before touching the destination's shared pool.
+        foreach (var (index, snapshot) in adaptiveSnapshots)
+        {
+            int x = index % Grid.SizeX;
+            int y = index / Grid.SizeX % Grid.SizeY;
+            int z = index / (Grid.SizeX * Grid.SizeY);
+            BlockDefinition? definition = Registry.Find(source.Grid.GetBlock(x, y, z).Id);
+            if (definition is null)
+                return false;
+
+            try
+            {
+                _ = AdaptiveVoxelBlock.RestoreSnapshot(
+                    snapshot,
+                    expectedMaterial: new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth));
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
         _blockParameters.Clear();
         _adaptiveBlocks.Clear();
+        _subdivisionBudget = new SubdivisionBudgetPool(SubdivisionBudget.Capacity);
         IsDestroyed = false;
 
         for (int z = 0; z < Grid.SizeZ; z++)
@@ -232,8 +712,32 @@ public class BlockStructure : SceneObject
         for (int x = 0; x < Grid.SizeX; x++)
             Grid.SetBlock(x, y, z, source.Grid.GetBlock(x, y, z));
 
+        foreach (var (index, parameters) in parameterCopies)
+            _blockParameters[index] = parameters;
+
+        foreach (var (index, snapshot) in adaptiveSnapshots)
+        {
+            int x = index % Grid.SizeX;
+            int y = index / Grid.SizeX % Grid.SizeY;
+            int z = index / (Grid.SizeX * Grid.SizeY);
+            BlockDefinition definition = Registry.Find(Grid.GetBlock(x, y, z).Id)!;
+            var material = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
+            _adaptiveBlocks[index] = AdaptiveVoxelBlock.RestoreSnapshot(snapshot, SubdivisionBudget, material);
+        }
+
         Recalculate();
         return Stats.DisconnectedCount == 0 && !Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir;
+    }
+
+    private static int CountSplitNodes(AdaptiveVoxelNodeSnapshot node)
+    {
+        if (node.Children is not { Length: > 0 } children)
+            return 0;
+
+        int count = 1;
+        foreach (AdaptiveVoxelNodeSnapshot child in children)
+            count += CountSplitNodes(child);
+        return count;
     }
 
     /// <summary>

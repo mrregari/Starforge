@@ -235,6 +235,26 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.MoveBlocks)
+                {
+                    ClientBlockMoveCommand? move = JsonSerializer.Deserialize<ClientBlockMoveCommand>(line, JsonOptions);
+                    if (move is null)
+                        break;
+
+                    await ProcessMoveCommandAsync(connection, move, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.RotateBlocks)
+                {
+                    ClientBlockRotateCommand? rotate = JsonSerializer.Deserialize<ClientBlockRotateCommand>(line, JsonOptions);
+                    if (rotate is null)
+                        break;
+
+                    await ProcessRotateCommandAsync(connection, rotate, serverToken);
+                    continue;
+                }
+
                 ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
                 if (command is null)
                     break;
@@ -582,6 +602,97 @@ public sealed class TcpGameServer(
         // Реплицируем пакетную операцию только владельцу его личной песочницы.
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMoveCommandAsync(
+        ClientConnection sender,
+        ClientBlockMoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Перенос доступен только в строительном пространстве.";
+        bool accepted = false;
+        if (sender.IsBuilderMode)
+            accepted = TryExecuteMoveCommand(sender.BuilderWorld, command, out message);
+        if (accepted)
+            sender.Revision++;
+
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
+
+        await sender.SendAsync(result, cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteMoveCommand(
+        BlockStructure world,
+        ClientBlockMoveCommand command,
+        out string message)
+    {
+        message = "Некорректная команда переноса.";
+        if (!command.IsValid || command.Sources is null)
+            return false;
+
+        var sources = command.Sources
+            .Select(cell => (cell.X, cell.Y, cell.Z))
+            .ToArray();
+        if (!world.TryMoveBlocks(sources, command.DeltaX, command.DeltaY, command.DeltaZ))
+        {
+            message = "Перенос отклонён: исходные блоки должны существовать, цель — быть свободной, а весь корабль — оставаться связанным с ядром.";
+            return false;
+        }
+
+        message = $"Перемещено блоков: {sources.Length}.";
+        return true;
+    }
+
+    private async Task ProcessRotateCommandAsync(
+        ClientConnection sender,
+        ClientBlockRotateCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Поворот доступен только в строительном пространстве.";
+        bool accepted = false;
+        if (sender.IsBuilderMode)
+            accepted = TryExecuteRotateCommand(sender.BuilderWorld, command, out message);
+        if (accepted)
+            sender.Revision++;
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteRotateCommand(
+        BlockStructure world,
+        ClientBlockRotateCommand command,
+        out string message)
+    {
+        message = "Некорректная команда поворота.";
+        if (!command.IsValid || command.Sources is null)
+            return false;
+
+        var sources = command.Sources
+            .Select(cell => (cell.X, cell.Y, cell.Z))
+            .ToArray();
+        var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
+        if (!world.TryRotateBlocks(sources, pivot, command.Axis, command.QuarterTurns))
+        {
+            message = "Поворот отклонён: проверь границы сетки, свободное место и связность корабля с ядром.";
+            return false;
+        }
+
+        message = $"Повернуто блоков: {sources.Length} ({command.Axis}, {command.QuarterTurns * 90}°).";
+        return true;
     }
 
     private bool TryExecuteBatchCommand(
