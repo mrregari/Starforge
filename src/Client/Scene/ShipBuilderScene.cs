@@ -220,16 +220,20 @@ public sealed class ShipBuilderScene
         // Луч из центра экрана определяет блок под курсором-прицелом.
         FindTarget();
 
-        if (Mode == ClientGameMode.Builder && input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection))
+        bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
+        if (Mode == ClientGameMode.Builder && selectClicked)
             SelectTarget(selectGroup, addToSelection);
 
-        if (Mode == ClientGameMode.Builder && input.ConsumeCopySelection())
+        bool copyClicked = input.ConsumeCopySelection();
+        if (Mode == ClientGameMode.Builder && copyClicked)
             CopySelection();
 
-        if (Mode == ClientGameMode.Builder && input.ConsumeRemoveClick())
+        bool removeClicked = input.ConsumeRemoveClick();
+        if (Mode == ClientGameMode.Builder && removeClicked)
             RemoveSelection();
 
-        if (Mode == ClientGameMode.Builder && input.ConsumePasteSelection())
+        bool pasteClicked = input.ConsumePasteSelection();
+        if (Mode == ClientGameMode.Builder && pasteClicked)
             PasteSelection();
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
@@ -752,7 +756,11 @@ public sealed class ShipBuilderScene
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
-        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlock(structure, hit.X, hit.Y, hit.Z, ShotDamage);
+        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlockFromRay(
+            structure, Camera.Position, Camera.Forward, Reach, ShotDamage, out var damagedHit);
+        if (outcome != DamageOutcome.None)
+            hit = damagedHit;
+
         switch (outcome)
         {
             case DamageOutcome.Damaged:
