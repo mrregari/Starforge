@@ -106,65 +106,56 @@ public readonly record struct BlockInstanceGeometry
         {
             other.Dimensions.X * 0.5f, other.Dimensions.Y * 0.5f, other.Dimensions.Z * 0.5f
         };
-        Span<float> rotation = stackalloc float[9];
-        Span<float> absRotation = stackalloc float[9];
-        Span<float> translation = stackalloc float[3];
 
         Vector3 centerDelta = other.Center - Center;
-        for (int i = 0; i < 3; i++)
-        {
-            translation[i] = Vector3.Dot(centerDelta, axesA[i]);
-            for (int j = 0; j < 3; j++)
-            {
-                float dot = Vector3.Dot(axesA[i], axesB[j]);
-                rotation[i * 3 + j] = dot;
-                absRotation[i * 3 + j] = MathF.Abs(dot) + 1e-6f;
-            }
-        }
 
-        // Три оси первого блока.
+        // Три оси каждого блока.
         for (int i = 0; i < 3; i++)
         {
-            float radiusB = 0f;
-            for (int j = 0; j < 3; j++)
-                radiusB += halfB[j] * absRotation[i * 3 + j];
-            if (MathF.Abs(translation[i]) >= halfA[i] + radiusB - tolerance)
+            if (IsSeparatingAxis(axesA[i], centerDelta, axesA, halfA, axesB, halfB, tolerance)
+                || IsSeparatingAxis(axesB[i], centerDelta, axesA, halfA, axesB, halfB, tolerance))
                 return false;
         }
 
-        // Три оси второго блока.
-        for (int j = 0; j < 3; j++)
-        {
-            float radiusA = 0f;
-            float distance = MathF.Abs(Vector3.Dot(centerDelta, axesB[j]));
-            for (int i = 0; i < 3; i++)
-                radiusA += halfA[i] * absRotation[i * 3 + j];
-            if (distance >= radiusA + halfB[j] - tolerance)
-                return false;
-        }
-
-        // Девять попарных векторных произведений осей.
+        // Девять попарных векторных произведений осей. Параллельные оси пропускаются.
         for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
         {
-            int i1 = (i + 1) % 3;
-            int i2 = (i + 2) % 3;
-            int j1 = (j + 1) % 3;
-            int j2 = (j + 2) % 3;
+            Vector3 cross = Vector3.Cross(axesA[i], axesB[j]);
+            if (cross.LengthSquared() < 1e-12f)
+                continue;
 
-            float radiusA = halfA[i1] * absRotation[i2 * 3 + j]
-                + halfA[i2] * absRotation[i1 * 3 + j];
-            float radiusB = halfB[j1] * absRotation[i * 3 + j2]
-                + halfB[j2] * absRotation[i * 3 + j1];
-            float distance = MathF.Abs(
-                translation[i2] * rotation[i1 * 3 + j]
-                - translation[i1] * rotation[i2 * 3 + j]);
-
-            if (distance >= radiusA + radiusB - tolerance)
+            if (IsSeparatingAxis(cross, centerDelta, axesA, halfA, axesB, halfB, tolerance))
                 return false;
         }
 
         return true;
+    }
+
+    private static bool IsSeparatingAxis(
+        Vector3 axis,
+        Vector3 centerDelta,
+        ReadOnlySpan<Vector3> axesA,
+        ReadOnlySpan<float> halfA,
+        ReadOnlySpan<Vector3> axesB,
+        ReadOnlySpan<float> halfB,
+        float tolerance)
+    {
+        float lengthSquared = axis.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-12f)
+            return false;
+
+        axis /= MathF.Sqrt(lengthSquared);
+        float radiusA = 0f;
+        float radiusB = 0f;
+        for (int i = 0; i < 3; i++)
+        {
+            radiusA += halfA[i] * MathF.Abs(Vector3.Dot(axis, axesA[i]));
+            radiusB += halfB[i] * MathF.Abs(Vector3.Dot(axis, axesB[i]));
+        }
+
+        float distance = MathF.Abs(Vector3.Dot(centerDelta, axis));
+        return distance >= radiusA + radiusB - tolerance;
     }
 
     private void EnsureValid()
