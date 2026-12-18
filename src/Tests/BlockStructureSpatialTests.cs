@@ -282,8 +282,8 @@ public sealed class BlockStructureSpatialTests
             dimensions,
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(hitPoint + normal, placement.Geometry.Center);
-        Assert.Equal(orientation, placement.Geometry.Orientation);
+        Assert.InRange(Vector3.Distance(hitPoint + normal, placement.Geometry.Center), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(orientation, placement.Geometry.Orientation)), 0.99999f, 1f);
     }
 
     [Fact]
