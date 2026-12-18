@@ -45,6 +45,7 @@ public class BlockStructure : SceneObject
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
+    private long _geometryRevision;
 
     /// <param name="registry">Справочник типов блоков (из прототипов).</param>
     /// <param name="coreBlockId">Прототип ядра; по умолчанию берётся блок-ядро реестра.</param>
@@ -83,6 +84,9 @@ public class BlockStructure : SceneObject
     public (int X, int Y, int Z) Core { get; }
 
     public StructureStats Stats { get; private set; }
+
+    /// <summary>Increments whenever block geometry changes; used by client mesh caches.</summary>
+    public long GeometryRevision => _geometryRevision;
 
     /// <summary>true, если мостик разрушен. Такая структура больше не принимает новые блоки.</summary>
     public bool IsDestroyed { get; private set; }
@@ -141,7 +145,10 @@ public class BlockStructure : SceneObject
             _adaptiveBlocks[index] = adaptive;
         }
 
-        return adaptive.TrySplitAt(normalizedPoint);
+        bool split = adaptive.TrySplitAt(normalizedPoint);
+        if (split)
+            _geometryRevision++;
+        return split;
     }
 
     /// <summary>Получает адаптивную геометрию блока для рендера, коллизий и отладки.</summary>
@@ -414,6 +421,7 @@ public class BlockStructure : SceneObject
     /// <summary>Пересчитывает связность с мостиком, массу, центр масс и здоровье. Вызывается после каждой правки.</summary>
     private void Recalculate()
     {
+        _geometryRevision++;
         // Обход в ширину от мостика по соседним занятым ячейкам. Если мостик разрушен, связанных блоков нет.
         Array.Clear(_connected);
         if (!Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir)
