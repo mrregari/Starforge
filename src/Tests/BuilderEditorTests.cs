@@ -192,6 +192,33 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void BlockStructure_ReplaceContentsFromCopiesOnlyValidConnectedShip()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var builder = new BlockStructure("builder", 7, 7, 7, registry);
+        var gameplay = new BlockStructure("gameplay", 7, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+
+        Assert.True(builder.TryPlaceBlocks([
+            (4, 3, 3, hull),
+            (5, 3, 3, hull),
+        ]));
+        Assert.True(gameplay.PlaceBlockAt(2, 3, 3, hull));
+
+        Assert.True(gameplay.TryReplaceContentsFrom(builder));
+        Assert.Equal(builder.Stats.BlockCount, gameplay.Stats.BlockCount);
+        Assert.True(gameplay.Grid.GetBlock(4, 3, 3).Id == hull);
+        Assert.True(gameplay.Grid.GetBlock(2, 3, 3).IsAir);
+        Assert.Equal(0, gameplay.Stats.DisconnectedCount);
+
+        // A disconnected builder layout must never partially overwrite the live ship.
+        Assert.True(builder.PlaceBlockAt(0, 0, 0, hull));
+        int previousGameplayCount = gameplay.Stats.BlockCount;
+        Assert.False(gameplay.TryReplaceContentsFrom(builder));
+        Assert.Equal(previousGameplayCount, gameplay.Stats.BlockCount);
+    }
+
+    [Fact]
     public void RemoteShipState_RoundTripsInsideEntitySnapshot()
     {
         var remoteShip = new RemoteShipState(
