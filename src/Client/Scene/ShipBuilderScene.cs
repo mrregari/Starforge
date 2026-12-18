@@ -260,7 +260,8 @@ public sealed class ShipBuilderScene
 
     public bool TrySetSpatialPlacementDimensions(Vector3 dimensions)
     {
-        if (!BlockDimensions.TryCreate(dimensions, out _))
+        if (!SelectedBlock.AllowsSize(dimensions)
+            || !BlockDimensions.TryCreate(dimensions, out _))
             return false;
 
         _spatialPlacementDimensions = dimensions;
