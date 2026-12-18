@@ -352,4 +352,41 @@ public sealed class AdaptiveVoxelFractureTests
         Assert.Equal(0, pool.Remaining);
         Assert.Equal(2, pool.Consumed);
     }
+    [Fact]
+    public void CollisionQuery_IgnoresDestroyedFragmentAndFindsSurvivingMaterial()
+    {
+        var block = new AdaptiveVoxelBlock(
+            Vector3.One,
+            StandardMaterial,
+            maximumDepth: 1,
+            minimumFragmentSize: 0.5f);
+
+        block.ApplyDamage(new Vector3(0.1f), 20f);
+
+        Assert.False(AdaptiveVoxelCollision.IntersectsAabb(
+            block,
+            new Vector3(0.05f),
+            new Vector3(0.2f),
+            out _));
+
+        Assert.True(AdaptiveVoxelCollision.IntersectsAabb(
+            block,
+            new Vector3(0.7f),
+            new Vector3(0.9f),
+            out VoxelLeaf overlappingLeaf));
+        Assert.True(overlappingLeaf.Integrity > 0f);
+    }
+
+    [Fact]
+    public void CollisionQuery_RejectsInvalidBounds()
+    {
+        var block = new AdaptiveVoxelBlock(Vector3.One, StandardMaterial);
+
+        Assert.False(AdaptiveVoxelCollision.IntersectsAabb(
+            block,
+            new Vector3(0.8f),
+            new Vector3(0.2f),
+            out _));
+    }
+
 }
