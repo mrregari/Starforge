@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Engine.Entities;
 using Engine.Prototypes;
+using Engine.World;
 using GameShared.Components;
 
 namespace GameShared.Content;
@@ -46,8 +47,18 @@ public static class GameComponentFactories
         bool buildable = reader.Boolean("buildable", true);
         Vector3 color = reader.ReadVector3("color", new Vector3(0.8f, 0.8f, 0.8f));
         int sortOrder = reader.Int32("sortOrder", 100);
+        bool canResize = reader.Boolean("canResize", true);
+        Vector3 defaultMinSize = canResize
+            ? new Vector3(BlockDimensions.MinimumSupportedDimension)
+            : Vector3.One;
+        Vector3 defaultMaxSize = canResize
+            ? new Vector3(BlockDimensions.MaximumSupportedDimension)
+            : Vector3.One;
+        Vector3 minSize = reader.ReadVector3("minSize", defaultMinSize);
+        Vector3 maxSize = reader.ReadVector3("maxSize", defaultMaxSize);
         reader.ThrowIfUnknown();
-        return new ShipBlockComponent(mass, maxHealth, isCore, buildable, color, sortOrder);
+        return new ShipBlockComponent(
+            mass, maxHealth, isCore, buildable, color, sortOrder, canResize, minSize, maxSize);
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)
