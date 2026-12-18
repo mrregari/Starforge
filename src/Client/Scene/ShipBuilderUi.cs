@@ -93,6 +93,14 @@ public static class ShipBuilderUi
                 scene.SetBuilderTool(ShipBuilderTool.Copy);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Move ? "> " : "")}MOVE"))
                 scene.SetBuilderTool(ShipBuilderTool.Move);
+            ImGui.Separator();
+            ImGui.Text("ROTATE SELECTED GROUP 90°"u8);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
+                scene.SetRotationAxis(BlockRotationAxis.X);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
+                scene.SetRotationAxis(BlockRotationAxis.Y);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
+                scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
             ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
             ImGui.Text("RMB ORBIT  |  WHEEL ZOOM  |  CTRL+V PASTE  |  DELETE REMOVE"u8);

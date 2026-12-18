@@ -374,14 +374,12 @@ public class BlockStructure : SceneObject
         ArgumentNullException.ThrowIfNull(sources);
         if (IsDestroyed || Stats.DisconnectedCount != 0 || sources.Count == 0
             || sources.Count > MaximumBatchPlacementCount
-            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3)
+            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3
+            || !sources.Contains(pivot))
             return false;
 
         var sourceSet = new HashSet<(int X, int Y, int Z)>();
         var destinationSet = new HashSet<(int X, int Y, int Z)>();
-        if (!sources.Contains(pivot))
-            return false;
-
         foreach (var source in sources)
         {
             if (!Grid.IsInside(source.X, source.Y, source.Z) || source == Core
@@ -456,8 +454,8 @@ public class BlockStructure : SceneObject
     }
 
     /// <summary>
-    /// Поворачивает группу атомарно. Сохраняет здоровье, параметры и adaptive voxel trees,
-    /// включая их локальную геометрию и четверть-поворот ориентации блока.
+    /// Поворачивает группу атомарно. Сохраняет здоровье, пользовательские параметры,
+    /// quaternion-ориентацию и локальную геометрию adaptive voxel trees.
     /// </summary>
     public bool TryRotateBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,
@@ -474,7 +472,8 @@ public class BlockStructure : SceneObject
             int DestinationX, int DestinationY, int DestinationZ,
             int SourceIndex, int DestinationIndex,
             Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive,
-            bool HadOrientation, ParameterValue PreviousOrientation)>(sources.Count);
+            bool HadOrientation, Quaternion PreviousOrientation,
+            BlockRotationAxis LocalAxis, int LocalTurns)>(sources.Count);
 
         foreach (var source in sources)
         {
@@ -485,18 +484,17 @@ public class BlockStructure : SceneObject
             int destinationIndex = Index(destination.X, destination.Y, destination.Z);
             _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
             _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
-            bool hadOrientation = parameters is not null
-                && parameters.TryGet("builder.rotation", out ParameterValue previousOrientation)
-                && previousOrientation.Type == ParameterType.Vector3;
-            ParameterValue storedOrientation = hadOrientation
-                ? parameters!.Get("builder.rotation")
-                : ParameterValue.Vector(Vector3.Zero);
+            bool hadOrientation = HasBlockOrientation(parameters);
+            Quaternion previousOrientation = ReadBlockOrientation(parameters);
+            (BlockRotationAxis localAxis, int localTurns) =
+                GetLocalRotation(previousOrientation, axis, quarterTurns);
             moves.Add((
                 source.X, source.Y, source.Z,
                 destination.X, destination.Y, destination.Z,
                 sourceIndex, destinationIndex,
                 Grid.GetBlock(source.X, source.Y, source.Z),
-                parameters, adaptive, hadOrientation, storedOrientation));
+                parameters, adaptive, hadOrientation, previousOrientation,
+                localAxis, localTurns));
         }
 
         foreach (var move in moves)
@@ -509,27 +507,22 @@ public class BlockStructure : SceneObject
         foreach (var move in moves)
         {
             Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
-            if (move.Parameters is not null)
-            {
-                Vector3 orientation = move.HadOrientation
-                    ? move.PreviousOrientation.AsVector()
-                    : Vector3.Zero;
-                Vector3 axisRotation = axis switch
+            ParameterSet parameters = move.Parameters ?? new ParameterSet();
+            Quaternion delta = Quaternion.CreateFromAxisAngle(
+                axis switch
                 {
-                    BlockRotationAxis.X => new Vector3(quarterTurns, 0f, 0f),
-                    BlockRotationAxis.Y => new Vector3(0f, quarterTurns, 0f),
-                    BlockRotationAxis.Z => new Vector3(0f, 0f, quarterTurns),
-                    _ => Vector3.Zero,
-                };
-                move.Parameters.Set("builder.rotation", ParameterValue.Vector(new Vector3(
-                    NormalizeQuarterTurns(orientation.X + axisRotation.X),
-                    NormalizeQuarterTurns(orientation.Y + axisRotation.Y),
-                    NormalizeQuarterTurns(orientation.Z + axisRotation.Z))));
-                _blockParameters[move.DestinationIndex] = move.Parameters;
-            }
+                    BlockRotationAxis.X => Vector3.UnitX,
+                    BlockRotationAxis.Y => Vector3.UnitY,
+                    BlockRotationAxis.Z => Vector3.UnitZ,
+                    _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+                },
+                quarterTurns * (MathF.PI * 0.5f));
+            WriteBlockOrientation(parameters, Quaternion.Normalize(delta * move.PreviousOrientation));
+            _blockParameters[move.DestinationIndex] = parameters;
+
             if (move.Adaptive is not null)
             {
-                move.Adaptive.RotateQuarterTurns(axis, quarterTurns);
+                move.Adaptive.RotateQuarterTurns(move.LocalAxis, move.LocalTurns);
                 _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
             }
         }
@@ -551,14 +544,14 @@ public class BlockStructure : SceneObject
             if (move.Parameters is not null)
             {
                 if (move.HadOrientation)
-                    move.Parameters.Set("builder.rotation", move.PreviousOrientation);
+                    WriteBlockOrientation(move.Parameters, move.PreviousOrientation);
                 else
-                    move.Parameters.Remove("builder.rotation");
+                    RemoveBlockOrientation(move.Parameters);
                 _blockParameters[move.SourceIndex] = move.Parameters;
             }
             if (move.Adaptive is not null)
             {
-                move.Adaptive.RotateQuarterTurns(axis, -quarterTurns);
+                move.Adaptive.RotateQuarterTurns(move.LocalAxis, -move.LocalTurns);
                 _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
             }
         }
@@ -567,10 +560,70 @@ public class BlockStructure : SceneObject
         return false;
     }
 
-    private static float NormalizeQuarterTurns(float turns)
+    private const string RotationXParameter = "builder.rotation.x";
+    private const string RotationYParameter = "builder.rotation.y";
+    private const string RotationZParameter = "builder.rotation.z";
+    private const string RotationWParameter = "builder.rotation.w";
+
+    private static bool HasBlockOrientation(ParameterSet? parameters) =>
+        parameters is not null
+        && parameters.TryGet(RotationXParameter, out var x) && x.Type == ParameterType.Number
+        && parameters.TryGet(RotationYParameter, out var y) && y.Type == ParameterType.Number
+        && parameters.TryGet(RotationZParameter, out var z) && z.Type == ParameterType.Number
+        && parameters.TryGet(RotationWParameter, out var w) && w.Type == ParameterType.Number;
+
+    private static Quaternion ReadBlockOrientation(ParameterSet? parameters)
     {
-        int normalized = ((int)MathF.Round(turns) % 4 + 4) % 4;
-        return normalized;
+        if (!HasBlockOrientation(parameters))
+            return Quaternion.Identity;
+
+        var value = new Quaternion(
+            (float)parameters!.Get(RotationXParameter).AsNumber(),
+            (float)parameters.Get(RotationYParameter).AsNumber(),
+            (float)parameters.Get(RotationZParameter).AsNumber(),
+            (float)parameters.Get(RotationWParameter).AsNumber());
+        return !float.IsFinite(value.LengthSquared()) || value.LengthSquared() < 1e-8f
+            ? Quaternion.Identity
+            : Quaternion.Normalize(value);
+    }
+
+    private static void WriteBlockOrientation(ParameterSet parameters, Quaternion orientation)
+    {
+        orientation = Quaternion.Normalize(orientation);
+        parameters.Set(RotationXParameter, ParameterValue.Number(orientation.X));
+        parameters.Set(RotationYParameter, ParameterValue.Number(orientation.Y));
+        parameters.Set(RotationZParameter, ParameterValue.Number(orientation.Z));
+        parameters.Set(RotationWParameter, ParameterValue.Number(orientation.W));
+    }
+
+    private static void RemoveBlockOrientation(ParameterSet parameters)
+    {
+        parameters.Remove(RotationXParameter);
+        parameters.Remove(RotationYParameter);
+        parameters.Remove(RotationZParameter);
+        parameters.Remove(RotationWParameter);
+    }
+
+    private static (BlockRotationAxis Axis, int Turns) GetLocalRotation(
+        Quaternion currentOrientation,
+        BlockRotationAxis worldAxis,
+        int worldTurns)
+    {
+        Vector3 worldDirection = worldAxis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => throw new ArgumentOutOfRangeException(nameof(worldAxis)),
+        };
+        Vector3 localDirection = Vector3.Transform(worldDirection, Quaternion.Conjugate(currentOrientation));
+        if (MathF.Abs(localDirection.X) > 0.9f)
+            return (BlockRotationAxis.X, Math.Sign(localDirection.X) * worldTurns);
+        if (MathF.Abs(localDirection.Y) > 0.9f)
+            return (BlockRotationAxis.Y, Math.Sign(localDirection.Y) * worldTurns);
+        if (MathF.Abs(localDirection.Z) > 0.9f)
+            return (BlockRotationAxis.Z, Math.Sign(localDirection.Z) * worldTurns);
+        throw new InvalidOperationException("Поворот блока больше не соответствует осям строительной сетки.");
     }
 
     /// <summary>

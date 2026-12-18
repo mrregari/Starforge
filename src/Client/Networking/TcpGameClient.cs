@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Networking;
 

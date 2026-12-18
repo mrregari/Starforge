@@ -371,4 +371,107 @@ public sealed class BuilderEditorTests
         Assert.False(structure.CanMoveBlocks([(6, 3, 3)], 0, 1, 0));
         Assert.False(structure.CanMoveBlocks([(6, 3, 3)], -20, 0, 0));
     }
+    [Fact]
+    public void BlockStructure_RotateBlocks_RotatesGroupAndPreservesBlockState()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 9, 9, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        Assert.True(structure.TryPlaceBlocks([
+            (5, 4, 4, hull),
+            (6, 4, 4, hull),
+        ]));
+        Assert.True(structure.SetBlockParameter(6, 4, 4, "test.flag", ParameterValue.Boolean(true)));
+        Assert.True(structure.TrySubdivideBlockAt(6, 4, 4, new Vector3(0.25f, 0.75f, 0.5f)));
+
+        var sources = new[] { (5, 4, 4), (6, 4, 4) };
+        var pivot = (5, 4, 4);
+        Assert.True(structure.CanRotateBlocks(sources, pivot, BlockRotationAxis.Z, 1));
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 4, 4).Id); // preview is non-mutating
+        Assert.True(structure.TryRotateBlocks(sources, pivot, BlockRotationAxis.Z, 1));
+
+        Assert.True(structure.Grid.GetBlock(6, 4, 4).IsAir);
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 5, 4).Id);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+        Assert.True(structure.TryGetBlockParameters(5, 5, 4, out ParameterSet parameters));
+        Assert.True(parameters.Get("test.flag").AsBoolean());
+
+        Quaternion rotation = new(
+            (float)parameters.Get("builder.rotation.x").AsNumber(),
+            (float)parameters.Get("builder.rotation.y").AsNumber(),
+            (float)parameters.Get("builder.rotation.z").AsNumber(),
+            (float)parameters.Get("builder.rotation.w").AsNumber());
+        Assert.InRange(MathF.Abs(rotation.Length() - 1f), 0f, 0.0001f);
+        Assert.InRange(MathF.Abs(rotation.Z), 0.70f, 0.71f);
+        Assert.InRange(MathF.Abs(rotation.W), 0.70f, 0.71f);
+
+        Assert.True(structure.TryGetAdaptiveBlock(5, 5, 4, out AdaptiveVoxelBlock adaptive));
+        AdaptiveVoxelBlockSnapshot snapshot = adaptive.CaptureSnapshot();
+        Assert.NotNull(snapshot.Root.Children);
+        Assert.Contains(snapshot.Root.Children!, child =>
+            child.Min == new Vector3(0.5f, 0f, 0f)
+            && child.Size == new Vector3(0.5f));
+    }
+
+    [Fact]
+    public void BlockStructure_RotateBlocks_RejectsCollisionWithoutMutation()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 9, 9, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        Assert.True(structure.TryPlaceBlocks([
+            (5, 4, 4, hull),
+            (6, 4, 4, hull),
+            (5, 5, 4, hull),
+        ]));
+
+        var sources = new[] { (5, 4, 4), (6, 4, 4) };
+        Assert.False(structure.CanRotateBlocks(sources, (5, 4, 4), BlockRotationAxis.Z, 1));
+        Assert.False(structure.TryRotateBlocks(sources, (5, 4, 4), BlockRotationAxis.Z, 1));
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 4, 4).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 4, 4).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(5, 5, 4).Id);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void BlockStructure_TryGetRotatedCell_HandlesAllAxesAndInverseTurns()
+    {
+        var pivot = (10, 10, 10);
+        var source = (11, 10, 10);
+
+        Assert.True(BlockStructure.TryGetRotatedCell(source, pivot, BlockRotationAxis.Z, 1, out var aroundZ));
+        Assert.Equal((10, 11, 10), aroundZ);
+        Assert.True(BlockStructure.TryGetRotatedCell(source, pivot, BlockRotationAxis.Y, 1, out var aroundY));
+        Assert.Equal((10, 10, 9), aroundY);
+        Assert.True(BlockStructure.TryGetRotatedCell(source, pivot, BlockRotationAxis.X, 1, out var aroundX));
+        Assert.Equal((11, 10, 10), aroundX);
+        Assert.True(BlockStructure.TryGetRotatedCell(source, pivot, BlockRotationAxis.Z, -1, out var inverse));
+        Assert.Equal((10, 9, 10), inverse);
+        Assert.False(BlockStructure.TryGetRotatedCell(source, pivot, BlockRotationAxis.Z, 0, out _));
+    }
+
+    [Fact]
+    public void ClientBlockRotateCommand_ValidatesAndRoundTrips()
+    {
+        var message = new ClientBlockRotateCommand(
+            NetworkMessageTypes.RotateBlocks,
+            51,
+            [new BlockCell(5, 4, 4), new BlockCell(6, 4, 4)],
+            new BlockCell(5, 4, 4),
+            BlockRotationAxis.Z,
+            1);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ClientBlockRotateCommand restored = JsonSerializer.Deserialize<ClientBlockRotateCommand>(json, options)!;
+
+        Assert.True(restored.IsValid);
+        Assert.Equal(message, restored);
+        Assert.False((message with { RequestId = 0 }).IsValid);
+        Assert.False((message with { QuarterTurns = 0 }).IsValid);
+        Assert.False((message with { Pivot = new BlockCell(0, 0, 0) }).IsValid);
+        Assert.False((message with { Sources = [new BlockCell(5, 4, 4), new BlockCell(5, 4, 4)] }).IsValid);
+    }
+
 }

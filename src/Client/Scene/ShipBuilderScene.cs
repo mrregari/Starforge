@@ -29,6 +29,8 @@ public enum ShipBuilderTool
     Copy,
     /// <summary>Переносит выделенную группу на выбранную грань.</summary>
     Move,
+    /// <summary>Поворачивает выделенную группу вокруг выбранной оси сетки.</summary>
+    Rotate,
 }
 
 /// <summary>
@@ -98,6 +100,7 @@ public sealed class ShipBuilderScene
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
     private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
     private bool _ghostPreviewValid;
+    private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
 
@@ -163,6 +166,15 @@ public sealed class ShipBuilderScene
     public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
+    public BlockRotationAxis RotationAxis => _rotationAxis;
+
+    public void SetRotationAxis(BlockRotationAxis axis)
+    {
+        if (!Enum.IsDefined(axis))
+            return;
+        _rotationAxis = axis;
+        ActiveTool = ShipBuilderTool.Rotate;
+    }
 
     public void SetBuilderTool(ShipBuilderTool tool)
     {
@@ -388,6 +400,10 @@ public sealed class ShipBuilderScene
 
                 case ShipBuilderTool.Move:
                     MoveSelection();
+                    break;
+
+                case ShipBuilderTool.Rotate:
+                    RotateSelection();
                     break;
             }
         }
@@ -919,7 +935,29 @@ public sealed class ShipBuilderScene
     {
         _ghostPreview.Clear();
         _ghostPreviewValid = false;
-        if (Mode != ClientGameMode.Builder || uiWantsMouse || _targetStructure != Ship)
+        if (Mode != ClientGameMode.Builder || uiWantsMouse)
+            return;
+
+        if (ActiveTool == ShipBuilderTool.Rotate)
+        {
+            if (_selectedBlocks.Count == 0)
+                return;
+
+            var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+            var sources = _selectedBlocks.ToArray();
+            _ghostPreviewValid = Ship.CanRotateBlocks(sources, pivot, _rotationAxis, 1);
+            foreach (var source in sources)
+            {
+                if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
+                    continue;
+                Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+                if (!block.IsAir)
+                    _ghostPreview.Add((destination.X, destination.Y, destination.Z, block.Id));
+            }
+            return;
+        }
+
+        if (_targetStructure != Ship)
             return;
 
         int targetX = _target.X + (int)_target.Normal.X;
@@ -1019,6 +1057,54 @@ public sealed class ShipBuilderScene
         {
             Console.WriteLine("Перенос отклонён: проверь свободное место и соединение всей конструкции с ядром.");
         }
+    }
+
+    private void RotateSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
+            return;
+        }
+
+        var sources = _selectedBlocks.ToArray();
+        var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        var rotated = new List<(int X, int Y, int Z)>(sources.Length);
+        foreach (var source in sources)
+        {
+            if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
+            {
+                Console.WriteLine("Не удалось вычислить координаты поворота.");
+                return;
+            }
+            rotated.Add(destination);
+        }
+
+        bool accepted = _networkClient is not null
+            ? _networkClient.SendRotateBlocks(sources, pivot, _rotationAxis, 1)
+            : Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1);
+
+        if (!accepted)
+        {
+            Console.WriteLine("Поворот отклонён: проверь коллизии, границы сетки и связность корабля.");
+            return;
+        }
+
+        _selectedBlocks.Clear();
+        if (_networkClient is null)
+        {
+            foreach (var cell in rotated)
+                _selectedBlocks.Add(cell);
+            _selectionAnchor = pivot;
+            PrintStats();
+        }
+        else
+        {
+            // До подтверждения сервера не переносим выделение на новые координаты.
+            _selectedBlocks.Clear();
+        }
+
+        Console.WriteLine($"Поворот группы отправлен: {sources.Length} блок(ов), ось {_rotationAxis}, 90°.");
     }
 
     private void RemoveSelection()

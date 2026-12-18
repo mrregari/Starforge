@@ -1,3 +1,4 @@
+using Engine.Structures;
 using GameShared.World;
 
 namespace GameShared.Networking;
@@ -5,7 +6,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 14;
+    public const int Version = 15;
 }
 
 public static class NetworkMessageTypes
@@ -14,6 +15,7 @@ public static class NetworkMessageTypes
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
     public const string MoveBlocks = "moveBlocks";
+    public const string RotateBlocks = "rotateBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -101,6 +103,25 @@ public sealed record ClientBlockMoveCommand(
         && Sources is { Length: > 0 and <= 256 }
         && (DeltaX != 0 || DeltaY != 0 || DeltaZ != 0)
         && Sources.Distinct().Count() == Sources.Length;
+}
+
+/// <summary>Атомарный поворот выбранной группы вокруг одной из осей сетки.</summary>
+public sealed record ClientBlockRotateCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? Sources,
+    BlockCell Pivot,
+    BlockRotationAxis Axis,
+    int QuarterTurns)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RotateBlocks
+        && RequestId > 0
+        && Sources is { Length: > 0 and <= 256 }
+        && Sources.Distinct().Count() == Sources.Length
+        && Sources.Contains(Pivot)
+        && Enum.IsDefined(Axis)
+        && QuarterTurns is not 0 and >= -3 and <= 3;
 }
 
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>
