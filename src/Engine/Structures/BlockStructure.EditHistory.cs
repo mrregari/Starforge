@@ -4,8 +4,8 @@ using Engine.World;
 namespace Engine.Structures;
 
 /// <summary>
-/// Undo/Redo for accepted builder transactions. Snapshots are structural, not simulation snapshots:
-/// combat damage and other runtime changes are never recorded as editor actions.
+/// История успешных строительных транзакций. Снимки описывают структуру, а не симуляцию:
+/// боевой урон и другие runtime-изменения не записываются как действия редактора.
 /// </summary>
 public partial class BlockStructure
 {
@@ -25,9 +25,8 @@ public partial class BlockStructure
     }
 
     /// <summary>
-    /// Executes one already-validated builder operation and records its previous state only when
-    /// the operation succeeds. Callers must keep the operation atomic and execute it on the
-    /// simulation thread (or under the server simulation lock).
+    /// Выполняет одну строительную операцию и записывает предыдущее состояние только при успехе.
+    /// Операция должна быть атомарной и выполняться в потоке симуляции либо под серверной блокировкой.
     /// </summary>
     public bool TryExecuteBuilderEdit(Func<bool> operation)
     {
@@ -93,7 +92,7 @@ public partial class BlockStructure
         }
     }
 
-    /// <summary>Clears editor history when a builder session is discarded or replaced.</summary>
+    /// <summary>Очищает историю при удалении или замене строительной сессии.</summary>
     public void ClearBuilderEditHistory()
     {
         lock (_builderHistoryLock)
@@ -150,7 +149,7 @@ public partial class BlockStructure
         if (ApplyBuilderEditSnapshot(snapshot))
             return true;
 
-        // Restore is transactional too: a stale/corrupt history entry must not leave a half-edited ship.
+        // Восстановление тоже транзакционно: повреждённая запись истории не должна оставить частично изменённый корабль.
         _ = ApplyBuilderEditSnapshot(rollback);
         return false;
     }
@@ -192,7 +191,7 @@ public partial class BlockStructure
             _blockParameters[Index(state.X, state.Y, state.Z)] = set;
         }
 
-        // Rebuild legacy spatial projections before replacing the freeform set.
+        // Сначала восстанавливаем spatial-проекцию legacy-сетки, затем заменяем набор свободных OBB-блоков.
         Recalculate();
         if (!TryReplaceSpatialBlocks(snapshot.SpatialBlocks))
             return false;
