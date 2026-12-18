@@ -16,30 +16,50 @@ public readonly record struct StructureStats(
 
 public enum DamageOutcome
 {
+    /// <summary>Урон никуда не попал (нет блока или нулевой урон).</summary>
     None,
+
+    /// <summary>Блок получил урон и остался на месте.</summary>
     Damaged,
+
+    /// <summary>Здоровье блока закончилось, блок уничтожен.</summary>
     Destroyed,
 }
 
 /// <summary>Информация об уничтоженном блоке для подписчиков события <see cref="BlockStructure.BlockDestroyed"/>.</summary>
 public readonly record struct BlockDestroyedInfo(int X, int Y, int Z, Block Block, bool WasCore);
 
-/// <summary>Составной объект из блоков: корабль, станция, дрон, астероид.</summary>
+/// <summary>
+/// Составной объект из блоков: корабль, станция, дрон, астероид. Это один объект сцены (положение, поворот,
+/// родитель, дети, параметры), внутри которого трёхмерная сетка блоков. У каждого блока есть тип и здоровье,
+/// а при необходимости и свои именованные параметры, которые можно добавить позже.
+/// Блоки лежат в системе координат сетки, лучи из мира переводятся в неё обратной мировой матрицей,
+/// поэтому структуру можно двигать и поворачивать. Предполагается масштаб 1.
+/// </summary>
 public class BlockStructure : SceneObject
 {
+    public const int MaximumBatchPlacementCount = 256;
+
     private static readonly (int X, int Y, int Z)[] Neighbors =
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
-    public const int MaximumBatchPlacementCount = 256;
-
     private readonly bool[] _connected;
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
+    private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
+    private readonly float _minimumFragmentSize;
 
+    /// <param name="registry">Справочник типов блоков (из прототипов).</param>
+    /// <param name="coreBlockId">Прототип ядра; по умолчанию берётся блок-ядро реестра.</param>
     public BlockStructure(string name, int sizeX, int sizeY, int sizeZ, BlockRegistry registry,
-        string? coreBlockId = null) : base(name)
+        string? coreBlockId = null, int subdivisionBudgetCapacity = 32_768,
+        float minimumFragmentSize = 0.125f) : base(name)
     {
         ArgumentNullException.ThrowIfNull(registry);
         Registry = registry;
+        if (!float.IsFinite(minimumFragmentSize) || minimumFragmentSize <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(minimumFragmentSize));
+        _minimumFragmentSize = minimumFragmentSize;
+        SubdivisionBudget = new SubdivisionBudgetPool(subdivisionBudgetCapacity);
 
         var core = coreBlockId is null ? registry.DefaultCore : registry.Get(coreBlockId);
         if (!core.IsCore)
@@ -54,22 +74,39 @@ public class BlockStructure : SceneObject
     }
 
     public BlockRegistry Registry { get; }
+
+    /// <summary>Общий резерв подразделения всех блоков этой структуры.</summary>
+    public SubdivisionBudgetPool SubdivisionBudget { get; }
+
     public BlockWorld Grid { get; }
     public BlockSandbox Sandbox { get; }
+
+    /// <summary>Ячейка мостика. Все блоки структуры должны быть связаны с ним.</summary>
     public (int X, int Y, int Z) Core { get; }
+
     public StructureStats Stats { get; private set; }
+
+    /// <summary>true, если мостик разрушен. Такая структура больше не принимает новые блоки.</summary>
     public bool IsDestroyed { get; private set; }
+
+    /// <summary>Вызывается при уничтожении блока (здоровье закончилось).</summary>
     public event Action<BlockDestroyedInfo>? BlockDestroyed;
 
+    /// <summary>Центр ячейки в локальных координатах структуры (начало координат в центре сетки).</summary>
     public Vector3 CellToLocal(int x, int y, int z) =>
         new(x + 0.5f - Grid.SizeX * 0.5f, y + 0.5f - Grid.SizeY * 0.5f, z + 0.5f - Grid.SizeZ * 0.5f);
 
-    public bool IsConnected(int x, int y, int z) =>
-        Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
+    /// <summary>Связан ли блок цепочкой соседних блоков с мостиком.</summary>
+    public bool IsConnected(int x, int y, int z) => Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
 
+    /// <summary>
+    /// Ставит блок заданного типа в ячейку (заменяя то, что там было) с полным здоровьем этого типа.
+    /// Используется для начальной компоновки. Сводка пересчитывается сразу.
+    /// </summary>
     public bool PlaceBlockAt(int x, int y, int z, string prototypeId) =>
         PlaceBlockAt(x, y, z, Registry.Get(prototypeId).Id);
 
+    /// <summary>То же, но по числовому Id блока.</summary>
     public bool PlaceBlockAt(int x, int y, int z, ushort blockId)
     {
         var definition = Registry.Find(blockId);
@@ -79,7 +116,9 @@ public class BlockStructure : SceneObject
         if (!Grid.SetBlock(x, y, z, new Block(blockId, definition.MaxHealth)))
             return false;
 
-        _blockParameters.Remove(Index(x, y, z));
+        int index = Index(x, y, z);
+        _blockParameters.Remove(index); // старые параметры относились к прежнему блоку
+        _adaptiveBlocks.Remove(index); // untouched blocks stay in the compact grid representation
         Recalculate();
         return true;
     }
@@ -121,6 +160,7 @@ public class BlockStructure : SceneObject
             Grid.SetBlock(placement.X, placement.Y, placement.Z,
                 new Block(placement.BlockId, definitions[i].MaxHealth));
             _blockParameters.Remove(Index(placement.X, placement.Y, placement.Z));
+            _adaptiveBlocks.Remove(Index(placement.X, placement.Y, placement.Z));
         }
 
         Recalculate();
@@ -141,12 +181,49 @@ public class BlockStructure : SceneObject
         return true;
     }
 
+    /// <summary>
+    /// Builder hook: subdivides only the selected surviving fragment inside one grid cell.
+    /// The operation consumes the same structure-wide reserve as impact-driven subdivision.
+    /// </summary>
+    public bool TrySubdivideBlockAt(int x, int y, int z, Vector3 normalizedPoint)
+    {
+        if (!Grid.IsInside(x, y, z) || Grid.GetBlock(x, y, z).IsAir)
+            return false;
+
+        int index = Index(x, y, z);
+        if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
+        {
+            BlockDefinition? definition = Registry.Find(Grid.GetBlock(x, y, z).Id);
+            if (definition is null)
+                return false;
+
+            adaptive = CreateAdaptiveBlock(definition);
+            _adaptiveBlocks[index] = adaptive;
+        }
+
+        return adaptive.TrySplitAt(normalizedPoint);
+    }
+
+    /// <summary>Получает адаптивную геометрию блока для рендера, коллизий и отладки.</summary>
+    public bool TryGetAdaptiveBlock(int x, int y, int z, out AdaptiveVoxelBlock adaptiveBlock)
+    {
+        adaptiveBlock = null!;
+        return Grid.IsInside(x, y, z)
+            && !Grid.GetBlock(x, y, z).IsAir
+            && _adaptiveBlocks.TryGetValue(Index(x, y, z), out adaptiveBlock!);
+    }
+
+    /// <summary>Параметры конкретного блока, если они были заданы.</summary>
     public bool TryGetBlockParameters(int x, int y, int z, out ParameterSet parameters)
     {
         parameters = null!;
         return Grid.IsInside(x, y, z) && _blockParameters.TryGetValue(Index(x, y, z), out parameters!);
     }
 
+    /// <summary>
+    /// Параметры конкретного блока; создаются при первом обращении. Так любому блоку можно позже добавить свойства
+    /// (температура, владелец, настройки), не меняя структуру блока. Для пустой ячейки возвращает false.
+    /// </summary>
     public bool TryGetOrCreateBlockParameters(int x, int y, int z, out ParameterSet parameters)
     {
         parameters = null!;
@@ -163,6 +240,7 @@ public class BlockStructure : SceneObject
         return true;
     }
 
+    /// <summary>Ищет блок на луче. Координаты результата это координаты ячейки сетки.</summary>
     public bool Raycast(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit hit)
     {
         hit = default;
@@ -170,6 +248,7 @@ public class BlockStructure : SceneObject
             && Grid.Raycast(origin, direction, reach, out hit);
     }
 
+    /// <summary>Ставит блок на грань существующего блока, на которую смотрит луч. Блок получает полное здоровье.</summary>
     public bool TryPlace(Vector3 worldOrigin, Vector3 worldDirection, float reach, ushort blockId,
         out (int X, int Y, int Z) placed)
     {
@@ -182,10 +261,12 @@ public class BlockStructure : SceneObject
             || !Sandbox.TryPlace(origin, direction, reach, new Block(blockId, definition.MaxHealth), out placed))
             return false;
 
+        // Adaptive tree is allocated lazily on the first localized hit or builder subdivision.
         Recalculate();
         return true;
     }
 
+    /// <summary>Снимает блок под лучом (режим стройки). Блок-ядро снять нельзя.</summary>
     public bool TryRemove(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit removed)
     {
         if (!Raycast(worldOrigin, worldDirection, reach, out removed))
@@ -197,35 +278,79 @@ public class BlockStructure : SceneObject
         return RemoveBlocks([(removed.X, removed.Y, removed.Z)], notifyDestroyed: false) > 0;
     }
 
-    public DamageOutcome DamageBlock(int x, int y, int z, int amount)
+    /// <summary>
+    /// Наносит блоку урон. Если здоровье заканчивается, блок исчезает. Уничтожение мостика
+    /// делает всю структуру разрушенной.
+    /// </summary>
+    public DamageOutcome DamageBlock(int x, int y, int z, int amount) =>
+        DamageBlock(x, y, z, new Vector3(0.5f), amount);
+
+    /// <summary>
+    /// Applies damage at a normalized point inside a block. Only the struck adaptive fragment is affected.
+    /// The integer health field remains a compact compatibility summary for existing gameplay/UI code.
+    /// </summary>
+    public DamageOutcome DamageBlock(int x, int y, int z, Vector3 normalizedHitPoint, float amount)
     {
-        if (amount <= 0 || !Grid.IsInside(x, y, z))
+        if (!float.IsFinite(amount) || amount <= 0f || !Grid.IsInside(x, y, z))
             return DamageOutcome.None;
 
-        var block = Grid.GetBlock(x, y, z);
+        int index = Index(x, y, z);
+        Block block = Grid.GetBlock(x, y, z);
         if (block.IsAir)
             return DamageOutcome.None;
 
-        int health = block.Health - amount;
-        if (health > 0)
+        if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
         {
-            Grid.SetBlock(x, y, z, block.WithHealth((ushort)health));
-            Recalculate();
-            return DamageOutcome.Damaged;
+            BlockDefinition? definition = Registry.Find(block.Id);
+            if (definition is null)
+                return DamageOutcome.None;
+
+            adaptive = CreateAdaptiveBlock(definition);
+            _adaptiveBlocks[index] = adaptive;
         }
 
-        Grid.RemoveBlock(x, y, z);
-        _blockParameters.Remove(Index(x, y, z));
+        if (!adaptive.ContainsMaterial(normalizedHitPoint))
+            return DamageOutcome.None;
 
-        bool wasCore = (x, y, z) == Core;
-        if (wasCore)
-            IsDestroyed = true;
+        VoxelDamageResult result = adaptive.ApplyDamage(normalizedHitPoint, amount);
+        if (result.EffectiveDamage <= 0f)
+            return DamageOutcome.None;
 
+        if (result.IsDestroyed)
+        {
+            Grid.RemoveBlock(x, y, z);
+            _adaptiveBlocks.Remove(index);
+            _blockParameters.Remove(index);
+
+            bool wasCore = (x, y, z) == Core;
+            if (wasCore)
+                IsDestroyed = true;
+
+            Recalculate();
+            BlockDestroyed?.Invoke(new BlockDestroyedInfo(x, y, z, block, wasCore));
+            return DamageOutcome.Destroyed;
+        }
+
+        BlockDefinition definitionAfterDamage = Registry.Find(block.Id)!;
+        ushort health = (ushort)Math.Clamp(
+            Math.Ceiling(result.RemainingIntegrity), 1d, definitionAfterDamage.MaxHealth);
+        Grid.SetBlock(x, y, z, block.WithHealth(health));
         Recalculate();
-        BlockDestroyed?.Invoke(new BlockDestroyedInfo(x, y, z, block, wasCore));
-        return DamageOutcome.Destroyed;
+        return DamageOutcome.Damaged;
     }
 
+    /// <summary>Raycast damage entry point. The hit point is converted from grid coordinates to block-local [0,1].</summary>
+    public DamageOutcome DamageBlockFromRay(Vector3 worldOrigin, Vector3 worldDirection, float reach, float amount,
+        out BlockRaycastHit hit)
+    {
+        if (!Raycast(worldOrigin, worldDirection, reach, out hit))
+            return DamageOutcome.None;
+
+        Vector3 localPoint = hit.Point - new Vector3(hit.X, hit.Y, hit.Z);
+        return DamageBlock(hit.X, hit.Y, hit.Z, localPoint, amount);
+    }
+
+    /// <summary>Удаляет несколько блоков за один пересчёт связности.</summary>
     public int RemoveBlocks(IReadOnlyList<(int X, int Y, int Z)> positions, bool notifyDestroyed = true)
     {
         ArgumentNullException.ThrowIfNull(positions);
@@ -240,7 +365,9 @@ public class BlockStructure : SceneObject
             if (block.IsAir || !Grid.RemoveBlock(x, y, z))
                 continue;
 
-            _blockParameters.Remove(Index(x, y, z));
+            int index = Index(x, y, z);
+            _blockParameters.Remove(index);
+            _adaptiveBlocks.Remove(index);
             bool wasCore = (x, y, z) == Core;
             if (wasCore)
                 IsDestroyed = true;
@@ -261,7 +388,18 @@ public class BlockStructure : SceneObject
         return removedBlocks.Count;
     }
 
+    /// <summary>Пересчитывает сводку после прямых изменений сетки.</summary>
     public void Refresh() => Recalculate();
+
+    private AdaptiveVoxelBlock CreateAdaptiveBlock(BlockDefinition definition) =>
+        new(
+            Vector3.One,
+            new VoxelMaterial(
+                Density: definition.Mass,
+                Hardness: 1f,
+                IntegrityPerUnitVolume: definition.MaxHealth),
+            minimumFragmentSize: _minimumFragmentSize,
+            sharedSubdivisionBudgetPool: SubdivisionBudget);
 
     private int Index(int x, int y, int z) => x + Grid.SizeX * (y + Grid.SizeY * z);
 
@@ -284,8 +422,10 @@ public class BlockStructure : SceneObject
         return true;
     }
 
+    /// <summary>Пересчитывает связность с мостиком, массу, центр масс и здоровье. Вызывается после каждой правки.</summary>
     private void Recalculate()
     {
+        // Обход в ширину от мостика по соседним занятым ячейкам. Если мостик разрушен, связанных блоков нет.
         Array.Clear(_connected);
         if (!Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir)
         {
@@ -312,6 +452,7 @@ public class BlockStructure : SceneObject
             }
         }
 
+        // Масса, центр масс и здоровье считаются по всем блокам, включая несвязанные.
         int count = 0, disconnected = 0, health = 0, maxHealth = 0;
         float totalMass = 0f;
         var weighted = Vector3.Zero;
@@ -329,9 +470,19 @@ public class BlockStructure : SceneObject
                 disconnected++;
 
             var definition = Registry.Find(block.Id);
-            float mass = definition?.Mass ?? 0f;
+            if (definition is null)
+                continue;
+
+            float mass = definition.Mass;
+            Vector3 localCenter = CellToLocal(x, y, z);
+            if (_adaptiveBlocks.TryGetValue(Index(x, y, z), out AdaptiveVoxelBlock? adaptive))
+            {
+                mass = adaptive.Mass;
+                localCenter += adaptive.CenterOfMass - new Vector3(0.5f);
+            }
+
             totalMass += mass;
-            weighted += CellToLocal(x, y, z) * mass;
+            weighted += localCenter * mass;
             health += block.Health;
             maxHealth += definition?.MaxHealth ?? 0;
         }
