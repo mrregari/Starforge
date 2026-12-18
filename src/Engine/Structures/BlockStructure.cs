@@ -310,18 +310,24 @@ public class BlockStructure : SceneObject
 
         var incomingIds = new HashSet<long>();
         foreach (SpatialBlock replacement in replacements)
-            if (replacement.InstanceId <= 0 || !incomingIds.Add(replacement.InstanceId))
+            if (replacement.InstanceId <= 0
+                || replacement.InstanceId == long.MaxValue
+                || !incomingIds.Add(replacement.InstanceId))
                 return false;
 
         SynchronizeLegacyGrid();
-        if (_coreSpatialInstanceId == 0)
+        if (_coreSpatialInstanceId == 0
+            || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
             return false;
 
         // Grid legacy IDs are local implementation details and may differ between client and server.
         // Move any colliding legacy IDs out of the incoming server-owned ID set before replacing
         // freeform state, otherwise a perfectly valid server snapshot could be rejected on a client.
-        if (incomingIds.Count > 0)
-            _nextSpatialInstanceId = Math.Max(_nextSpatialInstanceId, incomingIds.Max());
+        int legacyIdCollisions = _legacySpatialIds.Count(incomingIds.Contains);
+        long nextLegacyId = Math.Max(_nextSpatialInstanceId, incomingIds.Count > 0 ? incomingIds.Max() : 0L);
+        if (nextLegacyId > long.MaxValue - 1L - legacyIdCollisions)
+            return false;
+        _nextSpatialInstanceId = nextLegacyId;
 
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate().Where(block => _legacySpatialIds.Contains(block.InstanceId)).ToArray())
         {
@@ -616,7 +622,7 @@ public class BlockStructure : SceneObject
         if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount
             || _spatialWorld.Count > MaximumSpatialBlockCount - placements.Count
             || _coreSpatialInstanceId == 0
-            || _nextSpatialInstanceId > long.MaxValue - placements.Count)
+            || _nextSpatialInstanceId >= long.MaxValue - placements.Count)
             return false;
 
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);

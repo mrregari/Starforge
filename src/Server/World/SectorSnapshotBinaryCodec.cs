@@ -89,12 +89,12 @@ public static class SectorSnapshotBinaryCodec
                                 writer.Write(block.X);
                                 writer.Write(block.Y);
                                 writer.Write(block.Z);
-                                if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                                if (snapshot.Version >= SectorSnapshotService.FourthVersion)
                                     WriteString(writer, block.PrototypeId ?? throw new InvalidDataException("Отсутствует стабильный ID прототипа блока."));
                                 else
                                     writer.Write(block.BlockId);
                                 writer.Write(block.Health);
-                                if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                                if (snapshot.Version >= SectorSnapshotService.FourthVersion)
                                 {
                                     writer.Write(block.Adaptive is not null);
                                     if (block.Adaptive is { } adaptive)
@@ -115,6 +115,21 @@ public static class SectorSnapshotBinaryCodec
                                             default: throw new InvalidDataException("Неизвестный тип параметра блока.");
                                         }
                                     }
+                                }
+                            }
+
+                            if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                            {
+                                SpatialBlockSnapshot[] spatialBlocks = structure.SpatialBlocks ?? [];
+                                writer.Write(spatialBlocks.Length);
+                                foreach (SpatialBlockSnapshot spatial in spatialBlocks)
+                                {
+                                    writer.Write(spatial.InstanceId);
+                                    WriteString(writer, spatial.PrototypeId);
+                                    writer.Write(spatial.Health);
+                                    WriteVector3(writer, spatial.Center);
+                                    WriteVector3(writer, spatial.Size);
+                                    WriteQuaternion(writer, spatial.Orientation);
                                 }
                             }
                         }
@@ -151,6 +166,7 @@ public static class SectorSnapshotBinaryCodec
                 if (version != SectorSnapshotService.LegacyVersion
                     && version != SectorSnapshotService.PreviousVersion
                     && version != SectorSnapshotService.ThirdVersion
+                    && version != SectorSnapshotService.FourthVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -223,12 +239,12 @@ public static class SectorSnapshotBinaryCodec
                             int x = reader.ReadInt32();
                             int y = reader.ReadInt32();
                             int z = reader.ReadInt32();
-                            string? blockPrototypeId = version >= SectorSnapshotService.CurrentVersion ? ReadString(reader) : null;
-                            ushort blockId = version >= SectorSnapshotService.CurrentVersion ? (ushort)0 : reader.ReadUInt16();
+                            string? blockPrototypeId = version >= SectorSnapshotService.FourthVersion ? ReadString(reader) : null;
+                            ushort blockId = version >= SectorSnapshotService.FourthVersion ? (ushort)0 : reader.ReadUInt16();
                             ushort health = reader.ReadUInt16();
                             AdaptiveVoxelBlockSnapshot? adaptive = null;
                             BlockParameterSnapshot[]? parameters = null;
-                            if (version >= SectorSnapshotService.CurrentVersion)
+                            if (version >= SectorSnapshotService.FourthVersion)
                             {
                                 if (ReadBoolean(reader))
                                     adaptive = ReadAdaptive(reader);
@@ -256,7 +272,29 @@ public static class SectorSnapshotBinaryCodec
                             blocks[blockIndex] = new BlockCellSnapshot(x, y, z, blockId, health, blockPrototypeId, adaptive, parameters);
                         }
 
-                        structure = new ShipStructureSnapshot(sizeX, sizeY, sizeZ, subdivisionBudgetCapacity, blocks);
+                        SpatialBlockSnapshot[]? spatialBlocks = null;
+                        if (version >= SectorSnapshotService.CurrentVersion)
+                        {
+                            int spatialCount = reader.ReadInt32();
+                            if (spatialCount < 0 || spatialCount > BlockStructure.MaximumSpatialBlockCount
+                                || spatialCount + blockCount > BlockStructure.MaximumSpatialBlockCount)
+                                throw new InvalidDataException($"Количество freeform-блоков в снимке недопустимо: {spatialCount}.");
+
+                            spatialBlocks = new SpatialBlockSnapshot[spatialCount];
+                            for (int spatialIndex = 0; spatialIndex < spatialCount; spatialIndex++)
+                            {
+                                spatialBlocks[spatialIndex] = new SpatialBlockSnapshot(
+                                    reader.ReadInt64(),
+                                    ReadString(reader),
+                                    reader.ReadUInt16(),
+                                    ReadVector3(reader),
+                                    ReadVector3(reader),
+                                    ReadQuaternion(reader));
+                            }
+                        }
+
+                        structure = new ShipStructureSnapshot(
+                            sizeX, sizeY, sizeZ, subdivisionBudgetCapacity, blocks, spatialBlocks);
                     }
 
                     entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control, structure);

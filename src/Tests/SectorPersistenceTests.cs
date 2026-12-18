@@ -4,6 +4,7 @@ using System.Text;
 using Engine.Entities;
 using Engine.Parameters;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
@@ -29,6 +30,17 @@ public sealed class SectorPersistenceTests
         Assert.True(shipStructure.TrySubdivideBlockAt(hullX, hullY, hullZ, new Vector3(0.25f)));
         Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "owner", ParameterValue.Text("player")));
         Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "temperature", ParameterValue.Number(42.5)));
+
+        Quaternion spatialRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        var spatialGeometry = new BlockInstanceGeometry(
+            new Vector3(2.5f, 0f, 0f),
+            new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            spatialRotation);
+        ushort spatialBlockId = content.Blocks.Get("block_hull").Id;
+        Assert.True(shipStructure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry)],
+            out long[] spatialIds));
+        long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
         var expectedPosition = new Vector3(12.5f, -4f, 90f);
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
@@ -39,7 +51,12 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(4, captured.Version);
+        Assert.Equal(5, captured.Version);
+        SpatialBlockSnapshot capturedSpatial = Assert.Single(
+            Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
+        Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
+        Assert.Equal("block_hull", capturedSpatial.PrototypeId);
+        Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
@@ -71,6 +88,12 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.SectorId, loaded.SectorId);
             Assert.Equal(captured.Entities.Length, loaded.Entities.Length);
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
+            SpatialBlockSnapshot loadedSpatial = Assert.Single(
+                Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
+            Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
+            Assert.Equal(capturedSpatial.Center, loadedSpatial.Center);
+            Assert.Equal(capturedSpatial.Size, loadedSpatial.Size);
+            Assert.Equal(capturedSpatial.Orientation, loadedSpatial.Orientation);
 
             var destinationManager = new SectorRuntimeManager(galaxy, content);
             SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
@@ -97,6 +120,13 @@ public sealed class SectorPersistenceTests
             Assert.True(restoredStructure.TryGetBlockParameters(hullX, hullY, hullZ, out var restoredParameters));
             Assert.Equal("player", restoredParameters.Get("owner").AsText());
             Assert.Equal(42.5, restoredParameters.Get("temperature").AsNumber());
+            Assert.True(restoredStructure.TryGetSpatialBlock(expectedSpatialId, out SpatialBlock restoredSpatial));
+            Assert.False(restoredStructure.IsLegacySpatialBlock(expectedSpatialId));
+            Assert.Equal(spatialBlockId, restoredSpatial.Block.Id);
+            Assert.Equal(new Vector3(2.5f, 0f, 0f), restoredSpatial.Geometry.Center);
+            Assert.Equal(new Vector3(1f, 2f, 0.25f), restoredSpatial.Geometry.Dimensions.Value);
+            Assert.InRange(MathF.Abs(Quaternion.Dot(spatialRotation, restoredSpatial.Geometry.Orientation)), 0.99999f, 1f);
+            Assert.Equal(3, restoredStructure.SpatialBlockCount);
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
             Assert.True(await store.DeleteAsync(source.Id));
@@ -457,6 +487,125 @@ public sealed class SectorPersistenceTests
         SectorSnapshotService.Restore(decodedV3, legacyDestination, content);
         Assert.Equal(2, Assert.Single(legacyDestination.Entities.All)
             .GetComponent<ShipStructureComponent>().Structure.Stats.BlockCount);
+    }
+
+    [Fact]
+    public void BinaryCodec_RestoresVersionFourWithoutSpatialSection()
+    {
+        var (runtime, content, _) = CreateRuntimeWithShip();
+        Entity ship = Assert.Single(runtime.Entities.All);
+        var structure = new BlockStructure("Legacy v4", 21, 13, 31, content.Blocks);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        SectorSnapshot current = SectorSnapshotService.Capture(runtime);
+        SectorEntitySnapshot entity = Assert.Single(current.Entities);
+        ShipStructureSnapshot shipStructure = entity.Structure!;
+        SectorSnapshot versionFour = current with
+        {
+            Version = SectorSnapshotService.FourthVersion,
+            Entities = [entity with
+            {
+                Structure = shipStructure with { SpatialBlocks = null }
+            }]
+        };
+
+        byte[] encoded = SectorSnapshotBinaryCodec.Serialize(versionFour);
+        SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(encoded);
+        Assert.Equal(SectorSnapshotService.FourthVersion, decoded.Version);
+        Assert.Null(Assert.Single(decoded.Entities).Structure!.SpatialBlocks);
+        Assert.Contains(
+            Assert.Single(decoded.Entities).Structure!.Blocks,
+            block => block.PrototypeId == "block_hull");
+    }
+
+    [Fact]
+    public void Snapshot_RestoresGridRegionsConnectedThroughAFreeformBridge()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = source.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Spatial bridge", 21, 13, 31, content.Blocks);
+        BlockDefinition hull = content.Blocks.Get("block_hull");
+        int leftX = structure.Core.X + 1;
+        int rightX = structure.Core.X + 3;
+        structure.Grid.SetBlock(leftX, structure.Core.Y, structure.Core.Z, new Block(hull.Id, hull.MaxHealth));
+        structure.Grid.SetBlock(rightX, structure.Core.Y, structure.Core.Z, new Block(hull.Id, hull.MaxHealth));
+        structure.Refresh();
+        Assert.Equal(1, structure.Stats.DisconnectedCount);
+
+        var bridgeGeometry = new BlockInstanceGeometry(
+            new Vector3(2f, 0f, 0f),
+            BlockDimensions.Unit,
+            Quaternion.Identity);
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(hull.Id, bridgeGeometry)],
+            out long[] bridgeIds));
+        Assert.Single(bridgeIds);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        ship.SetComponent(new ShipStructureComponent(structure));
+        ship.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(ship, source.Id);
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(source);
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorSnapshotService.Restore(snapshot, destination, content);
+
+        BlockStructure restored = Assert.Single(destination.Entities.All)
+            .GetComponent<ShipStructureComponent>().Structure;
+        Assert.Equal(4, restored.SpatialBlockCount);
+        Assert.Equal(0, restored.Stats.DisconnectedCount);
+        Assert.True(restored.IsSpatialBlockConnected(bridgeIds[0]));
+    }
+
+    [Fact]
+    public void Restore_RejectsDisconnectedSpatialBlockBeforeCreatingEntities()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = source.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Spatial source", 21, 13, 31, content.Blocks);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
+        ushort hullId = content.Blocks.Get("block_hull").Id;
+        var geometry = new BlockInstanceGeometry(
+            new Vector3(2f, 0f, 0f),
+            BlockDimensions.Unit,
+            Quaternion.Identity);
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(hullId, geometry)], out _));
+        ship.SetComponent(new ShipStructureComponent(structure));
+        ship.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(ship, source.Id);
+
+        SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        SectorEntitySnapshot entitySnapshot = Assert.Single(captured.Entities);
+        ShipStructureSnapshot savedStructure = entitySnapshot.Structure!;
+        SpatialBlockSnapshot[] invalidSpatial = [.. savedStructure.SpatialBlocks!];
+        invalidSpatial[0] = invalidSpatial[0] with
+        {
+            Center = new Vector3Snapshot(20f, 0f, 0f)
+        };
+        SectorSnapshot invalid = captured with
+        {
+            Entities = [entitySnapshot with
+            {
+                Structure = savedStructure with { SpatialBlocks = invalidSpatial }
+            }]
+        };
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Restore(invalid, destination, content));
+        Assert.Empty(destination.Entities.All);
     }
 
     [Fact]

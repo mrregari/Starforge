@@ -56,7 +56,22 @@ public sealed record PhysicsSnapshot(
 
 public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw, float Roll, float Strafe = 0f);
 
-public sealed record ShipStructureSnapshot(int SizeX, int SizeY, int SizeZ, int SubdivisionBudgetCapacity, BlockCellSnapshot[] Blocks);
+public sealed record ShipStructureSnapshot(
+    int SizeX,
+    int SizeY,
+    int SizeZ,
+    int SubdivisionBudgetCapacity,
+    BlockCellSnapshot[] Blocks,
+    SpatialBlockSnapshot[]? SpatialBlocks = null);
+
+/// <summary>Полное сохраняемое состояние одного свободного OBB-экземпляра.</summary>
+public readonly record struct SpatialBlockSnapshot(
+    long InstanceId,
+    string PrototypeId,
+    ushort Health,
+    Vector3Snapshot Center,
+    Vector3Snapshot Size,
+    QuaternionSnapshot Orientation);
 
 public sealed record BlockParameterSnapshot(string Name, ParameterType Type, double Number = 0, string? Text = null, Vector3Snapshot? Vector = null, bool Boolean = false);
 
@@ -68,7 +83,8 @@ public static class SectorSnapshotService
     public const int LegacyVersion = 1;
     public const int PreviousVersion = 2;
     public const int ThirdVersion = 3;
-    public const int CurrentVersion = 4;
+    public const int FourthVersion = 4;
+    public const int CurrentVersion = 5;
 
     public static SectorSnapshot Capture(SectorRuntime runtime)
     {
@@ -231,9 +247,13 @@ public static class SectorSnapshotService
     public static void Validate(SectorSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != ThirdVersion && snapshot.Version != CurrentVersion)
+        if (snapshot.Version != LegacyVersion
+            && snapshot.Version != PreviousVersion
+            && snapshot.Version != ThirdVersion
+            && snapshot.Version != FourthVersion
+            && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -325,9 +345,29 @@ public static class SectorSnapshotService
             blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health, definition.PrototypeId, adaptive, parameters));
         }
 
+        var spatialBlocks = new List<SpatialBlockSnapshot>();
+        foreach (SpatialBlock spatial in structure.EnumerateSpatialBlocks())
+        {
+            if (structure.IsLegacySpatialBlock(spatial.InstanceId))
+                continue;
+
+            BlockDefinition definition = structure.Registry.Find(spatial.Block.Id)
+                ?? throw new InvalidDataException($"Неизвестный тип freeform-блока {spatial.Block.Id}.");
+            spatialBlocks.Add(new SpatialBlockSnapshot(
+                spatial.InstanceId,
+                definition.PrototypeId,
+                spatial.Block.Health,
+                Vector3Snapshot.From(spatial.Geometry.Center),
+                Vector3Snapshot.From(spatial.Geometry.Dimensions.Value),
+                QuaternionSnapshot.From(spatial.Geometry.Orientation)));
+        }
+
+        if (blocks.Count + spatialBlocks.Count > BlockStructure.MaximumSpatialBlockCount)
+            throw new InvalidDataException("Количество grid и freeform блоков превышает лимит сохранения.");
+
         return new ShipStructureSnapshot(
             structure.Grid.SizeX, structure.Grid.SizeY, structure.Grid.SizeZ,
-            structure.SubdivisionBudget.Capacity, blocks.ToArray());
+            structure.SubdivisionBudget.Capacity, blocks.ToArray(), spatialBlocks.ToArray());
     }
 
     private static BlockStructure RestoreStructure(ShipStructureSnapshot snapshot, BlockRegistry registry, string name)
@@ -351,6 +391,31 @@ public static class SectorSnapshotService
         }
 
         structure.Refresh();
+
+        SpatialBlockSnapshot[] spatialSnapshots = snapshot.SpatialBlocks ?? [];
+        if (spatialSnapshots.Length > 0)
+        {
+            var spatialBlocks = new SpatialBlock[spatialSnapshots.Length];
+            for (int i = 0; i < spatialSnapshots.Length; i++)
+            {
+                SpatialBlockSnapshot saved = spatialSnapshots[i];
+                BlockDefinition definition = registry.Get(saved.PrototypeId);
+                if (!BlockDimensions.TryCreate(saved.Size.ToVector3(), out BlockDimensions dimensions))
+                    throw new InvalidDataException("Сохранённый freeform-блок содержит недопустимые размеры.");
+
+                Quaternion orientation = saved.Orientation.ToQuaternion();
+                var geometry = new BlockInstanceGeometry(saved.Center.ToVector3(), dimensions, orientation);
+                spatialBlocks[i] = new SpatialBlock(
+                    saved.InstanceId,
+                    new Block(definition.Id, saved.Health),
+                    geometry);
+            }
+
+            if (!structure.TryReplaceSpatialBlocks(spatialBlocks))
+                throw new InvalidDataException("Не удалось восстановить freeform-блоки: пересечение, недопустимая геометрия или потеря связи с ядром.");
+        }
+
+        structure.Refresh();
         if (structure.IsDestroyed || structure.Stats.DisconnectedCount != 0)
             throw new InvalidDataException("Сохранённая конструкция корабля не связана с ядром.");
         return structure;
@@ -363,11 +428,11 @@ public static class SectorSnapshotService
         int adaptiveSplitCount = 0;
         foreach (BlockCellSnapshot cell in snapshot.Blocks)
         {
-            BlockDefinition? definition = version >= CurrentVersion && cell.PrototypeId is { } stableId
+            BlockDefinition? definition = version >= FourthVersion && cell.PrototypeId is { } stableId
                 ? registry.TryGet(stableId, out BlockDefinition found) ? found : null
                 : registry.Find(cell.BlockId);
             if (definition is null || cell.Health == 0 || cell.Health > definition.MaxHealth
-                || (version >= CurrentVersion && string.IsNullOrWhiteSpace(cell.PrototypeId)))
+                || (version >= FourthVersion && string.IsNullOrWhiteSpace(cell.PrototypeId)))
                 throw new InvalidDataException($"Снимок корабля содержит неизвестный или повреждённый тип блока {cell.BlockId}.");
             if (definition.IsCore)
             {
@@ -392,9 +457,13 @@ public static class SectorSnapshotService
         if (adaptiveSplitCount > snapshot.SubdivisionBudgetCapacity)
             throw new InvalidDataException("Суммарное дерево корабля превышает общий subdivision budget.");
 
-        // Validate connectivity before creating any ECS entities during Restore.
-        int coreIndex = snapshot.SizeX / 2
-            + snapshot.SizeX * (snapshot.SizeY / 2 + snapshot.SizeY * (snapshot.SizeZ / 2));
+        // Legacy-only snapshots use the original grid connectivity check. When freeform blocks
+        // exist, they may legitimately connect two grid regions, so validate the complete OBB
+        // contact graph below instead of rejecting an otherwise valid mixed structure here.
+        if (snapshot.SpatialBlocks is not { Length: > 0 })
+        {
+            int coreIndex = snapshot.SizeX / 2
+                + snapshot.SizeX * (snapshot.SizeY / 2 + snapshot.SizeY * (snapshot.SizeZ / 2));
         var occupied = new HashSet<int>(snapshot.Blocks.Select(block =>
             block.X + snapshot.SizeX * (block.Y + snapshot.SizeY * block.Z)));
         var connected = new HashSet<int> { coreIndex };
@@ -422,8 +491,72 @@ public static class SectorSnapshotService
             }
         }
 
-        if (connected.Count != occupied.Count)
-            throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
+            if (connected.Count != occupied.Count)
+                throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
+        }
+
+        ValidateSpatialBlocksAgainstRegistry(snapshot, registry);
+    }
+
+    private static void ValidateSpatialBlocksAgainstRegistry(ShipStructureSnapshot snapshot, BlockRegistry registry)
+    {
+        SpatialBlockSnapshot[] spatialSnapshots = snapshot.SpatialBlocks ?? [];
+        if (spatialSnapshots.Length == 0)
+            return;
+
+        var validation = new BlockStructure(
+            "Spatial persistence validation",
+            snapshot.SizeX,
+            snapshot.SizeY,
+            snapshot.SizeZ,
+            registry,
+            subdivisionBudgetCapacity: snapshot.SubdivisionBudgetCapacity);
+
+        foreach (BlockCellSnapshot cell in snapshot.Blocks)
+        {
+            BlockDefinition definition = cell.PrototypeId is { } prototypeId
+                ? registry.Get(prototypeId)
+                : registry.Find(cell.BlockId)
+                    ?? throw new InvalidDataException("Снимок содержит неизвестный legacy-прототип блока.");
+            validation.Grid.SetBlock(cell.X, cell.Y, cell.Z, new Block(definition.Id, cell.Health));
+            if (cell.Parameters is { } parameters)
+            foreach (BlockParameterSnapshot parameter in parameters)
+                if (!validation.SetBlockParameter(cell.X, cell.Y, cell.Z, parameter.Name, FromParameterSnapshot(parameter)))
+                    throw new InvalidDataException("Не удалось применить параметры при проверке spatial-геометрии.");
+        }
+
+        validation.Refresh();
+        var spatialBlocks = new SpatialBlock[spatialSnapshots.Length];
+        for (int i = 0; i < spatialSnapshots.Length; i++)
+        {
+            SpatialBlockSnapshot saved = spatialSnapshots[i];
+            BlockDefinition? definition = registry.TryGet(saved.PrototypeId, out BlockDefinition found)
+                ? found
+                : null;
+            if (definition is null || !definition.Buildable || !definition.CanResize
+                || definition.IsCore || saved.Health == 0
+                || !BlockDimensions.TryCreate(saved.Size.ToVector3(), out BlockDimensions dimensions))
+                throw new InvalidDataException("Снимок содержит недопустимый freeform prototype, размер или здоровье.");
+
+            double scaledHealth = Math.Clamp(
+                Math.Round(definition.MaxHealth * dimensions.Volume, MidpointRounding.AwayFromZero),
+                1d,
+                ushort.MaxValue);
+            if (saved.Health > scaledHealth)
+                throw new InvalidDataException("Здоровье freeform-блока превышает его физическую прочность.");
+
+            var geometry = new BlockInstanceGeometry(
+                saved.Center.ToVector3(),
+                dimensions,
+                saved.Orientation.ToQuaternion());
+            spatialBlocks[i] = new SpatialBlock(
+                saved.InstanceId,
+                new Block(definition.Id, saved.Health),
+                geometry);
+        }
+
+        if (!validation.TryReplaceSpatialBlocks(spatialBlocks))
+            throw new InvalidDataException("Freeform-блоки содержат пересечения или не соединены с ядром корабля.");
     }
 
     private static void ValidateStructure(ShipStructureSnapshot snapshot, long entityId, int version)
@@ -432,7 +565,10 @@ public static class SectorSnapshotService
             || snapshot.SizeX > 256 || snapshot.SizeY > 256 || snapshot.SizeZ > 256
             || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000
             || snapshot.SubdivisionBudgetCapacity is < 0 or > 1_000_000
-            || snapshot.Blocks is null || snapshot.Blocks.Length is 0 or > 4096)
+            || snapshot.Blocks is null || snapshot.Blocks.Length is 0 or > 4096
+            || (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount
+            || snapshot.Blocks.Length + (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount
+            || (version < CurrentVersion && snapshot.SpatialBlocks is { Length: > 0 }))
             throw new InvalidDataException($"Сущность {entityId} содержит недопустимую сетку корабля.");
 
         var indexes = new HashSet<int>();
@@ -441,7 +577,7 @@ public static class SectorSnapshotService
         {
             if ((uint)cell.X >= (uint)snapshot.SizeX || (uint)cell.Y >= (uint)snapshot.SizeY
                 || (uint)cell.Z >= (uint)snapshot.SizeZ
-                || (version < CurrentVersion ? cell.BlockId == 0 : string.IsNullOrWhiteSpace(cell.PrototypeId))
+                || (version < FourthVersion ? cell.BlockId == 0 : string.IsNullOrWhiteSpace(cell.PrototypeId))
                 || cell.Health == 0)
                 throw new InvalidDataException($"Сущность {entityId} содержит некорректную ячейку корабля.");
 
@@ -449,7 +585,7 @@ public static class SectorSnapshotService
             if (!indexes.Add(index))
                 throw new InvalidDataException($"Сущность {entityId} содержит повторяющуюся ячейку корабля.");
 
-            if (version < CurrentVersion && (cell.Adaptive is not null || cell.Parameters is not null || cell.PrototypeId is not null))
+            if (version < FourthVersion && (cell.Adaptive is not null || cell.Parameters is not null || cell.PrototypeId is not null))
                 throw new InvalidDataException("Старая версия снимка содержит поля блочной сетки из будущего формата.");
             if (cell.Parameters is { } parameters)
             {
@@ -471,6 +607,26 @@ public static class SectorSnapshotService
 
         if (!hasCore)
             throw new InvalidDataException($"Сущность {entityId} не содержит ядро корабля.");
+
+        SpatialBlockSnapshot[] spatialBlocks = snapshot.SpatialBlocks ?? [];
+        var spatialIds = new HashSet<long>();
+        foreach (SpatialBlockSnapshot spatial in spatialBlocks)
+        {
+            if (spatial.InstanceId <= 0 || spatial.InstanceId == long.MaxValue || !spatialIds.Add(spatial.InstanceId)
+                || string.IsNullOrWhiteSpace(spatial.PrototypeId)
+                || spatial.PrototypeId.Length > 256
+                || spatial.Health == 0
+                || !IsFinite(spatial.Center)
+                || !IsFinite(spatial.Size)
+                || !BlockDimensions.IsSupported(spatial.Size.ToVector3())
+                || !IsFinite(spatial.Orientation))
+                throw new InvalidDataException($"Сущность {entityId} содержит некорректный freeform-блок.");
+
+            Quaternion rotation = spatial.Orientation.ToQuaternion();
+            float rotationLength = rotation.LengthSquared();
+            if (!float.IsFinite(rotationLength) || rotationLength < 1e-12f)
+                throw new InvalidDataException($"Сущность {entityId} содержит некорректную ориентацию freeform-блока.");
+        }
     }
 
 
