@@ -55,6 +55,7 @@ static unsafe void Run(string[] args)
     };
     window.OnMouseButton += (_, button, action, _) => input.OnMouseButton(button, action);
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
+    window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
 
     // Курсор скрывается и «захватывается» окном: так мышь можно вращать бесконечно.
     window.SetInputMode(GlfwInputMode.Cursor, Glfw.Constants.GLFW_CURSOR_DISABLED);

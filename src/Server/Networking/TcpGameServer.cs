@@ -167,6 +167,16 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.BatchEditBlocks)
+                {
+                    ClientBlockBatchCommand? batch = JsonSerializer.Deserialize<ClientBlockBatchCommand>(line, JsonOptions);
+                    if (batch is null)
+                        break;
+
+                    await ProcessBatchCommandAsync(connection, batch, serverToken);
+                    continue;
+                }
+
                 ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
                 if (command is null)
                     break;
@@ -272,6 +282,106 @@ public sealed class TcpGameServer(
         // Реплицируем только владельцу этой песочницы. Общей рассылки здесь намеренно нет.
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessBatchCommandAsync(
+        ClientConnection sender,
+        ClientBlockBatchCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = TryExecuteBatchCommand(sender.World, command, out string message);
+        if (accepted)
+            sender.Revision++;
+
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
+
+        await sender.SendAsync(result, cancellationToken);
+
+        // Реплицируем пакетную операцию только владельцу его личной песочницы.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private bool TryExecuteBatchCommand(
+        BlockStructure world,
+        ClientBlockBatchCommand command,
+        out string message)
+    {
+        message = "Неизвестный тип пакетной команды.";
+        if (!command.IsValid || command.Edits is null)
+        {
+            message = "Некорректная пакетная команда редактора.";
+            return false;
+        }
+
+        BlockEdit[] edits = command.Edits;
+        bool remove = edits[0].BlockId == 0;
+        var positions = new List<(int X, int Y, int Z)>(edits.Length);
+        var unique = new HashSet<(int X, int Y, int Z)>();
+
+        foreach (BlockEdit edit in edits)
+        {
+            var position = (edit.X, edit.Y, edit.Z);
+            if (!world.Grid.IsInside(edit.X, edit.Y, edit.Z) || !unique.Add(position))
+            {
+                message = "Пакет содержит координаты вне сетки или повторяющиеся ячейки.";
+                return false;
+            }
+
+            var current = world.Grid.GetBlock(edit.X, edit.Y, edit.Z);
+            if (remove)
+            {
+                if (current.IsAir || world.Registry.Find(current.Id)?.IsCore == true)
+                {
+                    message = "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.";
+                    return false;
+                }
+            }
+            else
+            {
+                var definition = world.Registry.Find(edit.BlockId);
+                if (!current.IsAir || definition is null || !definition.Buildable)
+                {
+                    message = "Вставка отклонена: ячейка занята или тип блока недоступен для стройки.";
+                    return false;
+                }
+            }
+
+            positions.Add(position);
+        }
+
+        if (remove)
+        {
+            int removed = world.RemoveBlocks(positions, notifyDestroyed: false);
+            if (removed != edits.Length)
+            {
+                message = "Удаление отклонено: состояние песочницы изменилось.";
+                return false;
+            }
+
+            BlockConnectivitySystem.DestroyDisconnected(world);
+            message = $"Удалено блоков: {removed}.";
+            return true;
+        }
+
+        BlockConnectivitySystem.DestroyDisconnected(world);
+        var placements = edits
+            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+            .ToArray();
+
+        if (!world.TryPlaceBlocks(placements))
+        {
+            message = "Вставка отклонена: группа должна помещаться в пустые ячейки и соединяться с ядром.";
+            return false;
+        }
+
+        message = $"Вставлено блоков: {placements.Length}.";
+        return true;
     }
 
     private bool TryExecuteCommand(BlockStructure world, ClientCommand command, out string message)

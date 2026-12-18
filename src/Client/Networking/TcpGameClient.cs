@@ -86,6 +86,26 @@ public sealed class TcpGameClient : IDisposable
     public bool SendRemove(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.RemoveBlock, origin, direction, 0);
 
+    /// <summary>Отправляет серверу атомарное изменение нескольких ячеек.</summary>
+    public bool SendBatchEdits(IReadOnlyList<BlockEdit> edits)
+    {
+        if (_shutdown.IsCancellationRequested
+            || edits is null
+            || edits.Count == 0
+            || edits.Count > 256)
+            return false;
+
+        bool remove = edits[0].BlockId == 0;
+        if (edits.Any(edit => (edit.BlockId == 0) != remove))
+            return false;
+
+        var message = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            edits.ToArray());
+        return message.IsValid && _outgoing.Writer.TryWrite(message);
+    }
+
     /// <summary>Отправляет серверу новое состояние органов управления кораблём.</summary>
     public bool SendShipInput(ShipControlState input)
     {
