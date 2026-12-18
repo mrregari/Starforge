@@ -97,9 +97,12 @@ public sealed class ShipBuilderScene
 
     private BlockStructure? _targetStructure;
     private BlockRaycastHit _target;
+    private BlockStructure? _spatialTargetStructure;
+    private SpatialBlockRaycastHit _spatialTarget;
     private Vector3 _interactionRayOrigin;
     private Vector3 _interactionRayDirection = -Vector3.UnitZ;
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
+    private readonly HashSet<long> _selectedSpatialBlocks = [];
     private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
@@ -171,7 +174,9 @@ public sealed class ShipBuilderScene
     public BlockDefinition SelectedBlock { get; private set; }
 
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
-    public int SelectedBlockCount => _selectedBlocks.Count;
+    public int SelectedBlockCount => _selectedBlocks.Count + _selectedSpatialBlocks.Count;
+    public int SelectedSpatialBlockCount => _selectedSpatialBlocks.Count;
+    public bool HasSpatialTarget => IsSpatialTargetActive;
     public bool HasClipboard => _clipboard is { Length: > 0 };
     public int GhostPreviewCount => _ghostPreview.Count;
     public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
@@ -220,7 +225,11 @@ public sealed class ShipBuilderScene
             SelectedBlock = definition;
     }
 
-    public void ClearSelection() => _selectedBlocks.Clear();
+    public void ClearSelection()
+    {
+        _selectedBlocks.Clear();
+        _selectedSpatialBlocks.Clear();
+    }
 
     public void RequestModeChange(ClientGameMode mode) => SetMode(mode);
 
@@ -405,7 +414,7 @@ public sealed class ShipBuilderScene
             switch (ActiveTool)
             {
                 case ShipBuilderTool.Place:
-                    if (_targetStructure == Ship)
+                    if (_targetStructure == Ship && !IsSpatialTargetActive)
                     {
                         if (_networkClient is not null)
                             _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
@@ -421,7 +430,7 @@ public sealed class ShipBuilderScene
 
                 case ShipBuilderTool.Remove:
                     // Если выделение уже есть, удаляем его целиком. Иначе удаляем блок под курсором.
-                    if (_selectedBlocks.Count == 0)
+                    if (_selectedBlocks.Count == 0 && _selectedSpatialBlocks.Count == 0)
                         SelectTarget(placeSelectGroup, placeAddToSelection);
                     RemoveSelection();
                     break;
@@ -824,6 +833,47 @@ public sealed class ShipBuilderScene
             });
         }
 
+        // Freeform OBB-блоки рисуются отдельным проходом. Legacy-ячейки уже
+        // отрисованы сеточным проходом выше, поэтому здесь пропускаются.
+        foreach (SpatialBlock spatialBlock in structure.EnumerateSpatialBlocks())
+        {
+            if (structure.IsLegacySpatialBlock(spatialBlock.InstanceId))
+                continue;
+
+            BlockDefinition? definition = _registry.Find(spatialBlock.Block.Id);
+            if (definition is null)
+                continue;
+
+            Vector3 dimensions = spatialBlock.Geometry.Dimensions.Value;
+            double volume = spatialBlock.Geometry.Dimensions.Volume;
+            float maximumHealth = (float)Math.Clamp(
+                Math.Round(definition.MaxHealth * volume, MidpointRounding.AwayFromZero),
+                1d,
+                ushort.MaxValue);
+            float healthFraction = Math.Clamp(spatialBlock.Block.Health / maximumHealth, 0f, 1f);
+            float brightness = 0.4f + 0.6f * healthFraction;
+            bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
+            bool targeted = structure == _spatialTargetStructure
+                && spatialBlock.InstanceId == _spatialTarget.Block.InstanceId;
+            float tint = !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
+                ? 0.55f
+                : targeted ? 0.45f : 0f;
+            Vector3 blockColor = definition.Color * brightness;
+            if (selected)
+                blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
+
+            Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
+                * Matrix4x4.CreateFromQuaternion(spatialBlock.Geometry.Orientation)
+                * Matrix4x4.CreateTranslation(spatialBlock.Geometry.Center)
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(blockColor, 1f),
+                LightTint = new Vector4(lightInStructure, tint),
+            });
+        }
+
         int meshId = structure == Ship ? 1 : structure == Drone ? 2 : 0;
         if (meshId != 0 && GetAdaptiveMesh(meshId, out _) is not null)
         {
@@ -861,6 +911,8 @@ public sealed class ShipBuilderScene
     {
         _targetStructure = null;
         _target = default;
+        _spatialTargetStructure = null;
+        _spatialTarget = default;
 
         foreach (var structure in _structures)
         {
@@ -870,13 +922,73 @@ public sealed class ShipBuilderScene
                 _targetStructure = structure;
                 _target = hit;
             }
+
+            if (structure.RaycastSpatial(_interactionRayOrigin, _interactionRayDirection, Reach, out var spatialHit)
+                && (_spatialTargetStructure is null || spatialHit.Distance < _spatialTarget.Distance))
+            {
+                _spatialTargetStructure = structure;
+                _spatialTarget = spatialHit;
+            }
         }
     }
+
+    private bool IsSpatialTargetActive =>
+        _spatialTargetStructure is not null
+        && (_targetStructure is null || _spatialTarget.Distance < _target.Distance);
 
     private void SelectTarget(bool selectConnectedGroup, bool addToSelection)
     {
         if (!addToSelection)
+        {
             _selectedBlocks.Clear();
+            _selectedSpatialBlocks.Clear();
+        }
+
+        if (IsSpatialTargetActive)
+        {
+            if (_spatialTargetStructure != Ship)
+                return;
+
+            long anchorId = _spatialTarget.Block.InstanceId;
+            if (!selectConnectedGroup)
+            {
+                if (addToSelection && _selectedSpatialBlocks.Remove(anchorId))
+                    return;
+
+                if (SelectedBlockCount >= BlockStructure.MaximumBatchPlacementCount
+                    && !_selectedSpatialBlocks.Contains(anchorId))
+                {
+                    Console.WriteLine("Выделение ограничено 256 блоками.");
+                    return;
+                }
+
+                _selectedSpatialBlocks.Add(anchorId);
+                Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
+                return;
+            }
+
+            IReadOnlyList<long> group = Ship.GetSpatialConnectedGroup(anchorId);
+            if (group.Count == 0)
+                return;
+
+            int resultingCount = addToSelection
+                ? _selectedBlocks.Count + _selectedSpatialBlocks.Count + group.Count(id => !_selectedSpatialBlocks.Contains(id))
+                : group.Count;
+            if (group.Count > BlockStructure.MaximumBatchPlacementCount
+                || resultingCount > BlockStructure.MaximumBatchPlacementCount)
+            {
+                Console.WriteLine("Выделение ограничено 256 блоками; прежнее выделение сохранено.");
+                return;
+            }
+
+            if (addToSelection && group.All(_selectedSpatialBlocks.Contains))
+                _selectedSpatialBlocks.ExceptWith(group);
+            else
+                _selectedSpatialBlocks.UnionWith(group);
+
+            Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
+            return;
+        }
 
         if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
         {
@@ -963,6 +1075,12 @@ public sealed class ShipBuilderScene
 
     private void CopySelection()
     {
+        if (_selectedSpatialBlocks.Count > 0)
+        {
+            Console.WriteLine("Копирование свободных spatial-блоков будет подключено после миграции clipboard и сетевых команд.");
+            return;
+        }
+
         if (_selectedBlocks.Count == 0)
         {
             Console.WriteLine("Сначала выдели блок или группу средней кнопкой мыши.");
@@ -1014,7 +1132,7 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (_targetStructure != Ship)
+        if (_targetStructure != Ship || IsSpatialTargetActive)
             return;
 
         int targetX = _target.X + (int)_target.Normal.X;
@@ -1088,6 +1206,12 @@ public sealed class ShipBuilderScene
 
     private void MoveSelection()
     {
+        if (_selectedSpatialBlocks.Count > 0)
+        {
+            Console.WriteLine("Перемещение свободных OBB-блоков будет подключено следующим шагом.");
+            return;
+        }
+
         if (_selectedBlocks.Count == 0)
         {
             Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
@@ -1141,6 +1265,12 @@ public sealed class ShipBuilderScene
 
     private void RotateSelection()
     {
+        if (_selectedSpatialBlocks.Count > 0)
+        {
+            Console.WriteLine("Поворот свободных OBB-блоков будет подключён следующим шагом.");
+            return;
+        }
+
         if (_selectedBlocks.Count == 0)
         {
             Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
@@ -1197,9 +1327,15 @@ public sealed class ShipBuilderScene
 
     private void RemoveSelection()
     {
-        if (_selectedBlocks.Count == 0)
+        if (_selectedBlocks.Count == 0 && _selectedSpatialBlocks.Count == 0)
         {
             Console.WriteLine("Нет выделенных блоков. Выбери блок средней кнопкой мыши.");
+            return;
+        }
+
+        if (_networkClient is not null && _selectedSpatialBlocks.Count > 0)
+        {
+            Console.WriteLine("Удаление свободных блоков по сети станет доступно после обновления сетевого протокола.");
             return;
         }
 
@@ -1208,36 +1344,42 @@ public sealed class ShipBuilderScene
             .Select(cell => new BlockEdit(cell.X, cell.Y, cell.Z, 0))
             .ToArray();
 
-        if (edits.Length == 0)
-        {
-            Console.WriteLine("Ядро корабля нельзя удалить.");
-            return;
-        }
-
-        bool queued;
+        int removedLegacy = 0;
+        int removedSpatial = 0;
         if (_networkClient is not null)
         {
-            queued = _networkClient.SendBatchEdits(edits);
+            if (edits.Length == 0 || !_networkClient.SendBatchEdits(edits))
+            {
+                Console.WriteLine("Не удалось отправить удаление: операция отклонена или соединение недоступно.");
+                return;
+            }
+            removedLegacy = edits.Length;
         }
         else
         {
-            int removed = Ship.RemoveBlocks(
-                edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
-                notifyDestroyed: false);
+            if (edits.Length > 0)
+                removedLegacy = Ship.RemoveBlocks(
+                    edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
+                    notifyDestroyed: false);
+
+            if (_selectedSpatialBlocks.Count > 0)
+                removedSpatial = Ship.RemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
+
             GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
-            queued = removed > 0;
-            if (queued)
+            if (removedLegacy + removedSpatial > 0)
                 PrintStats();
         }
 
-        if (queued)
+        if (removedLegacy + removedSpatial > 0)
         {
+            int requested = edits.Length + _selectedSpatialBlocks.Count;
             _selectedBlocks.Clear();
-            Console.WriteLine($"Отправлено удаление блоков: {edits.Length}.");
+            _selectedSpatialBlocks.Clear();
+            Console.WriteLine($"Удалено блоков: {removedLegacy + removedSpatial} из выбранных {requested}.");
         }
         else
         {
-            Console.WriteLine("Не удалось удалить выделение: операция отклонена или соединение недоступно.");
+            Console.WriteLine("Удаление не выполнено: выбранные блоки отсутствуют или операция отклонена.");
         }
     }
 
@@ -1410,8 +1552,10 @@ public sealed class ShipBuilderScene
 
         RefreshActiveStructures();
         _selectedBlocks.Clear();
+        _selectedSpatialBlocks.Clear();
         _clipboard = null;
         _targetStructure = null;
+        _spatialTargetStructure = null;
 
         Console.WriteLine(mode == ClientGameMode.Builder
             ? "Личное пространство строительства: курсор свободен, урон отключён."
