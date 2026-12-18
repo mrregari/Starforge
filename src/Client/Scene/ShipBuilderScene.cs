@@ -90,7 +90,7 @@ public sealed class ShipBuilderScene
         _builderCamera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
         _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
         _gameplayCamera = new FreeCamera { Pitch = -0.12f, MouseSensitivity = 0.0025f };
-        _gameplayCamera.BeginOrbit(Ship.Transform.Position, 24f);
+        _gameplayCamera.BeginOrbit(Ship.Transform.Position, 18f);
         Camera = _builderCamera;
         Mode = ClientGameMode.Builder;
         SelectedBlock = registry.Buildable[0];
