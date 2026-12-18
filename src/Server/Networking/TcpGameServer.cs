@@ -29,6 +29,7 @@ public sealed class TcpGameServer(
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 16_384;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
+    private const int MaxReplicatedShipBlockCount = 4096;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly TcpListener _listener = new(address, port);
@@ -339,20 +340,29 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool builderMode = command.Mode == ClientGameMode.Builder;
+        bool deployedShip = false;
+        bool deploymentRejected = false;
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode == builderMode)
                 return;
 
-            if (_gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            // Выход из приватного Builder публикует последнюю собранную конфигурацию
+            // в игровой корабль. Сервер повторно проверяет целостность всей конструкции.
+            if (!builderMode && sender.IsBuilderMode)
+            {
+                deployedShip = sender.GameplayWorld.TryReplaceContentsFrom(sender.BuilderWorld);
+                deploymentRejected = !deployedShip;
+            }
+
+            if (!deploymentRejected
+                && _gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
                 && ship is not null
                 && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
                 && physics is not null)
             {
                 if (builderMode)
                 {
-                    // Builder не должен продолжать перемещать корабль в общем игровом мире.
-                    // Запоминаем инерцию, чтобы после выхода из редактора её можно было восстановить.
                     sender.SuspendedLinearVelocity = physics.LinearVelocity;
                     sender.SuspendedAngularVelocity = physics.AngularVelocity;
                     sender.HasSuspendedMotion = true;
@@ -367,8 +377,20 @@ public sealed class TcpGameServer(
                 }
             }
 
-            sender.IsBuilderMode = builderMode;
+            if (!deploymentRejected)
+                sender.IsBuilderMode = builderMode;
         }
+
+        if (deploymentRejected)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                Accepted: false,
+                Message: "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.",
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
         sender.Revision++;
         await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
         await sender.SendAsync(new ServerMessage(
@@ -376,8 +398,13 @@ public sealed class TcpGameServer(
             Accepted: true,
             Message: builderMode
                 ? "Открыта личная строительная комната."
-                : "Выполнен вход в игровое пространство.",
+                : deployedShip
+                    ? "Корабль опубликован в игровом мире."
+                    : "Выполнен вход в игровое пространство.",
             Revision: sender.Revision), cancellationToken);
+
+        if (deployedShip)
+            BroadcastRemoteShipGeometry(sender);
     }
 
     private async Task ProcessCommandAsync(
@@ -605,7 +632,7 @@ public sealed class TcpGameServer(
         return false;
     }
 
-    private static ServerMessage CreateEntitySnapshot(
+    private ServerMessage CreateEntitySnapshot(
         ClientConnection connection,
         SectorManager sectors)
     {
@@ -633,14 +660,16 @@ public sealed class TcpGameServer(
             EntityRevision: connection.EntityRevision,
             Entities: states.ToArray(),
             RemovedEntityIds: Array.Empty<long>(),
-            ControlledEntityId: connection.ControlledEntityId);
+            ControlledEntityId: connection.ControlledEntityId,
+            RemoteShips: CreateRemoteShipSnapshots(connection, sectors));
     }
 
-    private static ServerMessage? CreateEntityDelta(
+    private ServerMessage? CreateEntityDelta(
         ClientConnection connection,
         SectorManager sectors)
     {
         var changed = new List<EntityTransformState>();
+        var newlyAddedIds = new HashSet<long>();
         var activeIds = new HashSet<long>();
 
         if (sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates sector))
@@ -655,8 +684,13 @@ public sealed class TcpGameServer(
                 }
 
                 activeIds.Add(state.EntityId);
-                if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous)
-                    || previous != state)
+                if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous))
+                {
+                    changed.Add(state);
+                    newlyAddedIds.Add(state.EntityId);
+                    connection.LastSentEntityStates[state.EntityId] = state;
+                }
+                else if (previous != state)
                 {
                     changed.Add(state);
                     connection.LastSentEntityStates[state.EntityId] = state;
@@ -682,7 +716,113 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.EntityDelta,
             EntityRevision: connection.EntityRevision,
             Entities: changed.ToArray(),
-            RemovedEntityIds: removed.ToArray());
+            RemovedEntityIds: removed.ToArray(),
+            RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors));
+    }
+
+    private void BroadcastRemoteShipGeometry(ClientConnection owner)
+    {
+        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(owner);
+        if (snapshot is null)
+            return;
+
+        lock (_simulationLock)
+        {
+            if (!_sectors.TryGetSector(owner.ControlledEntityId, out SectorCoordinates ownerSector))
+                return;
+
+            foreach (ClientConnection recipient in _clients.Values)
+            {
+                if (ReferenceEquals(recipient, owner)
+                    || !_sectors.TryGetSector(recipient.ControlledEntityId, out SectorCoordinates recipientSector)
+                    || recipientSector != ownerSector)
+                {
+                    continue;
+                }
+
+                recipient.EntityRevision++;
+                var update = new ServerMessage(
+                    NetworkMessageTypes.EntityDelta,
+                    EntityRevision: recipient.EntityRevision,
+                    Entities: Array.Empty<EntityTransformState>(),
+                    RemovedEntityIds: Array.Empty<long>(),
+                    RemoteShips: [snapshot]);
+                if (!recipient.TryQueueSend(update))
+                {
+                    Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
+                    recipient.Dispose();
+                }
+            }
+        }
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshots(
+        ClientConnection currentConnection,
+        SectorManager sectors)
+    {
+        if (!sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorCoordinates currentSector))
+            return Array.Empty<RemoteShipState>();
+
+        var visibleIds = new HashSet<long>(sectors.GetEntityIds(currentSector));
+        return CreateRemoteShipSnapshotsForIds(visibleIds, currentConnection, sectors);
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshotsForIds(
+        HashSet<long> entityIds,
+        ClientConnection currentConnection,
+        SectorManager sectors)
+    {
+        if (entityIds.Count == 0
+            || !sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorCoordinates currentSector))
+        {
+            return Array.Empty<RemoteShipState>();
+        }
+
+        ClientConnection[] connections = _clients.Values
+            .Append(currentConnection)
+            .Distinct()
+            .ToArray();
+        var snapshots = new List<RemoteShipState>(Math.Min(entityIds.Count, connections.Length));
+
+        foreach (ClientConnection connection in connections)
+        {
+            if (!entityIds.Contains(connection.ControlledEntityId)
+                || !sectors.TryGetSector(connection.ControlledEntityId, out SectorCoordinates shipSector)
+                || shipSector != currentSector)
+            {
+                continue;
+            }
+
+            RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(connection);
+            if (snapshot is not null)
+                snapshots.Add(snapshot);
+        }
+
+        return snapshots.ToArray();
+    }
+
+    private static RemoteShipState? TryCreateRemoteShipSnapshot(ClientConnection connection)
+    {
+        BlockStructure world = connection.GameplayWorld;
+        if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
+            return null;
+
+        var blocks = new List<BlockState>(world.Stats.BlockCount);
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            Block block = world.Grid.GetBlock(x, y, z);
+            if (!block.IsAir)
+                blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
+        }
+
+        return new RemoteShipState(
+            connection.ControlledEntityId,
+            world.Grid.SizeX,
+            world.Grid.SizeY,
+            world.Grid.SizeZ,
+            blocks.ToArray());
     }
 
     private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
