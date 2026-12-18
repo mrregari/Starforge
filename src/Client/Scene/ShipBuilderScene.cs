@@ -29,6 +29,9 @@ public struct DrawItem
 
     /// <summary>XYZ: направление на свет в системе координат объекта. W: сила подсветки от 0 до 1.</summary>
     public Vector4 LightTint;
+
+    /// <summary>0 draws the shared cube; 1/2 draw cached adaptive meshes for Ship/Drone.</summary>
+    public int MeshId;
 }
 
 /// <summary>
@@ -58,6 +61,7 @@ public sealed class ShipBuilderScene
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
+    private readonly Dictionary<int, (long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private ShipControlState? _lastSentShipInput;
 
     private float _droneAngle;
@@ -103,6 +107,25 @@ public sealed class ShipBuilderScene
     public BlockDefinition SelectedBlock { get; private set; }
 
     public int CubeIndexCount => _cube.IndexCount;
+
+    /// <summary>Gets a cached combined adaptive mesh and its source geometry revision.</summary>
+    public Mesh? GetAdaptiveMesh(int meshId, out long revision)
+    {
+        BlockStructure structure = meshId switch
+        {
+            1 => Ship,
+            2 => Drone,
+            _ => throw new ArgumentOutOfRangeException(nameof(meshId)),
+        };
+
+        revision = structure.GeometryRevision;
+        if (_adaptiveMeshCache.TryGetValue(meshId, out var cached) && cached.Revision == revision)
+            return cached.Mesh;
+
+        Mesh? mesh = AdaptiveVoxelMeshBuilder.BuildStructure(structure);
+        _adaptiveMeshCache[meshId] = (revision, mesh);
+        return mesh;
+    }
 
     /// <summary>
     /// Геометрия куба для загрузки на видеокарту: вершины как последовательность
@@ -404,6 +427,10 @@ public sealed class ShipBuilderScene
             if (definition is null || IsFullyEnclosed(structure, x, y, z))
                 continue;
 
+            // Damaged blocks are rendered from their adaptive surface mesh below, not as full cubes.
+            if (structure.TryGetAdaptiveBlock(x, y, z, out _))
+                continue;
+
             float healthFraction = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
 
@@ -420,6 +447,20 @@ public sealed class ShipBuilderScene
                 Mvp = model * viewProjection,
                 Color = new Vector4(definition.Color * brightness, 1f),
                 LightTint = new Vector4(lightInStructure, tint),
+            });
+        }
+
+        int meshId = structure == Ship ? 1 : structure == Drone ? 2 : 0;
+        if (meshId != 0 && GetAdaptiveMesh(meshId, out _) is not null)
+        {
+            var gridOrigin = Matrix4x4.CreateTranslation(
+                -grid.SizeX * 0.5f, -grid.SizeY * 0.5f, -grid.SizeZ * 0.5f);
+            items.Add(new DrawItem
+            {
+                Mvp = gridOrigin * structureMatrix * viewProjection,
+                Color = new Vector4(0.62f, 0.66f, 0.72f, 1f),
+                LightTint = new Vector4(lightInStructure, 0.08f),
+                MeshId = meshId,
             });
         }
     }
@@ -463,7 +504,7 @@ public sealed class ShipBuilderScene
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
-        var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlock(structure, hit.X, hit.Y, hit.Z, ShotDamage);
+        var outcome = structure.DamageBlockFromRay(Camera.Position, Camera.Forward, Reach, ShotDamage, out hit);
         switch (outcome)
         {
             case DamageOutcome.Damaged:
