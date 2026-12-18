@@ -44,6 +44,9 @@ public sealed class TcpGameServer(
     private long _nextClientId;
     private Task? _acceptTask;
 
+    /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
+    public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
+
     public void Start()
     {
         if (_acceptTask is not null)
