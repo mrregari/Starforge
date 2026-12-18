@@ -983,8 +983,8 @@ public sealed class ShipBuilderScene
                 return;
             }
 
-            if (addToSelection && group.All(_selectedSpatialBlocks.Contains))
-                _selectedSpatialBlocks.ExceptWith(group);
+            if (addToSelection && spatialGroup.All(_selectedSpatialBlocks.Contains))
+                _selectedSpatialBlocks.ExceptWith(spatialGroup);
             else
                 _selectedSpatialBlocks.UnionWith(group);
 
