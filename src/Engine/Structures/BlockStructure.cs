@@ -40,6 +40,10 @@ public class BlockStructure : SceneObject
 {
     public const int MaximumBatchPlacementCount = 256;
 
+    // Float transforms and DDA boundary intersections can drift by a few ULPs.
+    // Larger deviations are rejected instead of being silently converted into a hit.
+    private const float RayHitPointTolerance = 1e-3f;
+
     private static readonly (int X, int Y, int Z)[] Neighbors =
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
@@ -347,7 +351,27 @@ public class BlockStructure : SceneObject
             return DamageOutcome.None;
 
         Vector3 localPoint = hit.Point - new Vector3(hit.X, hit.Y, hit.Z);
-        return DamageBlock(hit.X, hit.Y, hit.Z, localPoint, amount);
+        if (!TryClampRayHitPoint(localPoint, out Vector3 normalizedHitPoint))
+            return DamageOutcome.None;
+
+        return DamageBlock(hit.X, hit.Y, hit.Z, normalizedHitPoint, amount);
+    }
+
+    /// <summary>
+    /// Converts a DDA hit into block-local coordinates. Only small floating-point boundary drift
+    /// is clamped; a point materially outside the hit cell is treated as a miss.
+    /// </summary>
+    private static bool TryClampRayHitPoint(Vector3 point, out Vector3 normalizedPoint)
+    {
+        normalizedPoint = default;
+        if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z)
+            || point.X < -RayHitPointTolerance || point.X > 1f + RayHitPointTolerance
+            || point.Y < -RayHitPointTolerance || point.Y > 1f + RayHitPointTolerance
+            || point.Z < -RayHitPointTolerance || point.Z > 1f + RayHitPointTolerance)
+            return false;
+
+        normalizedPoint = Vector3.Clamp(point, Vector3.Zero, Vector3.One);
+        return true;
     }
 
     /// <summary>Удаляет несколько блоков за один пересчёт связности.</summary>
