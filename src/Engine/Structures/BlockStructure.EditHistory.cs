@@ -49,8 +49,9 @@ public partial class BlockStructure
     {
         lock (_builderHistoryLock)
         {
-            if (!_builderUndo.TryPop(out BuilderEditSnapshot? previous))
+            if (_builderUndo.Count == 0)
                 return false;
+            BuilderEditSnapshot previous = _builderUndo.Pop();
 
             BuilderEditSnapshot current = CaptureBuilderEditSnapshot();
             if (!TryApplyBuilderEditSnapshot(previous))
@@ -69,8 +70,9 @@ public partial class BlockStructure
     {
         lock (_builderHistoryLock)
         {
-            if (!_builderRedo.TryPop(out BuilderEditSnapshot? next))
+            if (_builderRedo.Count == 0)
                 return false;
+            BuilderEditSnapshot next = _builderRedo.Pop();
 
             BuilderEditSnapshot current = CaptureBuilderEditSnapshot();
             if (!TryApplyBuilderEditSnapshot(next))
