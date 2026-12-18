@@ -26,7 +26,8 @@ public sealed class TcpGameServer(
     int port,
     GameContent content,
     Func<BlockStructure> createSandbox,
-    GalaxyRegistry galaxyRegistry) : IAsyncDisposable
+    GalaxyRegistry galaxyRegistry,
+    FileSectorSnapshotStore? snapshotStore = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 131_072;
@@ -44,6 +45,7 @@ public sealed class TcpGameServer(
     private float _entityReplicationElapsed;
     private long _nextClientId;
     private Task? _acceptTask;
+    private Task? _autosaveTask;
 
     /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
     public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
@@ -60,11 +62,63 @@ public sealed class TcpGameServer(
         ArgumentNullException.ThrowIfNull(createSandbox);
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
-        _sectorRuntimes = new SectorRuntimeManager(_galaxy, content);
+        _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
         _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
+        if (_sectorRuntimes.PersistenceEnabled)
+        {
+            _autosaveTask = AutosaveLoopAsync(_shutdown.Token);
+            Console.WriteLine("Загрузка/автосохранение секторов включены (интервал 30 секунд).");
+        }
+        else
+        {
+            Console.WriteLine("ВНИМАНИЕ: STARFORGE_WORLD_SAVE_KEY не задан; persistence секторов отключён.");
+        }
         Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
+    }
+
+    private async Task AutosaveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+                SectorSnapshot[] snapshots;
+                SectorId[] inactiveAtCapture;
+                lock (_simulationLock)
+                {
+                    snapshots = _sectorRuntimes.CaptureSnapshots();
+                    inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
+                        .Where(runtime => !runtime.IsActive)
+                        .Select(runtime => runtime.Id)
+                        .ToArray();
+                }
+
+                try
+                {
+                    await _sectorRuntimes.SaveSnapshotsAsync(snapshots, cancellationToken);
+                    lock (_simulationLock)
+                    {
+                        int unloaded = _sectorRuntimes.UnloadInactive(inactiveAtCapture);
+                        if (unloaded > 0)
+                            Console.WriteLine($"Автосохранение: сохранено {snapshots.Length} секторов, выгружено {unloaded} неактивных runtime.");
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    // При ошибке записи runtime остаётся в памяти и не выгружается.
+                    Console.WriteLine($"Ошибка автосохранения секторов: {exception.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     private async Task AcceptLoopAsync(CancellationToken cancellationToken)
@@ -1480,7 +1534,27 @@ public sealed class TcpGameServer(
             catch (OperationCanceledException) { }
         }
 
-        _shutdown.Dispose();
+        if (_autosaveTask is not null)
+            await _autosaveTask;
+
+        try
+        {
+            SectorSnapshot[] finalSnapshots;
+            lock (_simulationLock)
+                finalSnapshots = _sectorRuntimes.CaptureSnapshots();
+            await _sectorRuntimes.SaveSnapshotsAsync(finalSnapshots);
+            Console.WriteLine($"Финальное сохранение: записано {finalSnapshots.Length} секторов.");
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"ОШИБКА финального сохранения секторов: {exception}");
+            throw;
+        }
+        finally
+        {
+            snapshotStore?.Dispose();
+            _shutdown.Dispose();
+        }
     }
 
     private sealed class ClientConnection : IDisposable
