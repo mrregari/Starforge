@@ -11,13 +11,13 @@ This stage introduces a shared authoritative ECS gameplay space for all connecte
 - The shared ECS systems advance exactly once per server tick, not once per connected client.
 - Entity snapshots include all currently active gameplay entities. Transform deltas are independently revisioned and sent to every connected client at 20 Hz.
 - Disconnecting a player removes that player's ship from the shared manager; other clients receive the removal through their next entity delta.
-- Gameplay clients follow their own controlled entity and display other ships as lightweight proxy cubes.
+- Gameplay clients follow their own controlled entity and display other ships as lightweight proxy boxes.
 
 ## Deliberate limitations
 
 This is the first shared multiplayer layer, not a complete shared sector simulation.
 
-- The block-grid model for each player's ship is still allocated per session. Other players' ships are currently visible as transform-only proxy cubes; their full block geometry is not replicated.
+- The block-grid model for each player's ship is still allocated per session. Other players' ships are currently visible as transform-only proxy boxes; their full block geometry is not replicated.
 - Builder rooms remain private and are not inserted into the shared ECS world.
 - Shared damage, construction permissions, collision between ships, player names, factions, sector streaming, persistence, and interest management are not part of this stage.
 - Spawn positions currently use a simple per-connection spacing rule. A sector spawn allocator will replace it later.
