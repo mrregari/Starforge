@@ -78,7 +78,7 @@ public static class ShipBuilderUi
         ImGui.End();
 
         ImGui.SetNextWindowPos(new float2(Math.Max(280, viewportWidth * 0.5f - 230), 14), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(460, 250), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(460, 300), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / SHIPYARD"u8))
         {
             ImGui.Text("PRIVATE SHIP CONSTRUCTION"u8);
@@ -93,6 +93,8 @@ public static class ShipBuilderUi
                 scene.SetBuilderTool(ShipBuilderTool.Copy);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Move ? "> " : "")}MOVE"))
                 scene.SetBuilderTool(ShipBuilderTool.Move);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Paste ? "> " : "")}PASTE FROM CLIPBOARD"))
+                scene.BeginPastePreview();
             ImGui.Separator();
             ImGui.Text("ROTATE SELECTED GROUP 90°"u8);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
@@ -103,7 +105,7 @@ public static class ShipBuilderUi
                 scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
             ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
-            ImGui.Text("RMB ORBIT  |  WHEEL ZOOM  |  CTRL+V PASTE  |  DELETE REMOVE"u8);
+            ImGui.Text("CTRL+V PREVIEW PASTE  |  LMB CONFIRM  |  DELETE REMOVE"u8);
         }
         ImGui.End();
     }

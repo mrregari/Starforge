@@ -149,6 +149,65 @@ public class BlockStructure : SceneObject
     }
 
     /// <summary>
+    /// Проверяет пакет размещения без изменения сетки. Учитывает цепочку новых блоков:
+    /// вся группа должна иметь путь по новым ячейкам до уже связанной части корабля.
+    /// </summary>
+    public bool CanPlaceBlocks(IReadOnlyList<(int X, int Y, int Z, ushort BlockId)> placements)
+    {
+        ArgumentNullException.ThrowIfNull(placements);
+        if (IsDestroyed || placements.Count == 0 || placements.Count > MaximumBatchPlacementCount)
+            return false;
+
+        var placementSet = new HashSet<(int X, int Y, int Z)>(placements.Count);
+        foreach (var placement in placements)
+        {
+            if (!Grid.IsInside(placement.X, placement.Y, placement.Z)
+                || !placementSet.Add((placement.X, placement.Y, placement.Z))
+                || !Grid.GetBlock(placement.X, placement.Y, placement.Z).IsAir)
+                return false;
+
+            BlockDefinition? definition = Registry.Find(placement.BlockId);
+            if (definition is null || !definition.Buildable)
+                return false;
+        }
+
+        // Начинаем обход со всех новых блоков, которые непосредственно касаются
+        // уже связанной с ядром конструкции.
+        var reachable = new HashSet<(int X, int Y, int Z)>();
+        var pending = new Queue<(int X, int Y, int Z)>();
+        foreach (var placement in placements)
+        {
+            foreach (var offset in Neighbors)
+            {
+                int x = placement.X + offset.X;
+                int y = placement.Y + offset.Y;
+                int z = placement.Z + offset.Z;
+                if (!Grid.IsInside(x, y, z) || !IsConnected(x, y, z))
+                    continue;
+
+                var cell = (placement.X, placement.Y, placement.Z);
+                if (reachable.Add(cell))
+                    pending.Enqueue(cell);
+                break;
+            }
+        }
+
+        // Затем распространяем достижимость только по ячейкам этой вставки.
+        while (pending.Count > 0)
+        {
+            var current = pending.Dequeue();
+            foreach (var offset in Neighbors)
+            {
+                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
+                if (placementSet.Contains(next) && reachable.Add(next))
+                    pending.Enqueue(next);
+            }
+        }
+
+        return reachable.Count == placementSet.Count;
+    }
+
+    /// <summary>
     /// Атомарно добавляет небольшую группу блоков. Все ячейки должны быть пустыми и находиться
     /// в пределах сетки, все типы должны быть доступны для стройки, а каждый новый блок —
     /// соединяться с ядром после применения всей группы.

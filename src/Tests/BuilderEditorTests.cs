@@ -557,4 +557,52 @@ public sealed class BuilderEditorTests
         Assert.False((message with { Sources = [new BlockCell(5, 4, 4), new BlockCell(5, 4, 4)] }).IsValid);
     }
 
+
+    [Fact]
+    public void BlockStructure_CanPlaceBlocks_AcceptsConnectedBatchWithoutMutatingStructure()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 7, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        var placements = new[]
+        {
+            (4, 3, 3, hull),
+            (5, 3, 3, hull),
+            (6, 3, 3, hull),
+        };
+
+        long revisionBefore = structure.GeometryRevision;
+        var statsBefore = structure.Stats;
+
+        Assert.True(structure.CanPlaceBlocks(placements));
+
+        Assert.Equal(revisionBefore, structure.GeometryRevision);
+        Assert.Equal(statsBefore, structure.Stats);
+        Assert.True(structure.Grid.GetBlock(4, 3, 3).IsAir);
+        Assert.True(structure.Grid.GetBlock(5, 3, 3).IsAir);
+        Assert.True(structure.Grid.GetBlock(6, 3, 3).IsAir);
+    }
+
+    [Fact]
+    public void BlockStructure_CanPlaceBlocks_RejectsDisconnectedDuplicateOccupiedAndInvalidCells()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 7, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        ushort core = registry.Get("block_core").Id;
+
+        Assert.False(structure.CanPlaceBlocks([
+            (4, 3, 3, hull),
+            (6, 3, 3, hull),
+        ]));
+        Assert.False(structure.CanPlaceBlocks([
+            (4, 3, 3, hull),
+            (4, 3, 3, hull),
+        ]));
+        Assert.False(structure.CanPlaceBlocks([(3, 3, 3, hull)]));
+        Assert.False(structure.CanPlaceBlocks([(2, 3, 3, core)]));
+        Assert.False(structure.CanPlaceBlocks([(99, 3, 3, hull)]));
+        Assert.False(structure.CanPlaceBlocks([]));
+    }
+
 }
