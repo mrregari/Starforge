@@ -986,7 +986,7 @@ public sealed class ShipBuilderScene
             if (addToSelection && spatialGroup.All(_selectedSpatialBlocks.Contains))
                 _selectedSpatialBlocks.ExceptWith(spatialGroup);
             else
-                _selectedSpatialBlocks.UnionWith(group);
+                _selectedSpatialBlocks.UnionWith(spatialGroup);
 
             Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
             return;
