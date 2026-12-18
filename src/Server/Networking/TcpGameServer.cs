@@ -1539,11 +1539,14 @@ public sealed class TcpGameServer(
 
         try
         {
-            SectorSnapshot[] finalSnapshots;
-            lock (_simulationLock)
-                finalSnapshots = _sectorRuntimes.CaptureSnapshots();
-            await _sectorRuntimes.SaveSnapshotsAsync(finalSnapshots);
-            Console.WriteLine($"Финальное сохранение: записано {finalSnapshots.Length} секторов.");
+            if (_sectorRuntimes.PersistenceEnabled)
+            {
+                SectorSnapshot[] finalSnapshots;
+                lock (_simulationLock)
+                    finalSnapshots = _sectorRuntimes.CaptureSnapshots();
+                await _sectorRuntimes.SaveSnapshotsAsync(finalSnapshots);
+                Console.WriteLine($"Финальное сохранение: записано {finalSnapshots.Length} секторов.");
+            }
         }
         catch (Exception exception)
         {
