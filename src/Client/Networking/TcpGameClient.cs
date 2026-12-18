@@ -254,6 +254,18 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Запрашивает отмену или повтор последней серверно-подтверждённой строительной операции.</summary>
+    public bool SendBuilderHistory(bool redo)
+    {
+        if (_shutdown.IsCancellationRequested)
+            return false;
+
+        var command = new ClientBuilderHistoryCommand(
+            redo ? NetworkMessageTypes.RedoBuilderEdit : NetworkMessageTypes.UndoBuilderEdit,
+            Interlocked.Increment(ref _nextRequestId));
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
     {
