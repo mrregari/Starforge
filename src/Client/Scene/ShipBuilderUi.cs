@@ -65,6 +65,8 @@ public static class ShipBuilderUi
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
+            ImGui.Text($"GHOST PREVIEW   {(scene.GhostPreviewCount == 0 ? "—" : scene.GhostPreviewValid ? "VALID" : "BLOCKED")}");
+            ImGui.Text($"PREVIEW BLOCKS  {scene.GhostPreviewCount}");
             ImGui.Separator();
 
             if (ImGui.Button("CLEAR SELECTION"u8))

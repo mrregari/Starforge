@@ -334,4 +334,41 @@ public sealed class BuilderEditorTests
         Assert.False((message with { DeltaX = 0, DeltaY = 0, DeltaZ = 0 }).IsValid);
         Assert.False((message with { Sources = [new BlockCell(4, 3, 3), new BlockCell(4, 3, 3)] }).IsValid);
     }
+
+    [Fact]
+    public void BlockStructure_CanPlaceBlockAt_RequiresEmptyBuildableCellConnectedToCore()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+
+        Assert.True(structure.CanPlaceBlockAt(5, 3, 3, hull));
+        Assert.False(structure.CanPlaceBlockAt(4, 3, 3, hull));
+        Assert.False(structure.CanPlaceBlockAt(7, 3, 3, hull));
+        Assert.False(structure.CanPlaceBlockAt(-1, 3, 3, hull));
+        Assert.True(structure.PlaceBlockAt(5, 3, 3, hull));
+        Assert.False(structure.CanPlaceBlockAt(5, 3, 3, hull));
+    }
+
+    [Fact]
+    public void BlockStructure_CanMoveBlocks_PredictsConnectivityWithoutMutatingGrid()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var structure = new BlockStructure("test", 9, 7, 7, registry);
+        ushort hull = registry.Get("block_hull").Id;
+        Assert.True(structure.TryPlaceBlocks([
+            (5, 3, 3, hull),
+            (5, 3, 4, hull),
+            (6, 3, 3, hull),
+            (7, 3, 3, hull),
+        ]));
+
+        Assert.True(structure.CanMoveBlocks([(6, 3, 3), (7, 3, 3)], 0, 0, 1));
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 3, 3).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(7, 3, 3).Id);
+        Assert.True(structure.Grid.GetBlock(6, 3, 4).IsAir);
+
+        Assert.False(structure.CanMoveBlocks([(6, 3, 3)], 0, 1, 0));
+        Assert.False(structure.CanMoveBlocks([(6, 3, 3)], -20, 0, 0));
+    }
 }

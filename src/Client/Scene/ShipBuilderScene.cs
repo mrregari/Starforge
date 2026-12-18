@@ -96,6 +96,8 @@ public sealed class ShipBuilderScene
     private Vector3 _interactionRayOrigin;
     private Vector3 _interactionRayDirection = -Vector3.UnitZ;
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
+    private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
+    private bool _ghostPreviewValid;
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
 
@@ -157,6 +159,8 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count;
     public bool HasClipboard => _clipboard is { Length: > 0 };
+    public int GhostPreviewCount => _ghostPreview.Count;
+    public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
 
@@ -330,6 +334,7 @@ public sealed class ShipBuilderScene
         // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
+        UpdateGhostPreview(uiWantsMouse);
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
         if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
@@ -687,6 +692,9 @@ public sealed class ShipBuilderScene
             });
         }
 
+        if (Mode == ClientGameMode.Builder)
+            AddGhostPreview(viewProjection, items);
+
         // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
         if (Mode == ClientGameMode.Gameplay)
         {
@@ -907,6 +915,67 @@ public sealed class ShipBuilderScene
             : $"Скопировано блоков: {_clipboard.Length}. Наведи прицел на грань и нажми Ctrl+V.");
     }
 
+    private void UpdateGhostPreview(bool uiWantsMouse)
+    {
+        _ghostPreview.Clear();
+        _ghostPreviewValid = false;
+        if (Mode != ClientGameMode.Builder || uiWantsMouse || _targetStructure != Ship)
+            return;
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+
+        if (ActiveTool == ShipBuilderTool.Place)
+        {
+            _ghostPreviewValid = Ship.CanPlaceBlockAt(targetX, targetY, targetZ, SelectedBlock.Id);
+            _ghostPreview.Add((targetX, targetY, targetZ, SelectedBlock.Id));
+            return;
+        }
+
+        if (ActiveTool != ShipBuilderTool.Move || _selectedBlocks.Count == 0)
+            return;
+
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            return;
+
+        var sources = _selectedBlocks.ToArray();
+        _ghostPreviewValid = Ship.CanMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        foreach (var source in sources)
+        {
+            Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+            if (!block.IsAir)
+                _ghostPreview.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ, block.Id));
+        }
+    }
+
+    private void AddGhostPreview(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (_ghostPreview.Count == 0)
+            return;
+
+        Vector3 color = _ghostPreviewValid
+            ? new Vector3(0.18f, 0.95f, 0.42f)
+            : new Vector3(1f, 0.16f, 0.12f);
+        Matrix4x4 structureMatrix = Ship.WorldMatrix;
+        foreach (var ghost in _ghostPreview)
+        {
+            Matrix4x4 model = Matrix4x4.CreateTranslation(Ship.CellToLocal(ghost.X, ghost.Y, ghost.Z))
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(color, 0.34f),
+                LightTint = new Vector4(LightDirection, 0.12f),
+                MeshId = -1,
+            });
+        }
+    }
+
     private void MoveSelection()
     {
         if (_selectedBlocks.Count == 0)
@@ -924,9 +993,10 @@ public sealed class ShipBuilderScene
         int targetX = _target.X + (int)_target.Normal.X;
         int targetY = _target.Y + (int)_target.Normal.Y;
         int targetZ = _target.Z + (int)_target.Normal.Z;
-        int deltaX = targetX - _selectionAnchor.X;
-        int deltaY = targetY - _selectionAnchor.Y;
-        int deltaZ = targetZ - _selectionAnchor.Z;
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
         if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
         {
             Console.WriteLine("Группа уже находится в выбранной позиции.");
