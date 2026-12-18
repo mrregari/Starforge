@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Entities;
+using Engine.Parameters;
 using Engine.Prototypes;
 using Engine.Structures;
 using Engine.World;
@@ -57,14 +58,17 @@ public sealed record ShipControlSnapshot(float Throttle, float Pitch, float Yaw,
 
 public sealed record ShipStructureSnapshot(int SizeX, int SizeY, int SizeZ, int SubdivisionBudgetCapacity, BlockCellSnapshot[] Blocks);
 
-public readonly record struct BlockCellSnapshot(int X, int Y, int Z, ushort BlockId, ushort Health);
+public sealed record BlockParameterSnapshot(string Name, ParameterType Type, double Number = 0, string? Text = null, Vector3Snapshot? Vector = null, bool Boolean = false);
+
+public readonly record struct BlockCellSnapshot(int X, int Y, int Z, ushort BlockId, ushort Health, string? PrototypeId = null, AdaptiveVoxelBlockSnapshot? Adaptive = null, BlockParameterSnapshot[]? Parameters = null);
 
 /// <summary>Создание и восстановление версионированных ECS-снимков секторов.</summary>
 public static class SectorSnapshotService
 {
     public const int LegacyVersion = 1;
     public const int PreviousVersion = 2;
-    public const int CurrentVersion = 3;
+    public const int ThirdVersion = 3;
+    public const int CurrentVersion = 4;
 
     public static SectorSnapshot Capture(SectorRuntime runtime)
     {
@@ -178,7 +182,7 @@ public static class SectorSnapshotService
             if (prototype.IsAbstract)
                 throw new InvalidDataException($"Нельзя восстановить абстрактный прототип «{prototype.Id}».");
             if (entitySnapshot.Structure is { } shipStructure)
-                ValidateStructureAgainstRegistry(shipStructure, content.Blocks);
+                ValidateStructureAgainstRegistry(shipStructure, content.Blocks, snapshot.Version);
         }
 
         foreach (SectorEntitySnapshot entitySnapshot in snapshot.Entities)
@@ -227,9 +231,9 @@ public static class SectorSnapshotService
     public static void Validate(SectorSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != CurrentVersion)
+        if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != ThirdVersion && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -282,15 +286,17 @@ public static class SectorSnapshotService
 
             if (entity.Structure is { } structure)
             {
-                if (snapshot.Version < CurrentVersion)
+                if (snapshot.Version < ThirdVersion)
                     throw new InvalidDataException("Старая версия снимка не может содержать блочную сетку.");
-                ValidateStructure(structure, entity.Id);
+                ValidateStructure(structure, entity.Id, snapshot.Version);
             }
         }
     }
 
     private static ShipStructureSnapshot CaptureStructure(BlockStructure structure)
     {
+        if (structure.IsDestroyed || structure.Stats.DisconnectedCount != 0)
+            throw new InvalidDataException("Нельзя сохранить уничтоженную или несвязанную конструкцию корабля.");
         if (structure.Grid.SizeX > 256 || structure.Grid.SizeY > 256 || structure.Grid.SizeZ > 256
             || (long)structure.Grid.SizeX * structure.Grid.SizeY * structure.Grid.SizeZ > 1_000_000)
             throw new InvalidDataException("Размер сетки корабля превышает лимит сохранения.");
@@ -306,12 +312,17 @@ public static class SectorSnapshotService
             if (block.IsAir)
                 continue;
 
-            if (structure.TryGetAdaptiveBlock(x, y, z, out _)
-                || structure.TryGetBlockParameters(x, y, z, out _))
-                throw new NotSupportedException(
-                    "Сохранение адаптивных voxel-деревьев и индивидуальных параметров блоков ещё не реализовано.");
+            BlockDefinition definition = structure.Registry.Find(block.Id)
+                ?? throw new InvalidDataException($"Неизвестный тип блока {block.Id} в сетке корабля.");
+            AdaptiveVoxelBlockSnapshot? adaptive = structure.TryGetAdaptiveBlock(x, y, z, out AdaptiveVoxelBlock adaptiveBlock)
+                ? adaptiveBlock.CaptureSnapshot()
+                : null;
+            BlockParameterSnapshot[]? parameters = null;
+            if (structure.TryGetBlockParameters(x, y, z, out ParameterSet parameterSet))
+                parameters = parameterSet.Names.Order(StringComparer.Ordinal)
+                    .Select(name => ToParameterSnapshot(name, parameterSet.Get(name))).ToArray();
 
-            blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health));
+            blocks.Add(new BlockCellSnapshot(x, y, z, block.Id, block.Health, definition.PrototypeId, adaptive, parameters));
         }
 
         return new ShipStructureSnapshot(
@@ -324,7 +335,20 @@ public static class SectorSnapshotService
         var structure = new BlockStructure(name, snapshot.SizeX, snapshot.SizeY, snapshot.SizeZ, registry,
             subdivisionBudgetCapacity: snapshot.SubdivisionBudgetCapacity);
         foreach (BlockCellSnapshot cell in snapshot.Blocks)
-            structure.Grid.SetBlock(cell.X, cell.Y, cell.Z, new Block(cell.BlockId, cell.Health));
+        {
+            ushort blockId = cell.PrototypeId is { } prototypeId ? registry.Get(prototypeId).Id : cell.BlockId;
+            structure.Grid.SetBlock(cell.X, cell.Y, cell.Z, new Block(blockId, cell.Health));
+        }
+
+        foreach (BlockCellSnapshot cell in snapshot.Blocks)
+        {
+            if (cell.Adaptive is { } adaptive && !structure.TryRestoreAdaptiveBlock(cell.X, cell.Y, cell.Z, adaptive))
+                throw new InvalidDataException("Не удалось восстановить adaptive voxel tree блока.");
+            if (cell.Parameters is { } parameters)
+            foreach (BlockParameterSnapshot parameter in parameters)
+                if (!structure.SetBlockParameter(cell.X, cell.Y, cell.Z, parameter.Name, FromParameterSnapshot(parameter)))
+                    throw new InvalidDataException("Не удалось восстановить параметры блока.");
+        }
 
         structure.Refresh();
         if (structure.IsDestroyed || structure.Stats.DisconnectedCount != 0)
@@ -332,14 +356,18 @@ public static class SectorSnapshotService
         return structure;
     }
 
-    private static void ValidateStructureAgainstRegistry(ShipStructureSnapshot snapshot, BlockRegistry registry)
+    private static void ValidateStructureAgainstRegistry(ShipStructureSnapshot snapshot, BlockRegistry registry, int version)
     {
-        ValidateStructure(snapshot, 0);
+        ValidateStructure(snapshot, 0, version);
         int coreCount = 0;
+        int adaptiveSplitCount = 0;
         foreach (BlockCellSnapshot cell in snapshot.Blocks)
         {
-            BlockDefinition? definition = registry.Find(cell.BlockId);
-            if (definition is null || cell.Health == 0 || cell.Health > definition.MaxHealth)
+            BlockDefinition? definition = version >= CurrentVersion && cell.PrototypeId is { } stableId
+                ? registry.TryGet(stableId, out BlockDefinition found) ? found : null
+                : registry.Find(cell.BlockId);
+            if (definition is null || cell.Health == 0 || cell.Health > definition.MaxHealth
+                || (version >= CurrentVersion && string.IsNullOrWhiteSpace(cell.PrototypeId)))
                 throw new InvalidDataException($"Снимок корабля содержит неизвестный или повреждённый тип блока {cell.BlockId}.");
             if (definition.IsCore)
             {
@@ -347,12 +375,22 @@ public static class SectorSnapshotService
                 if ((cell.X, cell.Y, cell.Z) != (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2))
                     throw new InvalidDataException("Блок-ядро может находиться только в центральной ячейке.");
             }
+            if (cell.Adaptive is { } adaptive)
+            {
+                var expectedMaterial = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
+                if (adaptive.Size != Vector3.One)
+                    throw new InvalidDataException("Размер adaptive voxel tree должен совпадать с размером ячейки блока.");
+                _ = AdaptiveVoxelBlock.RestoreSnapshot(adaptive, expectedMaterial: expectedMaterial);
+                adaptiveSplitCount += CountAdaptiveSplits(adaptive.Root);
+            }
             if ((cell.X, cell.Y, cell.Z) == (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2)
                 && !definition.IsCore)
                 throw new InvalidDataException("В центре конструкции должен находиться блок-ядро.");
         }
         if (coreCount != 1)
             throw new InvalidDataException("Конструкция должна содержать ровно одно ядро.");
+        if (adaptiveSplitCount > snapshot.SubdivisionBudgetCapacity)
+            throw new InvalidDataException("Суммарное дерево корабля превышает общий subdivision budget.");
 
         // Validate connectivity before creating any ECS entities during Restore.
         int coreIndex = snapshot.SizeX / 2
@@ -388,7 +426,7 @@ public static class SectorSnapshotService
             throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
     }
 
-    private static void ValidateStructure(ShipStructureSnapshot snapshot, long entityId)
+    private static void ValidateStructure(ShipStructureSnapshot snapshot, long entityId, int version)
     {
         if (snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
             || snapshot.SizeX > 256 || snapshot.SizeY > 256 || snapshot.SizeZ > 256
@@ -402,12 +440,30 @@ public static class SectorSnapshotService
         foreach (BlockCellSnapshot cell in snapshot.Blocks)
         {
             if ((uint)cell.X >= (uint)snapshot.SizeX || (uint)cell.Y >= (uint)snapshot.SizeY
-                || (uint)cell.Z >= (uint)snapshot.SizeZ || cell.BlockId == 0 || cell.Health == 0)
+                || (uint)cell.Z >= (uint)snapshot.SizeZ
+                || (version < CurrentVersion ? cell.BlockId == 0 : string.IsNullOrWhiteSpace(cell.PrototypeId))
+                || cell.Health == 0)
                 throw new InvalidDataException($"Сущность {entityId} содержит некорректную ячейку корабля.");
 
             int index = cell.X + snapshot.SizeX * (cell.Y + snapshot.SizeY * cell.Z);
             if (!indexes.Add(index))
                 throw new InvalidDataException($"Сущность {entityId} содержит повторяющуюся ячейку корабля.");
+
+            if (version < CurrentVersion && (cell.Adaptive is not null || cell.Parameters is not null || cell.PrototypeId is not null))
+                throw new InvalidDataException("Старая версия снимка содержит поля блочной сетки из будущего формата.");
+            if (cell.Parameters is { } parameters)
+            {
+                if (parameters.Length > 128 || parameters.Select(parameter => parameter.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Length)
+                    throw new InvalidDataException("Снимок содержит слишком много или повторяющиеся параметры блока.");
+                foreach (BlockParameterSnapshot parameter in parameters)
+                    ValidateParameter(parameter);
+            }
+            if (cell.Adaptive is { } adaptive)
+            {
+                if (adaptive.Size != Vector3.One)
+                    throw new InvalidDataException("Размер adaptive voxel tree должен совпадать с размером ячейки блока.");
+                _ = AdaptiveVoxelBlock.RestoreSnapshot(adaptive);
+            }
 
             if ((cell.X, cell.Y, cell.Z) == (snapshot.SizeX / 2, snapshot.SizeY / 2, snapshot.SizeZ / 2))
                 hasCore = true;
@@ -415,6 +471,44 @@ public static class SectorSnapshotService
 
         if (!hasCore)
             throw new InvalidDataException($"Сущность {entityId} не содержит ядро корабля.");
+    }
+
+
+    private static int CountAdaptiveSplits(AdaptiveVoxelNodeSnapshot node) =>
+        (node.Children is null ? 0 : 1 + node.Children.Sum(CountAdaptiveSplits));
+
+    private static BlockParameterSnapshot ToParameterSnapshot(string name, ParameterValue value) => value.Type switch
+    {
+        ParameterType.Number => new(name, value.Type, Number: value.AsNumber()),
+        ParameterType.Text => new(name, value.Type, Text: value.AsText()),
+        ParameterType.Vector3 => new(name, value.Type, Vector: Vector3Snapshot.From(value.AsVector())),
+        ParameterType.Boolean => new(name, value.Type, Boolean: value.AsBoolean()),
+        _ => throw new InvalidDataException($"Неизвестный тип параметра {value.Type}.")
+    };
+
+    private static ParameterValue FromParameterSnapshot(BlockParameterSnapshot value) => value.Type switch
+    {
+        ParameterType.Number => ParameterValue.Number(value.Number),
+        ParameterType.Text => ParameterValue.Text(value.Text ?? string.Empty),
+        ParameterType.Vector3 when value.Vector is { } vector => ParameterValue.Vector(vector.ToVector3()),
+        ParameterType.Boolean => ParameterValue.Boolean(value.Boolean),
+        _ => throw new InvalidDataException($"Некорректное значение параметра {value.Name}.")
+    };
+
+    private static void ValidateParameter(BlockParameterSnapshot value)
+    {
+        if (string.IsNullOrWhiteSpace(value.Name) || value.Name.Length > 256)
+            throw new InvalidDataException("Имя параметра блока недопустимо.");
+        bool valid = value.Type switch
+        {
+            ParameterType.Number => double.IsFinite(value.Number) && value.Text is null && value.Vector is null,
+            ParameterType.Text => value.Text is not null && value.Text.Length <= 4096 && value.Vector is null,
+            ParameterType.Vector3 => value.Vector is { } vector && IsFinite(vector),
+            ParameterType.Boolean => value.Text is null && value.Vector is null,
+            _ => false
+        };
+        if (!valid)
+            throw new InvalidDataException($"Параметр блока «{value.Name}» содержит неверное значение.");
     }
 
     private static bool IsAxisValid(float value) => float.IsFinite(value) && value is >= -1f and <= 1f;

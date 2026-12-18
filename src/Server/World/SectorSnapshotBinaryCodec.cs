@@ -1,6 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Numerics;
 using GameShared.World;
+using Engine.Parameters;
+using Engine.Structures;
 
 namespace Starforge.Server.World;
 
@@ -71,7 +74,7 @@ public static class SectorSnapshotBinaryCodec
                             writer.Write(control.Strafe);
                     }
 
-                    if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                    if (snapshot.Version >= SectorSnapshotService.ThirdVersion)
                     {
                         writer.Write(entity.Structure is not null);
                         if (entity.Structure is { } structure)
@@ -86,8 +89,33 @@ public static class SectorSnapshotBinaryCodec
                                 writer.Write(block.X);
                                 writer.Write(block.Y);
                                 writer.Write(block.Z);
-                                writer.Write(block.BlockId);
+                                if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                                    WriteString(writer, block.PrototypeId ?? throw new InvalidDataException("Отсутствует стабильный ID прототипа блока."));
+                                else
+                                    writer.Write(block.BlockId);
                                 writer.Write(block.Health);
+                                if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                                {
+                                    writer.Write(block.Adaptive is not null);
+                                    if (block.Adaptive is { } adaptive)
+                                        WriteAdaptive(writer, adaptive);
+                                    int parameterCount = block.Parameters?.Length ?? 0;
+                                    writer.Write(parameterCount);
+                                    if (block.Parameters is { } parameters)
+                                    foreach (BlockParameterSnapshot parameter in parameters)
+                                    {
+                                        WriteString(writer, parameter.Name);
+                                        writer.Write((byte)parameter.Type);
+                                        switch (parameter.Type)
+                                        {
+                                            case ParameterType.Number: writer.Write(parameter.Number); break;
+                                            case ParameterType.Text: WriteString(writer, parameter.Text!); break;
+                                            case ParameterType.Vector3: WriteVector3(writer, parameter.Vector!.Value); break;
+                                            case ParameterType.Boolean: writer.Write(parameter.Boolean); break;
+                                            default: throw new InvalidDataException("Неизвестный тип параметра блока.");
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -122,6 +150,7 @@ public static class SectorSnapshotBinaryCodec
                 int version = reader.ReadInt32();
                 if (version != SectorSnapshotService.LegacyVersion
                     && version != SectorSnapshotService.PreviousVersion
+                    && version != SectorSnapshotService.ThirdVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -178,7 +207,7 @@ public static class SectorSnapshotBinaryCodec
                     }
 
                     ShipStructureSnapshot? structure = null;
-                    if (version >= SectorSnapshotService.CurrentVersion && ReadBoolean(reader))
+                    if (version >= SectorSnapshotService.ThirdVersion && ReadBoolean(reader))
                     {
                         int sizeX = reader.ReadInt32();
                         int sizeY = reader.ReadInt32();
@@ -190,9 +219,42 @@ public static class SectorSnapshotBinaryCodec
 
                         var blocks = new BlockCellSnapshot[blockCount];
                         for (int blockIndex = 0; blockIndex < blockCount; blockIndex++)
-                            blocks[blockIndex] = new BlockCellSnapshot(
-                                reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(),
-                                reader.ReadUInt16(), reader.ReadUInt16());
+                        {
+                            int x = reader.ReadInt32();
+                            int y = reader.ReadInt32();
+                            int z = reader.ReadInt32();
+                            string? blockPrototypeId = version >= SectorSnapshotService.CurrentVersion ? ReadString(reader) : null;
+                            ushort blockId = version >= SectorSnapshotService.CurrentVersion ? (ushort)0 : reader.ReadUInt16();
+                            ushort health = reader.ReadUInt16();
+                            AdaptiveVoxelBlockSnapshot? adaptive = null;
+                            BlockParameterSnapshot[]? parameters = null;
+                            if (version >= SectorSnapshotService.CurrentVersion)
+                            {
+                                if (ReadBoolean(reader))
+                                    adaptive = ReadAdaptive(reader);
+                                int parameterCount = reader.ReadInt32();
+                                if (parameterCount < 0 || parameterCount > 128)
+                                    throw new InvalidDataException("Количество параметров блока недопустимо.");
+                                if (parameterCount > 0)
+                                {
+                                    parameters = new BlockParameterSnapshot[parameterCount];
+                                    for (int parameterIndex = 0; parameterIndex < parameterCount; parameterIndex++)
+                                    {
+                                        string parameterName = ReadString(reader);
+                                        var parameterType = (ParameterType)reader.ReadByte();
+                                        parameters[parameterIndex] = parameterType switch
+                                        {
+                                            ParameterType.Number => new(parameterName, parameterType, Number: reader.ReadDouble()),
+                                            ParameterType.Text => new(parameterName, parameterType, Text: ReadString(reader)),
+                                            ParameterType.Vector3 => new(parameterName, parameterType, Vector: ReadVector3(reader)),
+                                            ParameterType.Boolean => new(parameterName, parameterType, Boolean: ReadBoolean(reader)),
+                                            _ => throw new InvalidDataException("Неизвестный тип параметра блока.")
+                                        };
+                                    }
+                                }
+                            }
+                            blocks[blockIndex] = new BlockCellSnapshot(x, y, z, blockId, health, blockPrototypeId, adaptive, parameters);
+                        }
 
                         structure = new ShipStructureSnapshot(sizeX, sizeY, sizeZ, subdivisionBudgetCapacity, blocks);
                     }
@@ -225,6 +287,75 @@ public static class SectorSnapshotBinaryCodec
         {
             CryptographicOperations.ZeroMemory(payloadCopy);
         }
+    }
+
+
+    private static void WriteAdaptive(BinaryWriter writer, AdaptiveVoxelBlockSnapshot snapshot)
+    {
+        WriteVector3(writer, Vector3Snapshot.From(snapshot.Size));
+        writer.Write(snapshot.Material.Density);
+        writer.Write(snapshot.Material.Hardness);
+        writer.Write(snapshot.Material.IntegrityPerUnitVolume);
+        writer.Write(snapshot.Material.FractureThreshold);
+        writer.Write(snapshot.MinimumFragmentSize);
+        writer.Write(snapshot.MaximumDepth);
+        writer.Write(snapshot.MaximumNodeCount);
+        writer.Write(snapshot.SubdivisionBudget);
+        WriteAdaptiveNode(writer, snapshot.Root);
+    }
+
+    private static void WriteAdaptiveNode(BinaryWriter writer, AdaptiveVoxelNodeSnapshot node)
+    {
+        WriteVector3(writer, Vector3Snapshot.From(node.Min));
+        WriteVector3(writer, Vector3Snapshot.From(node.Size));
+        writer.Write(node.Depth);
+        writer.Write(node.MaxIntegrity);
+        writer.Write(node.Integrity);
+        writer.Write(node.Removed);
+        writer.Write(node.SplitMask);
+        writer.Write(node.Children?.Length ?? -1);
+        if (node.Children is { } children)
+            foreach (AdaptiveVoxelNodeSnapshot child in children)
+                WriteAdaptiveNode(writer, child);
+    }
+
+    private static AdaptiveVoxelBlockSnapshot ReadAdaptive(BinaryReader reader)
+    {
+        Vector3 size = ReadVector3(reader).ToVector3();
+        var material = new VoxelMaterial(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        float minimumFragmentSize = reader.ReadSingle();
+        int maximumDepth = reader.ReadInt32();
+        int maximumNodeCount = reader.ReadInt32();
+        int subdivisionBudget = reader.ReadInt32();
+        int nodeCount = 0;
+        AdaptiveVoxelNodeSnapshot root = ReadAdaptiveNode(reader, 0, ref nodeCount);
+        return new AdaptiveVoxelBlockSnapshot(size, material, minimumFragmentSize, maximumDepth,
+            maximumNodeCount, subdivisionBudget, root);
+    }
+
+    private static AdaptiveVoxelNodeSnapshot ReadAdaptiveNode(BinaryReader reader, int depth, ref int nodeCount)
+    {
+        if (depth > AdaptiveVoxelBlock.MaximumSupportedDepth
+            || ++nodeCount > AdaptiveVoxelBlock.MaximumSupportedNodeCount)
+            throw new InvalidDataException("Adaptive voxel tree превышает лимит глубины или узлов.");
+        Vector3 min = ReadVector3(reader).ToVector3();
+        Vector3 size = ReadVector3(reader).ToVector3();
+        int nodeDepth = reader.ReadInt32();
+        float maxIntegrity = reader.ReadSingle();
+        float integrity = reader.ReadSingle();
+        bool removed = ReadBoolean(reader);
+        byte splitMask = reader.ReadByte();
+        int childCount = reader.ReadInt32();
+        if (childCount < -1 || childCount > 8)
+            throw new InvalidDataException("Количество дочерних voxel-узлов недопустимо.");
+        AdaptiveVoxelNodeSnapshot[]? children = null;
+        if (childCount >= 0)
+        {
+            children = new AdaptiveVoxelNodeSnapshot[childCount];
+            for (int i = 0; i < childCount; i++)
+                children[i] = ReadAdaptiveNode(reader, depth + 1, ref nodeCount);
+        }
+        return new AdaptiveVoxelNodeSnapshot(min, size, nodeDepth, maxIntegrity, integrity, removed, splitMask, children);
     }
 
     private static void WriteString(BinaryWriter writer, string value)
