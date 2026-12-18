@@ -1644,10 +1644,11 @@ public sealed class ShipBuilderScene
                 || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
                 return false;
 
-            targetGeometry = new BlockInstanceGeometry(
-                Ship.CellToLocal(_target.X, _target.Y, _target.Z),
-                BlockDimensions.Unit,
-                Quaternion.Identity);
+            if (!Ship.TryGetLegacySpatialBlock(
+                _target.X, _target.Y, _target.Z, out SpatialBlock legacyTarget))
+                return false;
+
+            targetGeometry = legacyTarget.Geometry;
             hitPoint = _target.Point;
             outwardNormal = _target.Normal;
         }
