@@ -244,4 +244,18 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(1, structure.SpatialBlockCount);
     }
 
+    [Fact]
+    public void SpatialGroupSelectionDoesNotMixLegacyGridInstanceIds()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "hull"));
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(2f, 0f, 0f))
+        ], out long[] ids));
+
+        IReadOnlyList<long> group = structure.GetSpatialConnectedGroup(ids[0]);
+        Assert.Equal(ids, group);
+        Assert.DoesNotContain(structure.CoreSpatialInstanceId, group);
+    }
+
 }

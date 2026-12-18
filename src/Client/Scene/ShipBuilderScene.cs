@@ -866,11 +866,13 @@ public sealed class ShipBuilderScene
                 * Matrix4x4.CreateFromQuaternion(spatialBlock.Geometry.Orientation)
                 * Matrix4x4.CreateTranslation(spatialBlock.Geometry.Center)
                 * structureMatrix;
+            Vector3 blockLight = Vector3.Transform(
+                lightInStructure, Quaternion.Inverse(spatialBlock.Geometry.Orientation));
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
                 Color = new Vector4(blockColor, 1f),
-                LightTint = new Vector4(lightInStructure, tint),
+                LightTint = new Vector4(blockLight, tint),
             });
         }
 

@@ -164,6 +164,7 @@ public class BlockStructure : SceneObject
             foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(current.Geometry, SpatialContactTolerance))
             {
                 if (candidate.Block.Id != root.Block.Id
+                    || _legacySpatialIds.Contains(candidate.InstanceId)
                     || visited.Contains(candidate.InstanceId)
                     || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
                     continue;
