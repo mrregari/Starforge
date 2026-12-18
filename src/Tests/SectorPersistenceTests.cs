@@ -85,6 +85,7 @@ public sealed class SectorPersistenceTests
             SectorType.StarSystem,
             1001,
             "Home",
+            "test-content-hash",
             DateTimeOffset.UtcNow,
             []);
 

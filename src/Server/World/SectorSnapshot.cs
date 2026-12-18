@@ -17,6 +17,7 @@ public sealed record SectorSnapshot(
     SectorType Type,
     long Seed,
     string Name,
+    string ContentHash,
     DateTimeOffset SavedAtUtc,
     SectorEntitySnapshot[] Entities);
 
@@ -130,6 +131,7 @@ public static class SectorSnapshotService
             runtime.Descriptor.Type,
             runtime.Descriptor.Seed,
             runtime.Descriptor.Name,
+            runtime.ContentHash,
             DateTimeOffset.UtcNow,
             entities.ToArray());
 
@@ -146,7 +148,8 @@ public static class SectorSnapshotService
         if (snapshot.SectorId != runtime.Id
             || snapshot.Coordinates != runtime.Descriptor.Coordinates
             || snapshot.Type != runtime.Descriptor.Type
-            || snapshot.Seed != runtime.Descriptor.Seed)
+            || snapshot.Seed != runtime.Descriptor.Seed
+            || !string.Equals(snapshot.ContentHash, content.Hash, StringComparison.Ordinal))
         {
             throw new InvalidDataException("Снимок не соответствует описанию целевого сектора.");
         }
@@ -214,6 +217,8 @@ public static class SectorSnapshotService
             throw new InvalidDataException("Снимок содержит неизвестный тип сектора.");
         if (string.IsNullOrWhiteSpace(snapshot.Name))
             throw new InvalidDataException("У сектора отсутствует имя.");
+        if (string.IsNullOrWhiteSpace(snapshot.ContentHash))
+            throw new InvalidDataException("Снимок не содержит hash игрового контента.");
         if (snapshot.SavedAtUtc == default || snapshot.Entities is null)
             throw new InvalidDataException("Снимок не содержит времени сохранения или списка сущностей.");
 
