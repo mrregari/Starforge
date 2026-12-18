@@ -1,0 +1,470 @@
+using System.Numerics;
+
+namespace Engine.World;
+
+/// <summary>Один экземпляр блока в пространственном хранилище корабля.</summary>
+public readonly record struct SpatialBlock(
+    long InstanceId,
+    Block Block,
+    BlockInstanceGeometry Geometry);
+
+/// <summary>Результат точного пересечения луча с блоком произвольного размера.</summary>
+public readonly record struct SpatialBlockRaycastHit(
+    SpatialBlock Block,
+    float Distance,
+    Vector3 Position,
+    Vector3 Normal);
+
+/// <summary>
+/// Разреженное пространственное хранилище блоков с независимыми габаритами и ориентацией.
+/// Использует hash-grid только для широкого поиска кандидатов; пересечения проверяются по точным OBB.
+/// Не создаёт ECS-сущность на каждый блок. Экземпляр принадлежит одной конструкции и должен изменяться
+/// с той же стороны, которая владеет авторитетным состоянием (обычно сервером).
+///
+/// Это первая spatial-версия хранилища. Пока она не заменяет legacy BlockWorld внутри BlockStructure.
+/// </summary>
+public sealed class SpatialBlockWorld
+{
+    public const float DefaultCellSize = 1f;
+    public const int DefaultMaximumCellsPerBlock = 4096;
+
+    private const float DirectionEpsilon = 1e-8f;
+    private const double MaximumExactCellCoordinate = 9_000_000_000_000_000d;
+    private readonly Dictionary<long, SpatialBlock> _blocks = [];
+    private readonly Dictionary<CellKey, HashSet<long>> _cells = [];
+    private readonly HashSet<long> _largeBlocks = [];
+
+    private readonly record struct CellKey(long X, long Y, long Z);
+
+    private readonly record struct CellRange(
+        long MinX, long MinY, long MinZ,
+        long MaxX, long MaxY, long MaxZ,
+        bool UsesOverflowList);
+
+    public SpatialBlockWorld(
+        float cellSize = DefaultCellSize,
+        int maximumCellsPerBlock = DefaultMaximumCellsPerBlock)
+    {
+        if (!float.IsFinite(cellSize) || cellSize <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(cellSize));
+        if (maximumCellsPerBlock < 1)
+            throw new ArgumentOutOfRangeException(nameof(maximumCellsPerBlock));
+
+        CellSize = cellSize;
+        MaximumCellsPerBlock = maximumCellsPerBlock;
+    }
+
+    /// <summary>Размер ячейки broadphase-индекса. Он не ограничивает размеры самих блоков.</summary>
+    public float CellSize { get; }
+
+    /// <summary>Максимальное число hash-grid ячеек на один экземпляр до помещения в overflow-список.</summary>
+    public int MaximumCellsPerBlock { get; }
+
+    public int Count => _blocks.Count;
+
+    /// <summary>Число занятых ячеек разреженного broadphase-индекса, полезно для диагностики.</summary>
+    public int IndexedCellCount => _cells.Count;
+
+    /// <summary>Число больших экземпляров, хранящихся вне ячеек, чтобы не раздувать индекс.</summary>
+    public int OverflowBlockCount => _largeBlocks.Count;
+
+    /// <summary>
+    /// Добавляет блок. По умолчанию блоки не могут пересекаться объёмом, но могут касаться гранями,
+    /// рёбрами или вершинами. Проверка выполняется до изменения хранилища.
+    /// </summary>
+    public bool TryAdd(SpatialBlock block, bool rejectOverlaps = true)
+    {
+        if (!IsValidBlock(block)
+            || _blocks.ContainsKey(block.InstanceId)
+            || !TryGetCellRange(block.Geometry, out CellRange range))
+            return false;
+
+        if (rejectOverlaps && FindOverlaps(block.Geometry, block.InstanceId, range).Count != 0)
+            return false;
+
+        _blocks.Add(block.InstanceId, block);
+        AddToIndex(block.InstanceId, range);
+        return true;
+    }
+
+    /// <summary>Меняет геометрию экземпляра атомарно: при коллизии старое положение сохраняется.</summary>
+    public bool TryUpdateGeometry(long instanceId, BlockInstanceGeometry geometry, bool rejectOverlaps = true)
+    {
+        if (!_blocks.TryGetValue(instanceId, out SpatialBlock current)
+            || !geometry.IsValid
+            || !TryGetCellRange(geometry, out CellRange newRange))
+            return false;
+
+        if (rejectOverlaps && FindOverlaps(geometry, instanceId, newRange).Count != 0)
+            return false;
+
+        if (!TryGetCellRange(current.Geometry, out CellRange oldRange))
+            throw new InvalidOperationException("Существующая геометрия блока перестала соответствовать spatial index.");
+
+        RemoveFromIndex(instanceId, oldRange);
+        SpatialBlock updated = current with { Geometry = geometry };
+        _blocks[instanceId] = updated;
+        AddToIndex(instanceId, newRange);
+        return true;
+    }
+
+    /// <summary>Обновляет тип/здоровье экземпляра без изменения его геометрии.</summary>
+    public bool TrySetBlock(long instanceId, Block block)
+    {
+        if (block.IsAir || block.Health == 0 || !_blocks.TryGetValue(instanceId, out SpatialBlock current))
+            return false;
+
+        _blocks[instanceId] = current with { Block = block };
+        return true;
+    }
+
+    public bool TryGet(long instanceId, out SpatialBlock block) =>
+        _blocks.TryGetValue(instanceId, out block);
+
+    public bool TryRemove(long instanceId, out SpatialBlock removed)
+    {
+        if (!_blocks.Remove(instanceId, out removed))
+            return false;
+
+        if (!TryGetCellRange(removed.Geometry, out CellRange range))
+            throw new InvalidOperationException("Существующая геометрия блока перестала соответствовать spatial index.");
+
+        RemoveFromIndex(instanceId, range);
+        return true;
+    }
+
+    /// <summary>Получает неизменяемый по отношению к хранилищу отсортированный снимок всех экземпляров.</summary>
+    public IReadOnlyList<SpatialBlock> GetAll() =>
+        _blocks.Values.OrderBy(block => block.InstanceId).ToArray();
+
+    /// <summary>Находит блок, содержащий указанную точку в локальных координатах конструкции.</summary>
+    public bool TryGetContainingPoint(Vector3 point, out SpatialBlock block)
+    {
+        block = default;
+        if (!IsFinite(point))
+            return false;
+
+        HashSet<long> candidates = CollectCandidates(point, point);
+        foreach (long id in candidates.Order())
+        {
+            SpatialBlock candidate = _blocks[id];
+            if (!candidate.Geometry.ContainsPoint(point))
+                continue;
+
+            block = candidate;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Возвращает точные объёмные пересечения с заданной геометрией, отсортированные по InstanceId.</summary>
+    public IReadOnlyList<SpatialBlock> QueryIntersecting(BlockInstanceGeometry geometry)
+    {
+        if (!geometry.IsValid)
+            return [];
+
+        (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+        if (!IsFinite(min) || !IsFinite(max))
+            return [];
+
+        HashSet<long> candidates = CollectCandidates(min, max);
+        return candidates
+            .Select(id => _blocks[id])
+            .Where(block => block.Geometry.Overlaps(geometry))
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Ищет ближайшее пересечение луча с ориентированными блоками. Origin/direction заданы
+    /// в локальных координатах конструкции; distance измеряется в метрах.
+    /// </summary>
+    public bool TryRaycast(
+        Vector3 origin,
+        Vector3 direction,
+        float maximumDistance,
+        out SpatialBlockRaycastHit hit)
+    {
+        hit = default;
+        float directionLengthSquared = direction.LengthSquared();
+        if (!IsFinite(origin)
+            || !IsFinite(direction)
+            || !float.IsFinite(directionLengthSquared)
+            || directionLengthSquared < DirectionEpsilon
+            || !float.IsFinite(maximumDistance)
+            || maximumDistance < 0f)
+            return false;
+
+        direction = Vector3.Normalize(direction);
+        Vector3 end = origin + direction * maximumDistance;
+        HashSet<long> candidates = IsFinite(end)
+            ? CollectCandidates(Vector3.Min(origin, end), Vector3.Max(origin, end))
+            : [.. _blocks.Keys];
+
+        float bestDistance = float.PositiveInfinity;
+        long bestId = long.MaxValue;
+        SpatialBlockRaycastHit bestHit = default;
+
+        foreach (long id in candidates)
+        {
+            SpatialBlock block = _blocks[id];
+            if (!TryIntersectRay(block.Geometry, origin, direction, maximumDistance,
+                    out float distance, out Vector3 normal))
+                continue;
+
+            if (distance > bestDistance
+                || (MathF.Abs(distance - bestDistance) <= 1e-5f && id >= bestId))
+                continue;
+
+            bestDistance = distance;
+            bestId = id;
+            bestHit = new SpatialBlockRaycastHit(
+                block,
+                distance,
+                origin + direction * distance,
+                normal);
+        }
+
+        if (bestId == long.MaxValue)
+            return false;
+
+        hit = bestHit;
+        return true;
+    }
+
+    /// <summary>Удаляет все блоки и освобождает индексы.</summary>
+    public void Clear()
+    {
+        _blocks.Clear();
+        _cells.Clear();
+        _largeBlocks.Clear();
+    }
+
+    private List<SpatialBlock> FindOverlaps(
+        BlockInstanceGeometry geometry,
+        long ignoredInstanceId,
+        CellRange range)
+    {
+        HashSet<long> candidates = CollectCandidates(range);
+        var overlaps = new List<SpatialBlock>();
+        foreach (long id in candidates)
+        {
+            if (id == ignoredInstanceId)
+                continue;
+
+            SpatialBlock existing = _blocks[id];
+            if (existing.Geometry.Overlaps(geometry))
+                overlaps.Add(existing);
+        }
+
+        return overlaps;
+    }
+
+    private HashSet<long> CollectCandidates(Vector3 min, Vector3 max)
+    {
+        if (!TryGetCellRange(min, max, out CellRange range))
+            return [.. _blocks.Keys];
+
+        return CollectCandidates(range);
+    }
+
+    private HashSet<long> CollectCandidates(CellRange range)
+    {
+        if (range.UsesOverflowList)
+            return [.. _blocks.Keys];
+
+        var candidates = new HashSet<long>(_largeBlocks);
+        for (long x = range.MinX; x <= range.MaxX; x++)
+        for (long y = range.MinY; y <= range.MaxY; y++)
+        for (long z = range.MinZ; z <= range.MaxZ; z++)
+        {
+            if (_cells.TryGetValue(new CellKey(x, y, z), out HashSet<long>? ids))
+                candidates.UnionWith(ids);
+        }
+
+        return candidates;
+    }
+
+    private bool TryGetCellRange(BlockInstanceGeometry geometry, out CellRange range)
+    {
+        (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+        return TryGetCellRange(min, max, out range);
+    }
+
+    private bool TryGetCellRange(Vector3 min, Vector3 max, out CellRange range)
+    {
+        range = default;
+        if (!IsFinite(min) || !IsFinite(max)
+            || !TryCellCoordinate(min.X, out long minX)
+            || !TryCellCoordinate(min.Y, out long minY)
+            || !TryCellCoordinate(min.Z, out long minZ)
+            || !TryCellCoordinate(max.X, out long maxX)
+            || !TryCellCoordinate(max.Y, out long maxY)
+            || !TryCellCoordinate(max.Z, out long maxZ)
+            || maxX < minX || maxY < minY || maxZ < minZ)
+            return false;
+
+        bool overflow = ExceedsMaximumCells(minX, minY, minZ, maxX, maxY, maxZ);
+        range = new CellRange(minX, minY, minZ, maxX, maxY, maxZ, overflow);
+        return true;
+    }
+
+    private bool TryCellCoordinate(float coordinate, out long cell)
+    {
+        double value = Math.Floor((double)coordinate / CellSize);
+        if (!double.IsFinite(value)
+            || value < -MaximumExactCellCoordinate
+            || value > MaximumExactCellCoordinate)
+        {
+            cell = 0;
+            return false;
+        }
+
+        cell = (long)value;
+        return true;
+    }
+
+    private bool ExceedsMaximumCells(
+        long minX, long minY, long minZ,
+        long maxX, long maxY, long maxZ)
+    {
+        double sizeX = (double)maxX - minX + 1d;
+        double sizeY = (double)maxY - minY + 1d;
+        double sizeZ = (double)maxZ - minZ + 1d;
+        return sizeX * sizeY * sizeZ > MaximumCellsPerBlock;
+    }
+
+    private void AddToIndex(long instanceId, CellRange range)
+    {
+        if (range.UsesOverflowList)
+        {
+            _largeBlocks.Add(instanceId);
+            return;
+        }
+
+        for (long x = range.MinX; x <= range.MaxX; x++)
+        for (long y = range.MinY; y <= range.MaxY; y++)
+        for (long z = range.MinZ; z <= range.MaxZ; z++)
+        {
+            var key = new CellKey(x, y, z);
+            if (!_cells.TryGetValue(key, out HashSet<long>? ids))
+                _cells.Add(key, ids = []);
+            ids.Add(instanceId);
+        }
+    }
+
+    private void RemoveFromIndex(long instanceId, CellRange range)
+    {
+        if (range.UsesOverflowList)
+        {
+            _largeBlocks.Remove(instanceId);
+            return;
+        }
+
+        for (long x = range.MinX; x <= range.MaxX; x++)
+        for (long y = range.MinY; y <= range.MaxY; y++)
+        for (long z = range.MinZ; z <= range.MaxZ; z++)
+        {
+            var key = new CellKey(x, y, z);
+            if (!_cells.TryGetValue(key, out HashSet<long>? ids))
+                continue;
+
+            ids.Remove(instanceId);
+            if (ids.Count == 0)
+                _cells.Remove(key);
+        }
+    }
+
+    private bool IsValidBlock(SpatialBlock block) =>
+        block.InstanceId > 0
+        && !block.Block.IsAir
+        && block.Block.Health > 0
+        && block.Geometry.IsValid;
+
+    private static bool TryIntersectRay(
+        BlockInstanceGeometry geometry,
+        Vector3 origin,
+        Vector3 direction,
+        float maximumDistance,
+        out float distance,
+        out Vector3 worldNormal)
+    {
+        distance = 0f;
+        worldNormal = Vector3.Zero;
+
+        Vector3 localOrigin = geometry.ToBlockPoint(origin);
+        Vector3 localDirection = Vector3.Transform(
+            direction,
+            Quaternion.Inverse(geometry.Orientation));
+        Vector3 half = geometry.Dimensions.Value * 0.5f;
+
+        bool originInside =
+            MathF.Abs(localOrigin.X) <= half.X
+            && MathF.Abs(localOrigin.Y) <= half.Y
+            && MathF.Abs(localOrigin.Z) <= half.Z;
+        if (originInside)
+            return true;
+
+        float nearDistance = 0f;
+        float farDistance = maximumDistance;
+        Vector3 nearNormal = Vector3.Zero;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = GetComponent(localOrigin, axis);
+            float d = GetComponent(localDirection, axis);
+            float h = GetComponent(half, axis);
+
+            if (MathF.Abs(d) < DirectionEpsilon)
+            {
+                if (o < -h || o > h)
+                    return false;
+                continue;
+            }
+
+            float first = (-h - o) / d;
+            float second = (h - o) / d;
+            Vector3 firstNormal = AxisVector(axis, -1f);
+            if (first > second)
+            {
+                (first, second) = (second, first);
+                firstNormal = AxisVector(axis, 1f);
+            }
+
+            if (first > nearDistance)
+            {
+                nearDistance = first;
+                nearNormal = firstNormal;
+            }
+
+            farDistance = MathF.Min(farDistance, second);
+            if (nearDistance > farDistance)
+                return false;
+        }
+
+        if (farDistance < 0f || nearDistance > maximumDistance)
+            return false;
+
+        distance = nearDistance;
+        worldNormal = Vector3.Normalize(Vector3.Transform(nearNormal, geometry.Orientation));
+        return true;
+    }
+
+    private static float GetComponent(Vector3 value, int axis) => axis switch
+    {
+        0 => value.X,
+        1 => value.Y,
+        _ => value.Z
+    };
+
+    private static Vector3 AxisVector(int axis, float sign) => axis switch
+    {
+        0 => new Vector3(sign, 0f, 0f),
+        1 => new Vector3(0f, sign, 0f),
+        _ => new Vector3(0f, 0f, sign)
+    };
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+}
