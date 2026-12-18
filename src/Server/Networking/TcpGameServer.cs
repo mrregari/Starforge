@@ -338,6 +338,29 @@ public sealed class TcpGameServer(
             if (sender.IsBuilderMode == builderMode)
                 return;
 
+            if (_gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                && ship is not null
+                && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                && physics is not null)
+            {
+                if (builderMode)
+                {
+                    // Builder не должен продолжать перемещать корабль в общем игровом мире.
+                    // Запоминаем инерцию, чтобы после выхода из редактора её можно было восстановить.
+                    sender.SuspendedLinearVelocity = physics.LinearVelocity;
+                    sender.SuspendedAngularVelocity = physics.AngularVelocity;
+                    sender.HasSuspendedMotion = true;
+                    physics.LinearVelocity = Vector3.Zero;
+                    physics.AngularVelocity = Vector3.Zero;
+                }
+                else if (sender.HasSuspendedMotion)
+                {
+                    physics.LinearVelocity = sender.SuspendedLinearVelocity;
+                    physics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    sender.HasSuspendedMotion = false;
+                }
+            }
+
             sender.IsBuilderMode = builderMode;
         }
         sender.Revision++;
@@ -789,6 +812,9 @@ public sealed class TcpGameServer(
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }
         public long EntityRevision { get; set; }
+        public Vector3 SuspendedLinearVelocity { get; set; }
+        public Vector3 SuspendedAngularVelocity { get; set; }
+        public bool HasSuspendedMotion { get; set; }
         public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
 
         public bool TryQueueShipInput(ClientShipInput message)
