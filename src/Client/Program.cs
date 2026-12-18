@@ -594,11 +594,12 @@ static unsafe void Run(string[] args)
         scene.Update(input, deltaSeconds);
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
-        UpdateAdaptiveGpuMesh(1);
-        UpdateAdaptiveGpuMesh(2);
 
+        // Дожидаемся предыдущего кадра до освобождения/замены GPU-буферов адаптивной геометрии.
         device.WaitForFence(frameFence, -1);
         device.ResetFences([frameFence]);
+        UpdateAdaptiveGpuMesh(1);
+        UpdateAdaptiveGpuMesh(2);
 
         // Размер окна нельзя менять, поэтому swapchain не пересоздаётся. ErrorOutOfDateKHR приводит к исключению, а
         // результат SuboptimalKHR игнорируется. Для изменяемого окна в обоих случаях нужно пересоздать swapchain.
