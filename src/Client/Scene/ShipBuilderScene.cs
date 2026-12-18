@@ -117,6 +117,7 @@ public sealed class ShipBuilderScene
     private ClipboardBlock[]? _clipboard;
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
+    private readonly HashSet<long> _pendingBuilderHistory = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
@@ -488,9 +489,13 @@ public sealed class ShipBuilderScene
         bool undoClicked = input.ConsumeUndoBuilderEdit();
         if (Mode == ClientGameMode.Builder && undoClicked)
         {
-            bool queued = _networkClient is not null
-                ? _networkClient.SendBuilderHistory(redo: false)
-                : Ship.UndoBuilderEdit();
+            bool queued;
+            if (_networkClient is not null)
+            {
+                queued = _networkClient.SendBuilderHistory(redo: false, out long requestId);
+                if (queued) _pendingBuilderHistory.Add(requestId);
+            }
+            else queued = Ship.UndoBuilderEdit();
             Console.WriteLine(queued
                 ? "Запрошена отмена последней строительной операции."
                 : "Отмена недоступна: история пуста или запрос не отправлен.");
@@ -499,9 +504,13 @@ public sealed class ShipBuilderScene
         bool redoClicked = input.ConsumeRedoBuilderEdit();
         if (Mode == ClientGameMode.Builder && redoClicked)
         {
-            bool queued = _networkClient is not null
-                ? _networkClient.SendBuilderHistory(redo: true)
-                : Ship.RedoBuilderEdit();
+            bool queued;
+            if (_networkClient is not null)
+            {
+                queued = _networkClient.SendBuilderHistory(redo: true, out long requestId);
+                if (queued) _pendingBuilderHistory.Add(requestId);
+            }
+            else queued = Ship.RedoBuilderEdit();
             Console.WriteLine(queued
                 ? "Запрошен повтор строительной операции."
                 : "Повтор недоступен: история пуста или запрос не отправлен.");
@@ -614,6 +623,10 @@ public sealed class ShipBuilderScene
                         pendingRotation.Axis,
                         pendingRotation.QuarterTurns))
                         Console.WriteLine("Ошибка локальной синхронизации: сервер принял поворот, но клиент не смог повторить его.");
+                }
+                else if (_pendingBuilderHistory.Remove(message.RequestId))
+                {
+                    Console.WriteLine(message.Message);
                 }
                 else
                 {
