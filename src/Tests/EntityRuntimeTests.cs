@@ -378,8 +378,7 @@ public sealed class EntityRuntimeTests
             NetworkMessageTypes.EntityDelta,
             EntityRevision: 12,
             Entities: [state],
-            RemovedEntityIds: [9L, 10L],
-            ControlledEntityId: 15);
+            RemovedEntityIds: [9L, 10L]);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
         string json = JsonSerializer.Serialize(message, options);
@@ -391,6 +390,30 @@ public sealed class EntityRuntimeTests
         Assert.Single(restored.Entities!);
         Assert.Equal(state, restored.Entities![0]);
         Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
+    }
+
+    [Fact]
+    public void EntitySnapshotMessage_RoundTripsControlledEntityId()
+    {
+        var state = new EntityTransformState(
+            27,
+            "ship_scout",
+            new Vector3State(4f, 0f, 0f),
+            QuaternionState.From(Quaternion.Identity),
+            new Vector3State(1f, 1f, 1f));
+        var message = new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: 3,
+            Entities: [state],
+            ControlledEntityId: 27);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
+
+        Assert.Equal(NetworkMessageTypes.EntitySnapshot, restored.Type);
+        Assert.Equal(27L, restored.ControlledEntityId);
+        Assert.Contains(restored.Entities!, entity => entity.EntityId == restored.ControlledEntityId);
     }
 
     private sealed class MutatingEntitySystem(Action<EntityManager, Entity> action) : Engine.Entities.IEntitySystem
