@@ -275,18 +275,18 @@ public sealed class BuilderEditorTests
         ushort hull = registry.Get("block_hull").Id;
 
         Assert.True(structure.TryPlaceBlocks([
-            (4, 3, 3, hull),
-            (4, 3, 4, hull),
             (5, 3, 3, hull),
+            (5, 3, 4, hull),
             (6, 3, 3, hull),
+            (7, 3, 3, hull),
         ]));
 
-        Assert.True(structure.TryMoveBlocks([(5, 3, 3), (6, 3, 3)], 0, 0, 1));
+        Assert.True(structure.TryMoveBlocks([(6, 3, 3), (7, 3, 3)], 0, 0, 1));
 
-        Assert.True(structure.Grid.GetBlock(5, 3, 3).IsAir);
         Assert.True(structure.Grid.GetBlock(6, 3, 3).IsAir);
-        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 4).Id);
+        Assert.True(structure.Grid.GetBlock(7, 3, 3).IsAir);
         Assert.Equal(hull, structure.Grid.GetBlock(6, 3, 4).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(7, 3, 4).Id);
         Assert.Equal(0, structure.Stats.DisconnectedCount);
     }
 
@@ -296,18 +296,18 @@ public sealed class BuilderEditorTests
         BlockRegistry registry = CreateRegistry();
         var structure = new BlockStructure("test", 9, 7, 7, registry);
         ushort hull = registry.Get("block_hull").Id;
-        Assert.True(structure.PlaceBlockAt(4, 3, 3, hull));
         Assert.True(structure.PlaceBlockAt(5, 3, 3, hull));
+        Assert.True(structure.PlaceBlockAt(6, 3, 3, hull));
 
-        Assert.False(structure.TryMoveBlocks([(5, 3, 3)], -5, -3, -3));
-        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 3).Id);
+        Assert.False(structure.TryMoveBlocks([(6, 3, 3)], -6, -3, -3));
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 3, 3).Id);
         Assert.True(structure.Grid.GetBlock(0, 0, 0).IsAir);
         Assert.Equal(0, structure.Stats.DisconnectedCount);
 
-        Assert.True(structure.PlaceBlockAt(4, 4, 3, hull));
-        Assert.False(structure.TryMoveBlocks([(5, 3, 3)], -1, 1, 0));
-        Assert.Equal(hull, structure.Grid.GetBlock(5, 3, 3).Id);
-        Assert.Equal(hull, structure.Grid.GetBlock(4, 4, 3).Id);
+        Assert.True(structure.PlaceBlockAt(6, 4, 3, hull));
+        Assert.False(structure.TryMoveBlocks([(6, 3, 3)], 0, 1, 0));
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 3, 3).Id);
+        Assert.Equal(hull, structure.Grid.GetBlock(6, 4, 3).Id);
     }
 
     [Fact]
