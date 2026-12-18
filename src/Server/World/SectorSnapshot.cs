@@ -247,9 +247,13 @@ public static class SectorSnapshotService
     public static void Validate(SectorSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (snapshot.Version != LegacyVersion && snapshot.Version != PreviousVersion && snapshot.Version != ThirdVersion && snapshot.Version != CurrentVersion)
+        if (snapshot.Version != LegacyVersion
+            && snapshot.Version != PreviousVersion
+            && snapshot.Version != ThirdVersion
+            && snapshot.Version != FourthVersion
+            && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -453,9 +457,13 @@ public static class SectorSnapshotService
         if (adaptiveSplitCount > snapshot.SubdivisionBudgetCapacity)
             throw new InvalidDataException("Суммарное дерево корабля превышает общий subdivision budget.");
 
-        // Validate connectivity before creating any ECS entities during Restore.
-        int coreIndex = snapshot.SizeX / 2
-            + snapshot.SizeX * (snapshot.SizeY / 2 + snapshot.SizeY * (snapshot.SizeZ / 2));
+        // Legacy-only snapshots use the original grid connectivity check. When freeform blocks
+        // exist, they may legitimately connect two grid regions, so validate the complete OBB
+        // contact graph below instead of rejecting an otherwise valid mixed structure here.
+        if (snapshot.SpatialBlocks is not { Length: > 0 })
+        {
+            int coreIndex = snapshot.SizeX / 2
+                + snapshot.SizeX * (snapshot.SizeY / 2 + snapshot.SizeY * (snapshot.SizeZ / 2));
         var occupied = new HashSet<int>(snapshot.Blocks.Select(block =>
             block.X + snapshot.SizeX * (block.Y + snapshot.SizeY * block.Z)));
         var connected = new HashSet<int> { coreIndex };
@@ -483,8 +491,9 @@ public static class SectorSnapshotService
             }
         }
 
-        if (connected.Count != occupied.Count)
-            throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
+            if (connected.Count != occupied.Count)
+                throw new InvalidDataException("Сохранённая конструкция содержит блоки, не связанные с ядром.");
+        }
 
         ValidateSpatialBlocksAgainstRegistry(snapshot, registry);
     }
