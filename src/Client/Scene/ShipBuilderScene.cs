@@ -52,6 +52,8 @@ public sealed class ShipBuilderScene
     private const int ShotDamage = 10;
 
     private readonly BlockRegistry _registry;
+    private readonly BlockStructure _builderShip;
+    private readonly BlockStructure _gameplayShip;
     private readonly FreeCamera _builderCamera;
     private readonly FreeCamera _gameplayCamera;
     private readonly List<BlockStructure> _structures = [];
@@ -81,7 +83,9 @@ public sealed class ShipBuilderScene
         if (registry.Buildable.Count == 0)
             throw new InvalidOperationException("Нет ни одного блока, доступного для стройки (buildable: true).");
 
-        Ship = StarterShipFactory.Create(registry);
+        _builderShip = StarterShipFactory.Create(registry);
+        _gameplayShip = StarterShipFactory.Create(registry);
+        Ship = _builderShip;
         Drone = new BlockStructure("Дрон", 9, 3, 5, registry);
         _builderCamera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
         _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
@@ -93,10 +97,10 @@ public sealed class ShipBuilderScene
 
         BuildDrone();
 
-        _structures.Add(Ship);
-        _structures.Add(Drone);
+        RefreshActiveStructures();
 
-        Ship.Parameters.Set("Название", ParameterValue.Text("Первый корабль"));
+        _builderShip.Parameters.Set("Название", ParameterValue.Text("Строительный корабль"));
+        _gameplayShip.Parameters.Set("Название", ParameterValue.Text("Игровой корабль"));
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         PrintStats();
 
@@ -108,7 +112,7 @@ public sealed class ShipBuilderScene
             Console.WriteLine("Полётный ввод пока отдельно: I/K — тяга, J/L — рыскание, стрелки — тангаж, Q/E — крен.");
     }
 
-    public BlockStructure Ship { get; }
+    public BlockStructure Ship { get; private set; }
 
     /// <summary>Дрон: ещё одна структура из блоков. Он тоже собран из блоков, и по нему можно стрелять.</summary>
     public BlockStructure Drone { get; }
@@ -733,11 +737,13 @@ public sealed class ShipBuilderScene
             return;
 
         Mode = mode;
+        Ship = mode == ClientGameMode.Builder ? _builderShip : _gameplayShip;
         if (mode == ClientGameMode.Builder)
         {
             Ship.Transform.Position = Vector3.Zero;
             Ship.Transform.Rotation = Quaternion.Identity;
         }
+        RefreshActiveStructures();
         _selectedBlocks.Clear();
         _clipboard = null;
         _targetStructure = null;
@@ -747,6 +753,14 @@ public sealed class ShipBuilderScene
         Console.WriteLine(mode == ClientGameMode.Builder
             ? "Личное пространство строительства: курсор свободен, урон отключён."
             : "Игровой мир: курсор захвачен, ЛКМ/F — выстрел, управление кораблём активно.");
+    }
+
+    private void RefreshActiveStructures()
+    {
+        _structures.Clear();
+        _structures.Add(Ship);
+        if (_networkClient is null && Mode == ClientGameMode.Gameplay)
+            _structures.Add(Drone);
     }
 
     private void Fire()
