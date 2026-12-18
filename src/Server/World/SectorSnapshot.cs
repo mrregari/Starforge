@@ -612,7 +612,7 @@ public static class SectorSnapshotService
         var spatialIds = new HashSet<long>();
         foreach (SpatialBlockSnapshot spatial in spatialBlocks)
         {
-            if (spatial.InstanceId <= 0 || !spatialIds.Add(spatial.InstanceId)
+            if (spatial.InstanceId <= 0 || spatial.InstanceId == long.MaxValue || !spatialIds.Add(spatial.InstanceId)
                 || string.IsNullOrWhiteSpace(spatial.PrototypeId)
                 || spatial.PrototypeId.Length > 256
                 || spatial.Health == 0
