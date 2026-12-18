@@ -33,6 +33,8 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         Assert.Equal(2, firstWorld.Blocks!.Length);
         Assert.Single(firstEntities.Entities!);
+        Assert.Equal(GalaxyRegistry.HomeSectorId, firstEntities.ControlledSectorId);
+        Assert.Equal(new SectorCoordinates(0, 0, 0), firstEntities.ControlledSectorCoordinates);
         long firstEntityId = firstEntities.ControlledEntityId;
         Assert.Contains(firstEntities.Entities!, entity => entity.EntityId == firstEntityId);
 
@@ -43,6 +45,8 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(2, secondEntities.Entities!.Length);
         Assert.Contains(secondEntities.Entities, entity => entity.EntityId == firstEntityId);
 
+        Assert.Equal(GalaxyRegistry.HomeSectorId, secondEntities.ControlledSectorId);
+        Assert.Equal(new SectorCoordinates(0, 0, 0), secondEntities.ControlledSectorCoordinates);
         long secondEntityId = secondEntities.ControlledEntityId;
         Assert.NotEqual(firstEntityId, secondEntityId);
         Assert.Equal(2, secondEntities.RemoteShips!.Length);
@@ -137,8 +141,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             TargetZ: 0));
 
         ServerMessage secondSectorSnapshot = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-        Assert.True(secondSectorSnapshot.ControlledSector.HasValue);
-        Assert.Equal(new SectorCoordinates(1, 0, 0), secondSectorSnapshot.ControlledSector.Value);
+        Assert.Equal(GalaxyRegistry.PositiveXSectorId, secondSectorSnapshot.ControlledSectorId);
+        Assert.Equal(new SectorCoordinates(1, 0, 0), secondSectorSnapshot.ControlledSectorCoordinates);
         Assert.Single(secondSectorSnapshot.Entities!);
         ServerMessage secondSectorResult = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 77,
@@ -159,7 +163,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             TargetZ: 0));
 
         ServerMessage firstSectorSnapshot = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-        Assert.Equal(new SectorCoordinates(1, 0, 0), firstSectorSnapshot.ControlledSector!.Value);
+        Assert.Equal(GalaxyRegistry.PositiveXSectorId, firstSectorSnapshot.ControlledSectorId);
+        Assert.Equal(new SectorCoordinates(1, 0, 0), firstSectorSnapshot.ControlledSectorCoordinates);
         Assert.Equal(2, firstSectorSnapshot.Entities!.Length);
         ServerMessage firstSectorResult = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 78,
@@ -171,6 +176,19 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == firstEntityId) == true,
             NetworkTimeout);
         Assert.Contains(enteredNewInterestSet.Entities!, entity => entity.EntityId == firstEntityId);
+
+        // An unknown map coordinate must not create a sector implicitly.
+        await second.SendAsync(new ClientSectorTransition(
+            NetworkMessageTypes.ChangeSector,
+            RequestId: 79,
+            TargetX: 99,
+            TargetY: 0,
+            TargetZ: 0));
+        ServerMessage unknownSectorResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 79,
+            NetworkTimeout);
+        Assert.False(unknownSectorResult.Accepted);
+        Assert.Contains("GalaxyRegistry", unknownSectorResult.Message, StringComparison.Ordinal);
 
         // Closing the second socket removes its network entity from the first player's
         // interest set; the first player receives a despawn delta.
@@ -216,7 +234,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks));
+                () => CreateTestShip(content.Blocks),
+                GalaxyRegistry.CreateDevelopmentRegistry());
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
