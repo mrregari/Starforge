@@ -818,7 +818,7 @@ public sealed class ShipBuilderScene
 
             // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
             bool selected = structure == Ship && _selectedBlocks.Contains((x, y, z));
-            bool targeted = structure == _targetStructure && _target.X == x && _target.Y == y && _target.Z == z;
+            bool targeted = !IsSpatialTargetActive && structure == _targetStructure && _target.X == x && _target.Y == y && _target.Z == z;
             float tint = !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
             Vector3 blockColor = definition.Color * brightness;
             if (selected)
@@ -853,7 +853,7 @@ public sealed class ShipBuilderScene
             float healthFraction = Math.Clamp(spatialBlock.Block.Health / maximumHealth, 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
             bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
-            bool targeted = structure == _spatialTargetStructure
+            bool targeted = IsSpatialTargetActive && structure == _spatialTargetStructure
                 && spatialBlock.InstanceId == _spatialTarget.Block.InstanceId;
             float tint = !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
                 ? 0.55f
@@ -969,15 +969,15 @@ public sealed class ShipBuilderScene
                 return;
             }
 
-            IReadOnlyList<long> group = Ship.GetSpatialConnectedGroup(anchorId);
-            if (group.Count == 0)
+            IReadOnlyList<long> spatialGroup = Ship.GetSpatialConnectedGroup(anchorId);
+            if (spatialGroup.Count == 0)
                 return;
 
-            int resultingCount = addToSelection
-                ? _selectedBlocks.Count + _selectedSpatialBlocks.Count + group.Count(id => !_selectedSpatialBlocks.Contains(id))
-                : group.Count;
-            if (group.Count > BlockStructure.MaximumBatchPlacementCount
-                || resultingCount > BlockStructure.MaximumBatchPlacementCount)
+            int spatialResultingCount = addToSelection
+                ? _selectedBlocks.Count + _selectedSpatialBlocks.Count + spatialGroup.Count(id => !_selectedSpatialBlocks.Contains(id))
+                : spatialGroup.Count;
+            if (spatialGroup.Count > BlockStructure.MaximumBatchPlacementCount
+                || spatialResultingCount > BlockStructure.MaximumBatchPlacementCount)
             {
                 Console.WriteLine("Выделение ограничено 256 блоками; прежнее выделение сохранено.");
                 return;
