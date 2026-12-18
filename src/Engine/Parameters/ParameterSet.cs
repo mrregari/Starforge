@@ -7,6 +7,7 @@ public sealed class ParameterSet
 
     public int Count => _values.Count;
     public IEnumerable<string> Names => _values.Keys;
+    public IEnumerable<KeyValuePair<string, ParameterValue>> Entries => _values;
 
     public void Set(string name, ParameterValue value)
     {

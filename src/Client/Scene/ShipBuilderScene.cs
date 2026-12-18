@@ -117,6 +117,7 @@ public sealed class ShipBuilderScene
     private ClipboardBlock[]? _clipboard;
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
+    private readonly HashSet<long> _pendingBuilderHistory = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
@@ -303,7 +304,7 @@ public sealed class ShipBuilderScene
             return true;
         }
 
-        if (!Ship.TryResizeSpatialBlock(selected.InstanceId, newDimensions))
+        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryResizeSpatialBlock(selected.InstanceId, newDimensions)))
         {
             Console.WriteLine("Изменение размера отклонено: блок пересекается с другими или теряет связь с конструкцией.");
             return false;
@@ -485,6 +486,36 @@ public sealed class ShipBuilderScene
         if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
             SelectTarget(selectGroup, addToSelection);
 
+        bool undoClicked = input.ConsumeUndoBuilderEdit();
+        if (Mode == ClientGameMode.Builder && undoClicked)
+        {
+            bool queued;
+            if (_networkClient is not null)
+            {
+                queued = _networkClient.SendBuilderHistory(redo: false, out long requestId);
+                if (queued) _pendingBuilderHistory.Add(requestId);
+            }
+            else queued = Ship.UndoBuilderEdit();
+            Console.WriteLine(queued
+                ? "Запрошена отмена последней строительной операции."
+                : "Отмена недоступна: история пуста или запрос не отправлен.");
+        }
+
+        bool redoClicked = input.ConsumeRedoBuilderEdit();
+        if (Mode == ClientGameMode.Builder && redoClicked)
+        {
+            bool queued;
+            if (_networkClient is not null)
+            {
+                queued = _networkClient.SendBuilderHistory(redo: true, out long requestId);
+                if (queued) _pendingBuilderHistory.Add(requestId);
+            }
+            else queued = Ship.RedoBuilderEdit();
+            Console.WriteLine(queued
+                ? "Запрошен повтор строительной операции."
+                : "Повтор недоступен: история пуста или запрос не отправлен.");
+        }
+
         bool copyClicked = input.ConsumeCopySelection();
         if (Mode == ClientGameMode.Builder && copyClicked)
             CopySelection();
@@ -513,8 +544,8 @@ public sealed class ShipBuilderScene
                     {
                         if (_networkClient is not null)
                             _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
-                        else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
+                        else if (Ship.TryExecuteBuilderEdit(() => GameShared.Systems.BlockConnectivitySystem.TryPlace(
+                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _)))
                             PrintStats();
                     }
                     break;
@@ -592,6 +623,10 @@ public sealed class ShipBuilderScene
                         pendingRotation.Axis,
                         pendingRotation.QuarterTurns))
                         Console.WriteLine("Ошибка локальной синхронизации: сервер принял поворот, но клиент не смог повторить его.");
+                }
+                else if (_pendingBuilderHistory.Remove(message.RequestId))
+                {
+                    Console.WriteLine(message.Message);
                 }
                 else
                 {
@@ -1547,7 +1582,7 @@ public sealed class ShipBuilderScene
 
             bool accepted = _networkClient is not null
                 ? _networkClient.SendMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset)
-                : Ship.TryMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset);
+                : Ship.TryExecuteBuilderEdit(() => Ship.TryMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset));
             if (accepted)
             {
                 if (_networkClient is null)
@@ -1597,7 +1632,7 @@ public sealed class ShipBuilderScene
         }
         else
         {
-            queued = Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+            queued = Ship.TryExecuteBuilderEdit(() => Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ));
         }
 
         if (queued)
@@ -1627,7 +1662,7 @@ public sealed class ShipBuilderScene
             long[] ids = _selectedSpatialBlocks.Order().ToArray();
             bool spatialAccepted = _networkClient is not null
                 ? _networkClient.SendRotateSpatialBlocks(ids, spatialPivot, _rotationAxis, 1)
-                : Ship.TryRotateSpatialBlocks(ids, spatialPivot, _rotationAxis, 1);
+                : Ship.TryExecuteBuilderEdit(() => Ship.TryRotateSpatialBlocks(ids, spatialPivot, _rotationAxis, 1));
             if (!spatialAccepted)
             {
                 Console.WriteLine("Поворот OBB-группы отклонён: проверь коллизии и связность корабля.");
@@ -1668,7 +1703,7 @@ public sealed class ShipBuilderScene
         }
         else
         {
-            accepted = Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1);
+            accepted = Ship.TryExecuteBuilderEdit(() => Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1));
         }
 
         if (!accepted)
@@ -1741,16 +1776,20 @@ public sealed class ShipBuilderScene
         }
         else
         {
-            if (edits.Length > 0)
-                removedLegacy = Ship.RemoveBlocks(
-                    edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
-                    notifyDestroyed: false);
+            bool changed = Ship.TryExecuteBuilderEdit(() =>
+            {
+                if (edits.Length > 0)
+                    removedLegacy = Ship.RemoveBlocks(
+                        edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
+                        notifyDestroyed: false);
 
-            if (_selectedSpatialBlocks.Count > 0)
-                removedSpatial = Ship.RemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
+                if (_selectedSpatialBlocks.Count > 0)
+                    removedSpatial = Ship.RemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
 
-            GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
-            if (removedLegacy + removedSpatial > 0)
+                GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
+                return removedLegacy + removedSpatial > 0;
+            });
+            if (changed)
                 PrintStats();
         }
 
@@ -1794,7 +1833,7 @@ public sealed class ShipBuilderScene
 
             bool spatialQueued = _networkClient is not null
                 ? _networkClient.SendPlaceSpatialBlocks(spatialPlacements)
-                : Ship.TryPlaceSpatialBlocks(spatialPlacements, out _);
+                : Ship.TryExecuteBuilderEdit(() => Ship.TryPlaceSpatialBlocks(spatialPlacements, out _));
             if (spatialQueued)
             {
                 ActiveTool = ShipBuilderTool.Place;
@@ -1842,7 +1881,7 @@ public sealed class ShipBuilderScene
         else
         {
             GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
-            queued = Ship.TryPlaceBlocks(placements);
+            queued = Ship.TryExecuteBuilderEdit(() => Ship.TryPlaceBlocks(placements));
             if (queued)
                 PrintStats();
         }
@@ -2033,7 +2072,8 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (!Ship.TryPlaceSpatialBlocks(_singleSpatialPlacement, out long[] instanceIds))
+        long[] instanceIds = [];
+        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryPlaceSpatialBlocks(_singleSpatialPlacement, out instanceIds)))
         {
             Console.WriteLine("Размещение отклонено: проверь пересечения и соединение блока с ядром.");
             return;
