@@ -66,6 +66,31 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntityManager_SharedGameplayWorldCanHoldAndSimulateSeveralPlayers()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity firstPlayer = manager.Spawn("ship_scout");
+        Entity secondPlayer = manager.Spawn("ship_scout");
+        firstPlayer.GetComponent<TransformComponent>().Position = Vector3.Zero;
+        secondPlayer.GetComponent<TransformComponent>().Position = new Vector3(10f, 0f, 0f);
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new KinematicMovementSystem());
+        runner.Update(manager, 0.5f);
+
+        Assert.Equal(2, manager.Count);
+        Assert.Equal(2, manager.Query<TransformComponent, PhysicsComponent>().Count());
+        Assert.Equal(new Vector3(1f, 0f, 0f), firstPlayer.GetComponent<TransformComponent>().Position);
+        Assert.Equal(new Vector3(11f, 0f, 0f), secondPlayer.GetComponent<TransformComponent>().Position);
+
+        Assert.True(manager.Remove(firstPlayer.Id));
+        Assert.False(manager.TryGet(firstPlayer.Id, out _));
+        Assert.Same(secondPlayer, manager.Get(secondPlayer.Id));
+        Assert.Single(manager.Query<TransformComponent, PhysicsComponent>());
+    }
+
+    [Fact]
     public void EntityManager_InstancesKeepEntitiesIsolated()
     {
         var (prototypes, factories) = CreateContent();
@@ -353,7 +378,8 @@ public sealed class EntityRuntimeTests
             NetworkMessageTypes.EntityDelta,
             EntityRevision: 12,
             Entities: [state],
-            RemovedEntityIds: [9L, 10L]);
+            RemovedEntityIds: [9L, 10L],
+            ControlledEntityId: 15);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
         string json = JsonSerializer.Serialize(message, options);
@@ -361,6 +387,7 @@ public sealed class EntityRuntimeTests
 
         Assert.Equal(NetworkMessageTypes.EntityDelta, restored.Type);
         Assert.Equal(12L, restored.EntityRevision);
+        Assert.Equal(15L, restored.ControlledEntityId);
         Assert.Single(restored.Entities!);
         Assert.Equal(state, restored.Entities![0]);
         Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
