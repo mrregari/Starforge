@@ -46,6 +46,7 @@ public readonly record struct SpatialBlockDestroyedInfo(
 public class BlockStructure : SceneObject
 {
     public const int MaximumBatchPlacementCount = 256;
+    public const int MaximumSpatialBlockCount = 4096;
 
     // Float transforms and DDA boundary intersections can drift by a few ULPs.
     // Larger deviations are rejected instead of being silently converted into a hit.
@@ -226,6 +227,146 @@ public class BlockStructure : SceneObject
         _spatialWorld.TrySetBlock(instanceId, original.Block);
         Recalculate();
         return false;
+    }
+
+    /// <summary>
+    /// Рассчитывает новый центр свободного блока при изменении габаритов.
+    /// Ближайшая соприкасающаяся грань используется как опора и остаётся на месте.
+    /// </summary>
+    public bool TryCreateSpatialResizeGeometry(
+        long instanceId,
+        BlockDimensions dimensions,
+        out BlockInstanceGeometry geometry)
+    {
+        geometry = default;
+        if (!dimensions.IsValid || _legacySpatialIds.Contains(instanceId)
+            || !_spatialWorld.TryGet(instanceId, out SpatialBlock current))
+            return false;
+
+        BlockDefinition? definition = Registry.Find(current.Block.Id);
+        if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions.Value))
+            return false;
+
+        SpatialBlock? nearestSupport = null;
+        float nearestDistance = float.PositiveInfinity;
+        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(current.Geometry, SpatialContactTolerance))
+        {
+            if (candidate.InstanceId == instanceId
+                || !_connectedSpatialIds.Contains(candidate.InstanceId)
+                || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                continue;
+
+            float distance = Vector3.DistanceSquared(current.Geometry.Center, candidate.Geometry.Center);
+            if (distance < nearestDistance)
+            {
+                nearestDistance = distance;
+                nearestSupport = candidate;
+            }
+        }
+
+        if (nearestSupport is not SpatialBlock support)
+            return false;
+
+        Vector3 localDelta = Vector3.Transform(
+            support.Geometry.Center - current.Geometry.Center,
+            Quaternion.Inverse(current.Geometry.Orientation));
+        Vector3 absolute = Vector3.Abs(localDelta);
+        Vector3 supportDirection;
+        if (absolute.X >= absolute.Y && absolute.X >= absolute.Z)
+            supportDirection = new Vector3(MathF.Sign(localDelta.X), 0f, 0f);
+        else if (absolute.Y >= absolute.Z)
+            supportDirection = new Vector3(0f, MathF.Sign(localDelta.Y), 0f);
+        else
+            supportDirection = new Vector3(0f, 0f, MathF.Sign(localDelta.Z));
+
+        if (supportDirection == Vector3.Zero)
+            return false;
+
+        Vector3 oldHalf = current.Geometry.Dimensions.Value * 0.5f;
+        Vector3 newHalf = dimensions.Value * 0.5f;
+        float oldExtent = Vector3.Dot(Vector3.Abs(supportDirection), oldHalf);
+        float newExtent = Vector3.Dot(Vector3.Abs(supportDirection), newHalf);
+        Vector3 direction = Vector3.Transform(supportDirection, current.Geometry.Orientation);
+        Vector3 center = current.Geometry.Center + direction * (oldExtent - newExtent);
+        geometry = new BlockInstanceGeometry(center, dimensions, current.Geometry.Orientation);
+        return geometry.IsValid;
+    }
+
+    /// <summary>Изменяет габариты одного freeform-блока, сохраняя контакт с ближайшей опорной гранью.</summary>
+    public bool TryResizeSpatialBlock(long instanceId, BlockDimensions dimensions) =>
+        TryCreateSpatialResizeGeometry(instanceId, dimensions, out BlockInstanceGeometry geometry)
+        && TrySetSpatialGeometry(instanceId, geometry);
+
+    /// <summary>
+    /// Заменяет полный набор freeform-блоков авторитетным снимком. Legacy-ячейки и их ID сохраняются;
+    /// новый набор сначала проверяется во временном spatial-индексе, затем применяется целиком.
+    /// </summary>
+    public bool TryReplaceSpatialBlocks(IReadOnlyList<SpatialBlock> replacements)
+    {
+        ArgumentNullException.ThrowIfNull(replacements);
+        if (replacements.Count > MaximumSpatialBlockCount)
+            return false;
+
+        SynchronizeLegacyGrid();
+        if (_coreSpatialInstanceId == 0)
+            return false;
+
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
+        {
+            if (_legacySpatialIds.Contains(legacy.InstanceId)
+                && !staging.TryAdd(legacy, rejectOverlaps: false))
+                return false;
+        }
+
+        var uniqueIds = new HashSet<long>();
+        foreach (SpatialBlock replacement in replacements)
+        {
+            BlockDefinition? definition = Registry.Find(replacement.Block.Id);
+            if (replacement.InstanceId <= 0
+                || _legacySpatialIds.Contains(replacement.InstanceId)
+                || !uniqueIds.Add(replacement.InstanceId)
+                || definition is null || definition.IsCore
+                || !replacement.Geometry.IsValid
+                || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
+                || replacement.Block.Health == 0
+                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry)
+                || !staging.TryAdd(replacement))
+                return false;
+        }
+
+        if (FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count != staging.Count)
+            return false;
+
+        SpatialBlock[] previous = _spatialWorld.GetAll()
+            .Where(block => !_legacySpatialIds.Contains(block.InstanceId))
+            .ToArray();
+        foreach (SpatialBlock block in previous)
+            _spatialWorld.TryRemove(block.InstanceId, out _);
+
+        var added = new List<long>(replacements.Count);
+        foreach (SpatialBlock replacement in replacements)
+        {
+            if (!_spatialWorld.TryAdd(replacement))
+            {
+                foreach (long addedId in added)
+                    _spatialWorld.TryRemove(addedId, out _);
+                foreach (SpatialBlock oldBlock in previous)
+                    _spatialWorld.TryAdd(oldBlock, rejectOverlaps: false);
+                Recalculate();
+                return false;
+            }
+
+            added.Add(replacement.InstanceId);
+        }
+
+        if (staging.Count > 0)
+            _nextSpatialInstanceId = Math.Max(
+                _nextSpatialInstanceId,
+                staging.Enumerate().Max(block => block.InstanceId));
+
+        Recalculate();
+        return _connectedSpatialIds.Count == _spatialWorld.Count;
     }
 
     /// <summary>Атомарно удаляет группу freeform-блоков и дочищает все части, потерявшие контакт с ядром.</summary>
