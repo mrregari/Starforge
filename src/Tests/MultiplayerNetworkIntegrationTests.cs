@@ -83,9 +83,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(undoResult.Accepted, undoResult.Message);
         ServerMessage undoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
-        Assert.Equal(2, undoneWorld.Blocks!.Length);
-        Assert.DoesNotContain(undoneWorld.Blocks, block =>
-            block.X == 6 && block.Y == 4 && block.Z == 4);
+        BlockState removedByUndo = Assert.Single(undoneWorld.Blocks!);
+        Assert.Equal(new BlockState(6, 4, 4, 0, 0), removedByUndo);
 
         await second.SendAsync(new ClientBuilderHistoryCommand(
             NetworkMessageTypes.RedoBuilderEdit, RequestId: 43));
@@ -94,9 +93,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(redoResult.Accepted, redoResult.Message);
         ServerMessage redoneWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
-        Assert.Equal(3, redoneWorld.Blocks!.Length);
-        Assert.Contains(redoneWorld.Blocks, block =>
-            block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+        BlockState restoredByRedo = Assert.Single(redoneWorld.Blocks!);
+        Assert.Equal(new BlockState(6, 4, 4, hullId, 100), restoredByRedo);
 
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
