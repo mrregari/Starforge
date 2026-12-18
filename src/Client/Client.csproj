@@ -8,6 +8,8 @@
   <ItemGroup>
     <PackageReference Include="Ahwoo.BRUTAL.Core" Version="2026.10.4" />
     <PackageReference Include="Ahwoo.BRUTAL.Glfw" Version="2026.10.5" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui" Version="2026.10.3" />
+    <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.BRUTAL.Memory" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.BRUTAL.Numerics" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.BRUTAL.ShaderC" Version="2026.10.3" />
