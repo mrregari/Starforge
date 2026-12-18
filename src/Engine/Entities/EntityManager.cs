@@ -152,6 +152,19 @@ public sealed class EntityManager(EntityFactory factory)
         return true;
     }
 
+    /// <summary>Создаёт сущность с сохранённым ID и добавляет её в пустой слот этого мира.</summary>
+    public Entity Restore(string prototypeId, long entityId, string name)
+    {
+        if (_isUpdating)
+            throw new InvalidOperationException("Нельзя восстанавливать сущности во время шага симуляции.");
+        if (_entities.ContainsKey(entityId) || _pendingSpawnIds.Contains(entityId))
+            throw new InvalidOperationException($"Сущность с идентификатором {entityId} уже существует в этом мире.");
+
+        Entity entity = _factory.CreateRestored(entityId, prototypeId, name);
+        _entities.Add(entityId, entity);
+        return entity;
+    }
+
     /// <summary>Удаляет все сущности из мира. Во время шага симуляции вызов запрещён.</summary>
     public void Clear()
     {
