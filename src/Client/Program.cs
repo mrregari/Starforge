@@ -453,7 +453,9 @@ static unsafe void Run(string[] args)
             RenderPass = imguiRenderPass,
             SubPass = 0,
             MinImageCount = (int)imageCount,
-            ImageCount = images.Length,
+            // Backend keeps a separate ring of transient ImGui buffers; it is not indexed by swapchain image.
+            // Keep at least three frames here so it remains stable when the swapchain image count changes.
+            ImageCount = Math.Max(images.Length, 3),
             SampleCount = VkSampleCountFlags._1Bit,
             DescriptorPoolSize = 1000,
         }
@@ -712,13 +714,11 @@ static unsafe void Run(string[] args)
         device.WaitIdle();
 
         var oldSwapchain = swapchain;
-        var oldImages = images;
         var oldImageViews = imageViews;
         var oldFramebuffers = imguiFramebuffers;
         var oldDepthImage = depthImage;
         var oldDepthView = depthView;
         var oldRenderFinished = renderFinished;
-        var oldRequestedImageCount = imageCount;
 
         var newCapabilities = physicalDevice.GetSurfaceCapabilitiesKHR(surface);
         var newExtent = newCapabilities.CurrentExtent;
@@ -821,25 +821,6 @@ static unsafe void Run(string[] args)
         );
         var newDepthRange = newDepthImage.GetFullRange(VkImageAspectFlags.DepthBit);
         var newRenderFinished = newImages.Select(_ => device.CreateSemaphore(new VkSemaphoreCreateInfo(), null)).ToArray();
-
-        imageCount = requestedImageCount;
-        if (newImages.Length != oldImages.Length || requestedImageCount != oldRequestedImageCount)
-        {
-            imguiVulkanBackend.Dispose();
-            imguiVulkanBackend = new VulkanBackend(
-                new VulkanBackend.CreateInfo
-                {
-                    Device = device,
-                    GraphicsQueue = queue,
-                    RenderPass = imguiRenderPass,
-                    SubPass = 0,
-                    MinImageCount = requestedImageCount,
-                    ImageCount = newImages.Length,
-                    SampleCount = VkSampleCountFlags._1Bit,
-                    DescriptorPoolSize = 1000,
-                }
-            );
-        }
 
         foreach (var framebuffer in oldFramebuffers)
             device.DestroyFramebuffer(framebuffer, null);
