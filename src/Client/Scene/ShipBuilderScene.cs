@@ -105,17 +105,22 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _selectedSpatialBlocks = [];
     private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
     private SpatialBlockPlacement? _spatialGhostPreview;
+    private readonly List<SpatialBlockPlacement> _spatialGhostPreviews = [];
+    private SpatialClipboardBlock[]? _spatialClipboard;
     private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
     private Vector3 _spatialPlacementDimensions = Vector3.One;
     private bool _spatialPlacementEnabled;
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
+    private long _spatialSelectionAnchor;
     private ClipboardBlock[]? _clipboard;
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
+    private readonly record struct SpatialClipboardBlock(
+        ushort BlockId, Vector3 RelativeCenter, BlockDimensions Dimensions, Quaternion RelativeOrientation);
     private sealed record PendingMove((int X, int Y, int Z)[] Sources, int DeltaX, int DeltaY, int DeltaZ);
     private sealed record PendingRotation(
         (int X, int Y, int Z)[] Sources,
@@ -181,8 +186,8 @@ public sealed class ShipBuilderScene
     public int SelectedBlockCount => _selectedBlocks.Count + _selectedSpatialBlocks.Count;
     public int SelectedSpatialBlockCount => _selectedSpatialBlocks.Count;
     public bool HasSpatialTarget => IsSpatialTargetActive;
-    public bool HasClipboard => _clipboard is { Length: > 0 };
-    public int GhostPreviewCount => _ghostPreview.Count + (_spatialGhostPreview.HasValue ? 1 : 0);
+    public bool HasClipboard => _clipboard is { Length: > 0 } || _spatialClipboard is { Length: > 0 };
+    public int GhostPreviewCount => _ghostPreview.Count + (_spatialGhostPreview.HasValue ? 1 : 0) + _spatialGhostPreviews.Count;
     public bool GhostPreviewValid => GhostPreviewCount > 0 && _ghostPreviewValid;
     public bool SpatialPlacementEnabled => _spatialPlacementEnabled;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
@@ -218,7 +223,7 @@ public sealed class ShipBuilderScene
 
     public void BeginPastePreview()
     {
-        if (_clipboard is not { Length: > 0 })
+        if (_clipboard is not { Length: > 0 } && _spatialClipboard is not { Length: > 0 })
         {
             Console.WriteLine("Буфер обмена пуст.");
             return;
@@ -314,6 +319,7 @@ public sealed class ShipBuilderScene
     {
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
+        _spatialSelectionAnchor = 0;
     }
 
     public void RequestModeChange(ClientGameMode mode) => SetMode(mode);
@@ -1134,6 +1140,7 @@ public sealed class ShipBuilderScene
                 }
 
                 _selectedSpatialBlocks.Add(anchorId);
+                _spatialSelectionAnchor = anchorId;
                 if (Ship.TryGetSpatialBlock(anchorId, out SpatialBlock selectedSpatial)
                     && RegistryCanResize(selectedSpatial.Block.Id))
                     _spatialPlacementDimensions = selectedSpatial.Geometry.Dimensions.Value;
@@ -1156,9 +1163,16 @@ public sealed class ShipBuilderScene
             }
 
             if (addToSelection && spatialGroup.All(_selectedSpatialBlocks.Contains))
+            {
                 _selectedSpatialBlocks.ExceptWith(spatialGroup);
+                if (_spatialSelectionAnchor == anchorId)
+                    _spatialSelectionAnchor = _selectedSpatialBlocks.Count > 0 ? _selectedSpatialBlocks.Min() : 0;
+            }
             else
+            {
                 _selectedSpatialBlocks.UnionWith(spatialGroup);
+                _spatialSelectionAnchor = anchorId;
+            }
 
             Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
             return;
@@ -1251,7 +1265,45 @@ public sealed class ShipBuilderScene
     {
         if (_selectedSpatialBlocks.Count > 0)
         {
-            Console.WriteLine("Копирование свободных spatial-блоков будет подключено после миграции clipboard и сетевых команд.");
+            if (_selectedBlocks.Count > 0)
+            {
+                Console.WriteLine("Копируй legacy- и свободные OBB-блоки отдельно.");
+                return;
+            }
+
+            long rootId = _selectedSpatialBlocks.Contains(_spatialSelectionAnchor)
+                ? _spatialSelectionAnchor
+                : _selectedSpatialBlocks.Min();
+            if (!Ship.TryGetSpatialBlock(rootId, out SpatialBlock root)
+                || Ship.IsLegacySpatialBlock(rootId))
+            {
+                Console.WriteLine("Не удалось определить опорный OBB-блок для копирования.");
+                return;
+            }
+
+            Quaternion inverseRoot = Quaternion.Inverse(root.Geometry.Orientation);
+            var orderedIds = _selectedSpatialBlocks.Where(id => id != rootId).Order().Prepend(rootId);
+            var copied = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
+            foreach (long instanceId in orderedIds)
+            {
+                if (Ship.IsLegacySpatialBlock(instanceId)
+                    || !Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                    || !RegistryCanResize(block.Block.Id))
+                {
+                    Console.WriteLine("Буфер OBB поддерживает только выбранные свободные блоки с произвольной геометрией.");
+                    return;
+                }
+
+                copied.Add(new SpatialClipboardBlock(
+                    block.Block.Id,
+                    Vector3.Transform(block.Geometry.Center - root.Geometry.Center, inverseRoot),
+                    block.Geometry.Dimensions,
+                    Quaternion.Normalize(inverseRoot * block.Geometry.Orientation)));
+            }
+
+            _clipboard = null;
+            _spatialClipboard = copied.ToArray();
+            Console.WriteLine($"Скопировано свободных OBB-блоков: {_spatialClipboard.Length}. Наведи курсор на грань и нажми Ctrl+V.");
             return;
         }
 
@@ -1261,6 +1313,7 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        _spatialClipboard = null;
         _clipboard = _selectedBlocks
             .Where(cell => cell != Ship.Core)
             .Select(cell =>
@@ -1284,9 +1337,20 @@ public sealed class ShipBuilderScene
     {
         _ghostPreview.Clear();
         _spatialGhostPreview = null;
+        _spatialGhostPreviews.Clear();
         _ghostPreviewValid = false;
         if (Mode != ClientGameMode.Builder || uiWantsMouse)
             return;
+
+        if (ActiveTool == ShipBuilderTool.Paste && _spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] placements))
+                return;
+
+            _spatialGhostPreviews.AddRange(placements);
+            _ghostPreviewValid = Ship.CanPlaceSpatialBlocks(placements);
+            return;
+        }
 
         if (ActiveTool == ShipBuilderTool.Place && _spatialPlacementEnabled)
         {
@@ -1296,6 +1360,57 @@ public sealed class ShipBuilderScene
             _spatialGhostPreview = placement;
             _singleSpatialPlacement[0] = placement;
             _ghostPreviewValid = Ship.CanPlaceSpatialBlocks(_singleSpatialPlacement);
+            return;
+        }
+
+        if (ActiveTool == ShipBuilderTool.Rotate && _selectedSpatialBlocks.Count > 0)
+        {
+            if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+                return;
+
+            Vector3 axis = GetRotationAxisVector(_rotationAxis);
+            Quaternion rotation = Quaternion.CreateFromAxisAngle(axis, MathF.PI / 2f);
+            Vector3 pivot = anchor.Geometry.Center;
+            var previews = new List<SpatialBlockPlacement>(_selectedSpatialBlocks.Count);
+            foreach (long id in _selectedSpatialBlocks)
+            {
+                if (!Ship.TryGetSpatialBlock(id, out SpatialBlock block))
+                    return;
+
+                var geometry = new BlockInstanceGeometry(
+                    pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
+                    block.Geometry.Dimensions,
+                    Quaternion.Normalize(rotation * block.Geometry.Orientation));
+                previews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+            }
+
+            _spatialGhostPreviews.AddRange(previews);
+            _ghostPreviewValid = Ship.CanRotateSpatialBlocks(
+                _selectedSpatialBlocks.Order().ToArray(), pivot, _rotationAxis, 1);
+            return;
+        }
+
+        if (ActiveTool == ShipBuilderTool.Move && _selectedSpatialBlocks.Count > 0)
+        {
+            if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
+                || !TryGetSpatialMoveOffset(anchor, out Vector3 offset))
+                return;
+
+            var previews = new List<SpatialBlockPlacement>(_selectedSpatialBlocks.Count);
+            foreach (long id in _selectedSpatialBlocks)
+            {
+                if (!Ship.TryGetSpatialBlock(id, out SpatialBlock block))
+                    return;
+                previews.Add(new SpatialBlockPlacement(
+                    block.Block.Id,
+                    new BlockInstanceGeometry(
+                        block.Geometry.Center + offset,
+                        block.Geometry.Dimensions,
+                        block.Geometry.Orientation)));
+            }
+
+            _spatialGhostPreviews.AddRange(previews);
+            _ghostPreviewValid = Ship.CanMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset);
             return;
         }
 
@@ -1392,31 +1507,57 @@ public sealed class ShipBuilderScene
 
     private void AddSpatialGhostPreview(Matrix4x4 viewProjection, List<DrawItem> items)
     {
-        if (_spatialGhostPreview is not SpatialBlockPlacement placement)
-            return;
-
         Vector3 color = _ghostPreviewValid
             ? new Vector3(0.18f, 0.95f, 0.42f)
             : new Vector3(1f, 0.16f, 0.12f);
-        BlockInstanceGeometry geometry = placement.Geometry;
-        Matrix4x4 model = Matrix4x4.CreateScale(geometry.Dimensions.Value)
-            * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
-            * Matrix4x4.CreateTranslation(geometry.Center)
-            * Ship.WorldMatrix;
-        items.Add(new DrawItem
+
+        void Add(SpatialBlockPlacement placement)
         {
-            Mvp = model * viewProjection,
-            Color = new Vector4(color, 0.34f),
-            LightTint = new Vector4(LightDirection, 0.12f),
-            MeshId = -1,
-        });
+            BlockInstanceGeometry geometry = placement.Geometry;
+            Matrix4x4 model = Matrix4x4.CreateScale(geometry.Dimensions.Value)
+                * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
+                * Matrix4x4.CreateTranslation(geometry.Center)
+                * Ship.WorldMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(color, 0.34f),
+                LightTint = new Vector4(LightDirection, 0.12f),
+                MeshId = -1,
+            });
+        }
+
+        if (_spatialGhostPreview is SpatialBlockPlacement placement)
+            Add(placement);
+        foreach (SpatialBlockPlacement ghost in _spatialGhostPreviews)
+            Add(ghost);
     }
 
     private void MoveSelection()
     {
         if (_selectedSpatialBlocks.Count > 0)
         {
-            Console.WriteLine("Перемещение свободных OBB-блоков будет подключено следующим шагом.");
+            if (_selectedBlocks.Count > 0
+                || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
+                || !TryGetSpatialMoveOffset(anchor, out Vector3 offset))
+            {
+                Console.WriteLine("Для переноса OBB-группы выбери только свободные блоки и наведи курсор на грань корабля.");
+                return;
+            }
+
+            bool accepted = _networkClient is not null
+                ? _networkClient.SendMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset)
+                : Ship.TryMoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray(), offset);
+            if (accepted)
+            {
+                if (_networkClient is null)
+                    PrintStats();
+                Console.WriteLine($"Перенос OBB-группы отправлен: {_selectedSpatialBlocks.Count} блок(ов), смещение {FormatDimensions(offset)} м.");
+            }
+            else
+            {
+                Console.WriteLine("Перенос OBB-группы отклонён: проверь коллизии и контакт группы с кораблём.");
+            }
             return;
         }
 
@@ -1476,7 +1617,26 @@ public sealed class ShipBuilderScene
     {
         if (_selectedSpatialBlocks.Count > 0)
         {
-            Console.WriteLine("Поворот свободных OBB-блоков будет подключён следующим шагом.");
+            if (_selectedBlocks.Count > 0 || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            {
+                Console.WriteLine("Для поворота OBB-группы выбери только свободные блоки.");
+                return;
+            }
+
+            Vector3 pivot = anchor.Geometry.Center;
+            long[] ids = _selectedSpatialBlocks.Order().ToArray();
+            bool accepted = _networkClient is not null
+                ? _networkClient.SendRotateSpatialBlocks(ids, pivot, _rotationAxis, 1)
+                : Ship.TryRotateSpatialBlocks(ids, pivot, _rotationAxis, 1);
+            if (!accepted)
+            {
+                Console.WriteLine("Поворот OBB-группы отклонён: проверь коллизии и связность корабля.");
+                return;
+            }
+
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine($"Поворот OBB-группы отправлен: {ids.Length} блок(ов), ось {_rotationAxis}, 90°.");
             return;
         }
 
@@ -1623,6 +1783,31 @@ public sealed class ShipBuilderScene
 
     private void PasteSelection()
     {
+        if (_spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] spatialPlacements)
+                || !Ship.CanPlaceSpatialBlocks(spatialPlacements))
+            {
+                Console.WriteLine("Вставка OBB-группы отклонена: проверь коллизии и контакт группы с ядром.");
+                return;
+            }
+
+            bool spatialQueued = _networkClient is not null
+                ? _networkClient.SendPlaceSpatialBlocks(spatialPlacements)
+                : Ship.TryPlaceSpatialBlocks(spatialPlacements, out _);
+            if (spatialQueued)
+            {
+                ActiveTool = ShipBuilderTool.Place;
+                if (_networkClient is null)
+                    PrintStats();
+            }
+
+            Console.WriteLine(spatialQueued
+                ? $"Вставка OBB-группы отправлена: {spatialPlacements.Length} блок(ов)."
+                : "Вставка OBB-группы не выполнена: сервер или локальная структура отклонили операцию.");
+            return;
+        }
+
         if (_clipboard is not { Length: > 0 })
         {
             Console.WriteLine("Буфер обмена пуст.");
@@ -1643,8 +1828,6 @@ public sealed class ShipBuilderScene
             .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
             .ToArray();
 
-        // Повторно проверяем непосредственно перед отправкой. Предпросмотр не заменяет
-        // серверную валидацию и не может гарантировать, что состояние мира не изменилось.
         if (!Ship.CanPlaceBlocks(placements))
         {
             Console.WriteLine("Вставка отклонена: проверь коллизии, границы сетки и связность всей группы.");
@@ -1671,6 +1854,117 @@ public sealed class ShipBuilderScene
             ? $"Вставка группы отправлена: {edits.Length} блок(ов)."
             : "Вставка не выполнена: группа должна помещаться в пустые ячейки и соединяться с ядром.");
     }
+
+    private bool TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
+    {
+        anchor = default;
+        long anchorId = _selectedSpatialBlocks.Contains(_spatialSelectionAnchor)
+            ? _spatialSelectionAnchor
+            : _selectedSpatialBlocks.Count > 0 ? _selectedSpatialBlocks.Min() : 0;
+        return anchorId != 0
+            && !Ship.IsLegacySpatialBlock(anchorId)
+            && Ship.TryGetSpatialBlock(anchorId, out anchor);
+    }
+
+    private bool TryGetSpatialTargetFace(
+        out BlockInstanceGeometry targetGeometry,
+        out Vector3 hitPoint,
+        out Vector3 outwardNormal)
+    {
+        targetGeometry = default;
+        hitPoint = default;
+        outwardNormal = default;
+        if (IsSpatialTargetActive)
+        {
+            if (_spatialTargetStructure != Ship
+                || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+                return false;
+
+            targetGeometry = _spatialTarget.Block.Geometry;
+            hitPoint = Vector3.Transform(_spatialTarget.Position, inverseWorld);
+            outwardNormal = Vector3.TransformNormal(_spatialTarget.Normal, inverseWorld);
+            return outwardNormal.LengthSquared() > 1e-12f;
+        }
+
+        if (_targetStructure != Ship
+            || !Ship.TryGetLegacySpatialBlock(_target.X, _target.Y, _target.Z, out SpatialBlock legacyTarget))
+            return false;
+
+        targetGeometry = legacyTarget.Geometry;
+        Vector3 gridCenter = new(
+            Ship.Grid.SizeX * 0.5f,
+            Ship.Grid.SizeY * 0.5f,
+            Ship.Grid.SizeZ * 0.5f);
+        hitPoint = _target.Point - gridCenter;
+        outwardNormal = _target.Normal;
+        return outwardNormal.LengthSquared() > 1e-12f;
+    }
+
+    private bool TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] placements)
+    {
+        placements = [];
+        if (_spatialClipboard is not { Length: > 0 }
+            || !TryGetSpatialTargetFace(
+                out BlockInstanceGeometry targetGeometry,
+                out Vector3 hitPoint,
+                out Vector3 outwardNormal))
+            return false;
+
+        SpatialClipboardBlock root = _spatialClipboard[0];
+        if (!SpatialBlockPlacementBuilder.TryCreateOnFace(
+            root.BlockId,
+            targetGeometry,
+            hitPoint,
+            outwardNormal,
+            root.Dimensions,
+            out SpatialBlockPlacement rootPlacement))
+            return false;
+
+        Quaternion rootOrientation = rootPlacement.Geometry.Orientation;
+        var result = new SpatialBlockPlacement[_spatialClipboard.Length];
+        for (int i = 0; i < _spatialClipboard.Length; i++)
+        {
+            SpatialClipboardBlock block = _spatialClipboard[i];
+            Vector3 center = rootPlacement.Geometry.Center
+                + Vector3.Transform(block.RelativeCenter, rootOrientation);
+            Quaternion orientation = Quaternion.Normalize(rootOrientation * block.RelativeOrientation);
+            var geometry = new BlockInstanceGeometry(center, block.Dimensions, orientation);
+            result[i] = new SpatialBlockPlacement(block.BlockId, geometry);
+        }
+
+        placements = result;
+        return true;
+    }
+
+    private bool TryGetSpatialMoveOffset(SpatialBlock anchor, out Vector3 offset)
+    {
+        offset = default;
+        if (!TryGetSpatialTargetFace(
+            out _,
+            out Vector3 hitPoint,
+            out Vector3 outwardNormal))
+            return false;
+
+        outwardNormal = Vector3.Normalize(outwardNormal);
+        Vector3 localNormal = Vector3.Transform(
+            outwardNormal, Quaternion.Inverse(anchor.Geometry.Orientation));
+        Vector3 half = anchor.Geometry.Dimensions.Value * 0.5f;
+        float extent = MathF.Abs(localNormal.X) * half.X
+            + MathF.Abs(localNormal.Y) * half.Y
+            + MathF.Abs(localNormal.Z) * half.Z;
+        Vector3 targetCenter = hitPoint + outwardNormal * extent;
+        offset = targetCenter - anchor.Geometry.Center;
+        return float.IsFinite(offset.X) && float.IsFinite(offset.Y) && float.IsFinite(offset.Z)
+            && offset.LengthSquared() >= 1e-12f;
+    }
+
+    private static Vector3 GetRotationAxisVector(BlockRotationAxis axis) => axis switch
+    {
+        BlockRotationAxis.X => Vector3.UnitX,
+        BlockRotationAxis.Y => Vector3.UnitY,
+        BlockRotationAxis.Z => Vector3.UnitZ,
+        _ => Vector3.UnitZ
+    };
 
     private bool TryCreateSpatialPlacement(out SpatialBlockPlacement placement)
     {
