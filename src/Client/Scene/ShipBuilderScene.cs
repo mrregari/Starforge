@@ -61,6 +61,7 @@ public sealed class ShipBuilderScene
     private readonly TcpGameClient? _networkClient;
     private long _worldRevision = -1;
     private long _entityRevision = -1;
+    private long _controlledEntityId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private ShipControlState? _lastSentShipInput;
 
@@ -166,16 +167,15 @@ public sealed class ShipBuilderScene
 
         // Блочная модель следует за ECS-кораблём только в игровом пространстве.
         // В строительной комнате у корабля собственная локальная позиция (начало координат).
-        if (Mode == ClientGameMode.Gameplay)
+        if (Mode == ClientGameMode.Gameplay
+            && _controlledEntityId > 0
+            && _networkEntities.TryGetValue(_controlledEntityId, out EntityTransformInterpolator? ownShip))
         {
-            foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+            EntityTransformState state = ownShip.Current;
+            if (state.PrototypeId == "ship_scout")
             {
-                if (entity.Current.PrototypeId != "ship_scout")
-                    continue;
-
-                Ship.Transform.Position = entity.Current.Position.ToVector3();
-                Ship.Transform.Rotation = entity.Current.Rotation.ToQuaternion();
-                break;
+                Ship.Transform.Position = state.Position.ToVector3();
+                Ship.Transform.Rotation = state.Rotation.ToQuaternion();
             }
         }
 
@@ -301,8 +301,20 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.EntitySnapshot)
             {
-                if (message.Entities is null || message.EntityRevision <= _entityRevision)
+                if (message.Entities is null
+                    || message.EntityRevision <= _entityRevision
+                    || message.ControlledEntityId <= 0)
                     continue;
+
+                bool containsOwnedShip = message.Entities.Any(state =>
+                    state.EntityId == message.ControlledEntityId
+                    && state.PrototypeId == "ship_scout"
+                    && state.IsValid);
+                if (!containsOwnedShip)
+                {
+                    Console.WriteLine("Отклонён ECS snapshot: собственный корабль отсутствует в списке сущностей.");
+                    continue;
+                }
 
                 _networkEntities.Clear();
                 foreach (EntityTransformState state in message.Entities)
@@ -313,6 +325,7 @@ public sealed class ShipBuilderScene
                     _networkEntities[state.EntityId] = new EntityTransformInterpolator(state);
                 }
 
+                _controlledEntityId = message.ControlledEntityId;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;
@@ -441,16 +454,26 @@ public sealed class ShipBuilderScene
         foreach (EntityTransformInterpolator interpolator in _networkEntities.Values)
         {
             EntityTransformState state = interpolator.Current;
-            if (state.PrototypeId == "ship_scout")
+            if (state.EntityId == _controlledEntityId)
                 continue;
-            var model = Matrix4x4.CreateScale(state.Scale.ToVector3())
+
+            Vector3 proxyScale = state.Scale.ToVector3();
+            if (state.PrototypeId == "ship_scout")
+                proxyScale *= new Vector3(7f, 1f, 9f);
+
+            var model = Matrix4x4.CreateScale(proxyScale)
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
+
+            // Пока передаётся только ECS Transform: чужие корабли отображаются упрощёнными proxy-блоками.
+            Vector4 color = state.PrototypeId == "ship_scout"
+                ? new Vector4(1f, 0.62f, 0.24f, 1f)
+                : new Vector4(0.2f, 0.75f, 1f, 1f);
 
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(0.2f, 0.75f, 1f, 1f),
+                Color = color,
                 LightTint = new Vector4(LightDirection, 0.25f),
             });
         }

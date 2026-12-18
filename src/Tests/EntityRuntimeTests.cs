@@ -66,6 +66,31 @@ public sealed class EntityRuntimeTests
     }
 
     [Fact]
+    public void EntityManager_SharedGameplayWorldCanHoldAndSimulateSeveralPlayers()
+    {
+        var (prototypes, factories) = CreateContent();
+        var manager = new EntityManager(new EntityFactory(prototypes, factories));
+        Entity firstPlayer = manager.Spawn("ship_scout");
+        Entity secondPlayer = manager.Spawn("ship_scout");
+        firstPlayer.GetComponent<TransformComponent>().Position = Vector3.Zero;
+        secondPlayer.GetComponent<TransformComponent>().Position = new Vector3(10f, 0f, 0f);
+
+        var runner = new EntitySystemRunner();
+        runner.Add(new KinematicMovementSystem());
+        runner.Update(manager, 0.5f);
+
+        Assert.Equal(2, manager.Count);
+        Assert.Equal(2, manager.Query<TransformComponent, PhysicsComponent>().Count());
+        Assert.Equal(new Vector3(1f, 0f, 0f), firstPlayer.GetComponent<TransformComponent>().Position);
+        Assert.Equal(new Vector3(11f, 0f, 0f), secondPlayer.GetComponent<TransformComponent>().Position);
+
+        Assert.True(manager.Remove(firstPlayer.Id));
+        Assert.False(manager.TryGet(firstPlayer.Id, out _));
+        Assert.Same(secondPlayer, manager.Get(secondPlayer.Id));
+        Assert.Single(manager.Query<TransformComponent, PhysicsComponent>());
+    }
+
+    [Fact]
     public void EntityManager_InstancesKeepEntitiesIsolated()
     {
         var (prototypes, factories) = CreateContent();
@@ -364,6 +389,30 @@ public sealed class EntityRuntimeTests
         Assert.Single(restored.Entities!);
         Assert.Equal(state, restored.Entities![0]);
         Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
+    }
+
+    [Fact]
+    public void EntitySnapshotMessage_RoundTripsControlledEntityId()
+    {
+        var state = new EntityTransformState(
+            27,
+            "ship_scout",
+            new Vector3State(4f, 0f, 0f),
+            QuaternionState.From(Quaternion.Identity),
+            new Vector3State(1f, 1f, 1f));
+        var message = new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: 3,
+            Entities: [state],
+            ControlledEntityId: 27);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        string json = JsonSerializer.Serialize(message, options);
+        ServerMessage restored = JsonSerializer.Deserialize<ServerMessage>(json, options)!;
+
+        Assert.Equal(NetworkMessageTypes.EntitySnapshot, restored.Type);
+        Assert.Equal(27L, restored.ControlledEntityId);
+        Assert.Contains(restored.Entities!, entity => entity.EntityId == restored.ControlledEntityId);
     }
 
     private sealed class MutatingEntitySystem(Action<EntityManager, Entity> action) : Engine.Entities.IEntitySystem
