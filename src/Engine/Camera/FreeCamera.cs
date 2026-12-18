@@ -96,6 +96,73 @@ public sealed class FreeCamera
         RefreshOrbitPosition();
     }
 
+    /// <summary>
+    /// Создаёт луч из позиции курсора в координатах окна.
+    /// Использует ту же Vulkan-проекцию (с переворотом Y), что и рендерер.
+    /// Координата (0,0) соответствует левому верхнему углу окна.
+    /// </summary>
+    public bool TryCreateScreenRay(
+        float cursorX,
+        float cursorY,
+        float viewportWidth,
+        float viewportHeight,
+        out Vector3 origin,
+        out Vector3 direction)
+    {
+        origin = Position;
+        direction = Forward;
+
+        if (!float.IsFinite(cursorX) || !float.IsFinite(cursorY)
+            || !float.IsFinite(viewportWidth) || !float.IsFinite(viewportHeight)
+            || viewportWidth <= 0f || viewportHeight <= 0f
+            || cursorX < 0f || cursorX > viewportWidth
+            || cursorY < 0f || cursorY > viewportHeight)
+            return false;
+
+        Matrix4x4 projection = CreateProjection(viewportWidth / viewportHeight);
+        projection.M22 *= -1f;
+        Matrix4x4 viewProjection = ViewMatrix * projection;
+        if (!Matrix4x4.Invert(viewProjection, out Matrix4x4 inverseViewProjection))
+            return false;
+
+        float ndcX = cursorX / viewportWidth * 2f - 1f;
+        // GLFW сообщает начало координат слева сверху; Vulkan после M22=-M22 использует тот же Y-направленный диапазон.
+        float ndcY = cursorY / viewportHeight * 2f - 1f;
+
+        if (!TryUnproject(ndcX, ndcY, 1f, inverseViewProjection, out Vector3 farPoint))
+            return false;
+
+        Vector3 ray = farPoint - Position;
+        float lengthSquared = ray.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-12f)
+            return false;
+
+        direction = ray / MathF.Sqrt(lengthSquared);
+        return IsFinite(direction);
+    }
+
+    private static bool TryUnproject(
+        float x,
+        float y,
+        float z,
+        Matrix4x4 inverseViewProjection,
+        out Vector3 worldPosition)
+    {
+        Vector4 homogeneous = Vector4.Transform(new Vector4(x, y, z, 1f), inverseViewProjection);
+        if (!float.IsFinite(homogeneous.W) || MathF.Abs(homogeneous.W) < 1e-8f)
+        {
+            worldPosition = default;
+            return false;
+        }
+
+        float inverseW = 1f / homogeneous.W;
+        worldPosition = new Vector3(
+            homogeneous.X * inverseW,
+            homogeneous.Y * inverseW,
+            homogeneous.Z * inverseW);
+        return IsFinite(worldPosition);
+    }
+
     public Matrix4x4 CreateProjection(float aspectRatio)
     {
         if (!float.IsFinite(aspectRatio) || aspectRatio <= 0f)

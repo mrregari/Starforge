@@ -70,6 +70,8 @@ public sealed class ShipBuilderScene
 
     private BlockStructure? _targetStructure;
     private BlockRaycastHit _target;
+    private Vector3 _interactionRayOrigin;
+    private Vector3 _interactionRayDirection = -Vector3.UnitZ;
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
@@ -150,7 +152,11 @@ public sealed class ShipBuilderScene
     }
 
     /// <summary>Обработка ввода и действий игрока. Вызывается каждый кадр.</summary>
-    public void Update(InputState input, float deltaSeconds)
+    public void Update(
+        InputState input,
+        float deltaSeconds,
+        float viewportWidth = 1280f,
+        float viewportHeight = 720f)
     {
         if (input.ConsumeToggleMode())
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
@@ -225,7 +231,9 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
-        // Луч из центра экрана определяет блок под курсором-прицелом.
+        // В строительстве луч строится из реальной позиции свободного курсора.
+        // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
+        UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
@@ -249,9 +257,9 @@ public sealed class ShipBuilderScene
         if (Mode == ClientGameMode.Builder && input.ConsumePlaceClick() && _targetStructure == Ship)
         {
             if (_networkClient is not null)
-                _networkClient.SendPlace(Camera.Position, Camera.Forward, SelectedBlock.Id);
+                _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
             else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                Ship, Camera.Position, Camera.Forward, Reach, SelectedBlock.Id, out _))
+                Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
                 PrintStats();
         }
 
@@ -447,15 +455,18 @@ public sealed class ShipBuilderScene
             });
         }
 
-        // Точка прицела: маленький белый куб перед камерой.
-        var crosshair = Matrix4x4.CreateScale(0.004f)
-            * Matrix4x4.CreateTranslation(Camera.Position + Camera.Forward * 0.5f);
-        items.Add(new DrawItem
+        // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
+        if (Mode == ClientGameMode.Gameplay)
         {
-            Mvp = crosshair * viewProjection,
-            Color = Vector4.One,
-            LightTint = new Vector4(LightDirection, 1f),
-        });
+            var crosshair = Matrix4x4.CreateScale(0.004f)
+                * Matrix4x4.CreateTranslation(Camera.Position + Camera.Forward * 0.5f);
+            items.Add(new DrawItem
+            {
+                Mvp = crosshair * viewProjection,
+                Color = Vector4.One,
+                LightTint = new Vector4(LightDirection, 1f),
+            });
+        }
     }
 
     /// <summary>
@@ -508,7 +519,23 @@ public sealed class ShipBuilderScene
                !grid.GetBlock(x, y, z + 1).IsAir && !grid.GetBlock(x, y, z - 1).IsAir;
     }
 
-    /// <summary>Ищет ближайший к камере блок среди всех структур.</summary>
+    /// <summary>Обновляет луч взаимодействия из указателя редактора или центра игрового прицела.</summary>
+    private void UpdateInteractionRay(InputState input, float viewportWidth, float viewportHeight)
+    {
+        var cursor = Mode == ClientGameMode.Builder
+            ? input.GetCursorPosition(viewportWidth, viewportHeight)
+            : (viewportWidth * 0.5f, viewportHeight * 0.5f);
+
+        if (!Camera.TryCreateScreenRay(
+            cursor.Item1, cursor.Item2, viewportWidth, viewportHeight,
+            out _interactionRayOrigin, out _interactionRayDirection))
+        {
+            _interactionRayOrigin = Camera.Position;
+            _interactionRayDirection = Camera.Forward;
+        }
+    }
+
+    /// <summary>Ищет ближайший к указателю блок среди активных структур.</summary>
     private void FindTarget()
     {
         _targetStructure = null;
@@ -516,7 +543,7 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
         {
-            if (structure.Raycast(Camera.Position, Camera.Forward, Reach, out var hit)
+            if (structure.Raycast(_interactionRayOrigin, _interactionRayDirection, Reach, out var hit)
                 && (_targetStructure is null || hit.Distance < _target.Distance))
             {
                 _targetStructure = structure;
@@ -773,14 +800,14 @@ public sealed class ShipBuilderScene
         // В сетевом режиме сервер сам проверяет луч и применяет урон в игровом пространстве.
         if (_networkClient is not null)
         {
-            _networkClient.SendDamage(Camera.Position, Camera.Forward);
+            _networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection);
             return;
         }
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
         var outcome = GameShared.Systems.BlockConnectivitySystem.DamageBlockFromRay(
-            structure, Camera.Position, Camera.Forward, Reach, ShotDamage, out var damagedHit);
+            structure, _interactionRayOrigin, _interactionRayDirection, Reach, ShotDamage, out var damagedHit);
         if (outcome != DamageOutcome.None)
             hit = damagedHit;
 
