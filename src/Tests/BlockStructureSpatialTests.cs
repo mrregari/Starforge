@@ -418,8 +418,8 @@ public sealed class BlockStructureSpatialTests
 
         Assert.False(structure.CanMoveSpatialBlocks(moving, -Vector3.UnitX));
         Assert.False(structure.TryMoveSpatialBlocks(moving, -Vector3.UnitX));
-        Assert.Equal(new Vector3(2f, 0.5f, 0f),
-            Assert.IsType<SpatialBlock>(movedRoot).Geometry.Center);
+        Assert.True(structure.TryGetSpatialBlock(moving[0], out SpatialBlock afterRejectedMove));
+        Assert.Equal(movedRoot.Geometry.Center, afterRejectedMove.Geometry.Center);
     }
 
     [Fact]
