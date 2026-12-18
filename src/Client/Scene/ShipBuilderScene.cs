@@ -12,6 +12,7 @@ using Starforge.Client.Networking;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
+using GameShared.World;
 
 namespace Starforge.Client;
 
@@ -194,6 +195,9 @@ public sealed class ShipBuilderScene
         }
 
         ApplyNetworkMessages();
+
+        if (input.ConsumeSectorTransition())
+            RequestSectorTransition();
 
         if (_networkClient is not null)
         {
@@ -911,6 +915,68 @@ public sealed class ShipBuilderScene
         }
 
         ApplyModeLocally(mode);
+    }
+
+    private void RequestSectorTransition()
+    {
+        if (Mode != ClientGameMode.Gameplay || _networkClient is null)
+        {
+            Console.WriteLine("Переход между секторами доступен только в сетевом игровом режиме.");
+            return;
+        }
+
+        if (_controlledEntityId <= 0
+            || !_networkEntities.TryGetValue(_controlledEntityId, out EntityTransformInterpolator? ownShip))
+        {
+            Console.WriteLine("Пока нельзя определить положение управляемого корабля.");
+            return;
+        }
+
+        EntityTransformState state = ownShip.Current;
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, state.Rotation.ToQuaternion());
+        var current = SectorCoordinates.FromWorldPosition(state.Position.ToVector3());
+
+        int targetX = current.X;
+        int targetY = current.Y;
+        int targetZ = current.Z;
+
+        // Выбираем ось, в направлении которой нос корабля смотрит сильнее всего.
+        float absX = MathF.Abs(forward.X);
+        float absY = MathF.Abs(forward.Y);
+        float absZ = MathF.Abs(forward.Z);
+        if (absX >= absY && absX >= absZ)
+        {
+            if (!TryOffsetSector(current.X, forward.X, out targetX))
+                return;
+        }
+        else if (absY >= absZ)
+        {
+            if (!TryOffsetSector(current.Y, forward.Y, out targetY))
+                return;
+        }
+        else if (!TryOffsetSector(current.Z, forward.Z, out targetZ))
+        {
+            return;
+        }
+
+        if (_networkClient.SendSectorTransition(targetX, targetY, targetZ))
+            Console.WriteLine($"Запрошен переход в сектор ({targetX}, {targetY}, {targetZ}).");
+        else
+            Console.WriteLine("Не удалось отправить запрос перехода между секторами.");
+    }
+
+    private static bool TryOffsetSector(int coordinate, float direction, out int target)
+    {
+        long next = (long)coordinate + Math.Sign(direction);
+        if (next < int.MinValue || next > int.MaxValue)
+        {
+            target = coordinate;
+            Console.WriteLine("Достигнута граница поддерживаемых координат секторов.");
+            return false;
+        }
+
+        target = (int)next;
+        return true;
     }
 
     private void ApplyModeLocally(ClientGameMode mode)
