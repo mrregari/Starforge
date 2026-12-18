@@ -63,6 +63,36 @@ public static class ShipBuilderUi
             ImGui.Text($"HP     {scene.SelectedBlock.MaxHealth}");
             ImGui.Separator();
 
+            ImGui.Text("FREEFORM BLOCKS"u8);
+            bool spatialPlacementEnabled = scene.SpatialPlacementEnabled;
+            if (scene.CanUseSpatialPlacement)
+            {
+                if (ImGui.Checkbox("FREEFORM SIZE PLACEMENT", ref spatialPlacementEnabled))
+                    scene.SetSpatialPlacementEnabled(spatialPlacementEnabled);
+            }
+            else
+            {
+                ImGui.Text("Freeform placement: local builder only, resizable prototype required.");
+            }
+
+            if (scene.SpatialPlacementEnabled || scene.CanResizeSelectedSpatialBlock)
+            {
+                Vector3 dimensions = scene.SpatialPlacementDimensions;
+                float sizeX = dimensions.X;
+                float sizeY = dimensions.Y;
+                float sizeZ = dimensions.Z;
+                bool dimensionsChanged = ImGui.InputFloat("SIZE X (m)", ref sizeX)
+                    | ImGui.InputFloat("SIZE Y (m)", ref sizeY)
+                    | ImGui.InputFloat("SIZE Z (m)", ref sizeZ);
+                if (dimensionsChanged)
+                    scene.TrySetSpatialPlacementDimensions(new Vector3(sizeX, sizeY, sizeZ));
+
+                if (scene.CanResizeSelectedSpatialBlock
+                    && ImGui.Button("RESIZE SELECTED BLOCK"u8))
+                    scene.ResizeSelectedSpatialBlock(scene.SpatialPlacementDimensions);
+            }
+
+            ImGui.Separator();
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
