@@ -13,16 +13,49 @@ public sealed class EntityFactory(PrototypeManager prototypes, ComponentFactoryR
         ArgumentNullException.ThrowIfNull(prototypes);
         ArgumentNullException.ThrowIfNull(components);
 
-        var prototype = prototypes.Get(prototypeId);
+        PrototypeDefinition prototype = prototypes.Get(prototypeId);
         if (prototype.IsAbstract)
             throw new InvalidOperationException($"Абстрактный прототип «{prototypeId}» нельзя создать напрямую.");
 
-        var entity = new Entity(Interlocked.Increment(ref _nextEntityId), prototype.Id,
-            prototype.Name ?? prototype.Id);
+        long id = Interlocked.Increment(ref _nextEntityId);
+        return CreateEntity(prototype, id, prototype.Name ?? prototype.Id);
+    }
 
-        foreach (var componentDefinition in prototype.Components)
+    /// <summary>
+    /// Восстанавливает сущность с ранее сохранённым идентификатором.
+    /// Счётчик новых ID продвигается вперёд, чтобы после загрузки не создавать коллизии.
+    /// </summary>
+    public Entity CreateRestored(long entityId, string prototypeId, string name)
+    {
+        if (entityId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(entityId));
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        PrototypeDefinition prototype = prototypes.Get(prototypeId);
+        if (prototype.IsAbstract)
+            throw new InvalidOperationException($"Абстрактный прототип «{prototypeId}» нельзя восстановить напрямую.");
+
+        ObserveEntityId(entityId);
+        return CreateEntity(prototype, entityId, name);
+    }
+
+    private Entity CreateEntity(PrototypeDefinition prototype, long id, string name)
+    {
+        var entity = new Entity(id, prototype.Id, name);
+        foreach (PrototypeComponentDefinition componentDefinition in prototype.Components)
             entity.AddComponent(components.Create(componentDefinition));
-
         return entity;
+    }
+
+    private static void ObserveEntityId(long entityId)
+    {
+        long current = Interlocked.Read(ref _nextEntityId);
+        while (current < entityId)
+        {
+            long observed = Interlocked.CompareExchange(ref _nextEntityId, entityId, current);
+            if (observed == current)
+                return;
+            current = observed;
+        }
     }
 }

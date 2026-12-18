@@ -15,11 +15,13 @@ public sealed class SectorRuntime
         Descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
         ArgumentNullException.ThrowIfNull(content);
 
+        ContentHash = content.Hash;
         Entities = content.CreateEntityManager();
         Systems = content.CreateSystemRunner();
     }
 
     public SectorDescriptor Descriptor { get; }
+    public string ContentHash { get; }
     public SectorId Id => Descriptor.Id;
     public EntityManager Entities { get; }
     public EntitySystemRunner Systems { get; }
