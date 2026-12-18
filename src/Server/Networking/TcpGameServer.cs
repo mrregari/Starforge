@@ -602,7 +602,7 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool accepted;
-        string message;
+        string message = "Команда не выполнена.";
         try
         {
             accepted = sender.IsBuilderMode
