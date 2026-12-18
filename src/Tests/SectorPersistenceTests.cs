@@ -490,6 +490,83 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
+    public void BinaryCodec_RestoresVersionFourWithoutSpatialSection()
+    {
+        var (runtime, content, _) = CreateRuntimeWithShip();
+        Entity ship = Assert.Single(runtime.Entities.All);
+        var structure = new BlockStructure("Legacy v4", 21, 13, 31, content.Blocks);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        SectorSnapshot current = SectorSnapshotService.Capture(runtime);
+        SectorEntitySnapshot entity = Assert.Single(current.Entities);
+        ShipStructureSnapshot shipStructure = entity.Structure!;
+        SectorSnapshot versionFour = current with
+        {
+            Version = SectorSnapshotService.FourthVersion,
+            Entities = [entity with
+            {
+                Structure = shipStructure with { SpatialBlocks = null }
+            }]
+        };
+
+        byte[] encoded = SectorSnapshotBinaryCodec.Serialize(versionFour);
+        SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(encoded);
+        Assert.Equal(SectorSnapshotService.FourthVersion, decoded.Version);
+        Assert.Null(Assert.Single(decoded.Entities).Structure!.SpatialBlocks);
+        Assert.Equal(
+            "block_hull",
+            Assert.Single(Assert.Single(decoded.Entities).Structure!.Blocks
+                .Where(block => block.BlockId == 0)).PrototypeId);
+    }
+
+    [Fact]
+    public void Restore_RejectsDisconnectedSpatialBlockBeforeCreatingEntities()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = source.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Spatial source", 21, 13, 31, content.Blocks);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
+        ushort hullId = content.Blocks.Get("block_hull").Id;
+        var geometry = new BlockInstanceGeometry(
+            new Vector3(2f, 0f, 0f),
+            BlockDimensions.Unit,
+            Quaternion.Identity);
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(hullId, geometry)], out _));
+        ship.SetComponent(new ShipStructureComponent(structure));
+        ship.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(ship, source.Id);
+
+        SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        SectorEntitySnapshot entitySnapshot = Assert.Single(captured.Entities);
+        ShipStructureSnapshot savedStructure = entitySnapshot.Structure!;
+        SpatialBlockSnapshot[] invalidSpatial = [.. savedStructure.SpatialBlocks!];
+        invalidSpatial[0] = invalidSpatial[0] with
+        {
+            Center = new Vector3Snapshot(20f, 0f, 0f)
+        };
+        SectorSnapshot invalid = captured with
+        {
+            Entities = [entitySnapshot with
+            {
+                Structure = savedStructure with { SpatialBlocks = invalidSpatial }
+            }]
+        };
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Restore(invalid, destination, content));
+        Assert.Empty(destination.Entities.All);
+    }
+
+    [Fact]
     public void BinaryCodec_RoundTripsAdaptiveVoxelTreeAndTypedBlockParameters()
     {
         GameContent content = ContentLoader.Load();
