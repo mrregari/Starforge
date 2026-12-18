@@ -118,6 +118,40 @@ public sealed class EntityManager(EntityFactory factory)
         return true;
     }
 
+    /// <summary>
+    /// Переносит существующую сущность в другой EntityManager без пересоздания:
+    /// сохраняются EntityId и все компоненты. Операция допустима только между мирами
+    /// с одной EntityFactory и вне шага симуляции обоих миров.
+    /// </summary>
+    public bool TryTransferTo(EntityManager destination, long entityId)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+
+        if (ReferenceEquals(this, destination))
+            return false;
+
+        if (!ReferenceEquals(_factory, destination._factory))
+            throw new InvalidOperationException("Перенос между EntityManager разрешён только при общей EntityFactory.");
+
+        if (_isUpdating || destination._isUpdating)
+            throw new InvalidOperationException("Нельзя переносить сущность во время шага симуляции.");
+
+        if (!_entities.TryGetValue(entityId, out Entity? entity)
+            || _pendingRemovals.Contains(entityId)
+            || destination._entities.ContainsKey(entityId)
+            || destination._pendingSpawnIds.Contains(entityId)
+            || destination._pendingRemovals.Contains(entityId))
+        {
+            return false;
+        }
+
+        if (!_entities.Remove(entityId))
+            return false;
+
+        destination._entities.Add(entityId, entity);
+        return true;
+    }
+
     /// <summary>Удаляет все сущности из мира. Во время шага симуляции вызов запрещён.</summary>
     public void Clear()
     {

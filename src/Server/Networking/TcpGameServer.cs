@@ -13,6 +13,7 @@ using GameShared.Content;
 using GameShared.Networking;
 using GameShared.Systems;
 using GameShared.World;
+using Starforge.Server.World;
 
 namespace Starforge.Server.Networking;
 
@@ -38,10 +39,8 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly object _simulationLock = new();
-    private readonly SectorManager _sectors = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
-    private EntityManager _gameplayEntities = null!;
-    private EntitySystemRunner _gameplaySystems = null!;
+    private SectorRuntimeManager _sectorRuntimes = null!;
     private float _entityReplicationElapsed;
     private long _nextClientId;
     private Task? _acceptTask;
@@ -49,6 +48,8 @@ public sealed class TcpGameServer(
     /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
     public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
     public GalaxyRegistry Galaxy => _galaxy;
+    public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
+    public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
 
     public void Start()
     {
@@ -59,8 +60,8 @@ public sealed class TcpGameServer(
         ArgumentNullException.ThrowIfNull(createSandbox);
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
-        _gameplayEntities = content.CreateEntityManager();
-        _gameplaySystems = content.CreateSystemRunner();
+        _sectorRuntimes = new SectorRuntimeManager(_galaxy, content);
+        _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
         Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
@@ -145,24 +146,27 @@ public sealed class TcpGameServer(
             Entity scout;
             lock (_simulationLock)
             {
-                scout = _gameplayEntities.Spawn("ship_scout");
+                SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+                scout = homeRuntime.Entities.Spawn("ship_scout");
                 scout.GetComponent<TransformComponent>().Position =
                     new Vector3((clientId - 1) * 12f, 0f, 0f);
-                _sectors.Register(scout, GalaxyRegistry.HomeSectorId);
+                homeRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
 
                 connection = new ClientConnection(
-                    client, reader, writer, gameplayWorld, builderWorld, _gameplayEntities, scout.Id);
+                    client, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
                 if (!connection.TryQueueSend(CreateWorldSnapshot(connection))
-                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, _sectors)))
+                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, homeRuntime.Sectors)))
                 {
                     throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
                 }
 
                 if (!_clients.TryAdd(clientId, connection))
                     throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
+
+                _sectorRuntimes.AttachPlayer(homeRuntime);
             }
 
             Console.WriteLine($"Игрок {clientId}: в общий ECS-мир добавлен корабль {scout.PrototypeId} #{scout.Id}.");
@@ -263,8 +267,9 @@ public sealed class TcpGameServer(
                 if (connection is not null)
                 {
                     // Удаление сущности будет видно остальным клиентам как EntityDelta.
-                    _sectors.RemoveEntity(connection.ControlledEntityId);
-                    _gameplayEntities.Remove(connection.ControlledEntityId);
+                    connection.Runtime.Sectors.RemoveEntity(connection.ControlledEntityId);
+                    connection.Entities.Remove(connection.ControlledEntityId);
+                    _sectorRuntimes.DetachPlayer(connection.Runtime);
                     connection.Dispose();
                 }
             }
@@ -295,7 +300,7 @@ public sealed class TcpGameServer(
 
             foreach (ClientConnection connection in connections)
             {
-                if (!_gameplayEntities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
+                if (!connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
                     || controlledShip is null
                     || !controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
                     || control is null)
@@ -315,14 +320,17 @@ public sealed class TcpGameServer(
 
             try
             {
-                // Симуляция общего мира выполняется ровно один раз за server tick,
-                // независимо от количества подключённых игроков.
-                _gameplaySystems.Update(_gameplayEntities, deltaSeconds);
-                _sectors.Update(_gameplayEntities);
+                // Каждый активный сектор обновляет только собственный ECS-контекст.
+                // Runtime без подключённых игроков остаётся загруженным, но не тикает.
+                foreach (SectorRuntime runtime in _sectorRuntimes.ActiveRuntimes)
+                {
+                    runtime.Systems.Update(runtime.Entities, deltaSeconds);
+                    runtime.Sectors.Update(runtime.Entities);
+                }
             }
             catch (Exception exception)
             {
-                Console.WriteLine($"Ошибка общей ECS-симуляции: {exception}");
+                Console.WriteLine($"Ошибка ECS-симуляции сектора: {exception}");
                 return;
             }
 
@@ -336,7 +344,7 @@ public sealed class TcpGameServer(
             {
                 try
                 {
-                    ServerMessage? delta = CreateEntityDelta(connection, _sectors);
+                    ServerMessage? delta = CreateEntityDelta(connection, connection.Runtime.Sectors);
                     if (delta is not null && !connection.TryQueueSend(delta))
                     {
                         Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
@@ -366,14 +374,14 @@ public sealed class TcpGameServer(
             {
                 rejection = "Переход между секторами недоступен во время строительства.";
             }
-            else if (!_gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            else if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
                 || ship is null
                 || !ship.TryGetComponent<TransformComponent>(out TransformComponent? transform)
                 || transform is null)
             {
                 rejection = "Управляемый корабль не найден.";
             }
-            else if (!_sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSectorId)
+            else if (!sender.Runtime.Sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSectorId)
                 || !_galaxy.TryGet(currentSectorId, out SectorDescriptor? currentSector)
                 || currentSector is null)
             {
@@ -395,15 +403,26 @@ public sealed class TcpGameServer(
                 {
                     rejection = "Гиперпрыжок пока ограничен одной соседней позицией на карте галактики.";
                 }
-                else if (!_sectors.TryMoveToSector(ship, targetSector.Id))
-                {
-                    rejection = "Не удалось изменить принадлежность корабля к сектору.";
-                }
                 else
                 {
-                    // Координаты карты выбирают зарегистрированный сектор,
-                    // но членство и сетевая идентичность хранятся по постоянному SectorId.
-                    snapshot = CreateEntitySnapshot(sender, _sectors);
+                    SectorRuntime sourceRuntime = sender.Runtime;
+                    SectorRuntime targetRuntime = _sectorRuntimes.GetOrCreate(targetSector.Id);
+
+                    if (ReferenceEquals(sourceRuntime, targetRuntime)
+                        || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
+                    {
+                        rejection = "Не удалось перенести корабль в ECS-контекст целевого сектора.";
+                    }
+                    else
+                    {
+                        sourceRuntime.Sectors.RemoveEntity(ship.Id);
+                        targetRuntime.Sectors.Register(ship, targetSector.Id);
+                        _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
+                        sender.Runtime = targetRuntime;
+
+                        // Локальный Transform, скорость, компоненты и EntityId сохраняются.
+                        snapshot = CreateEntitySnapshot(sender, targetRuntime.Sectors);
+                    }
                 }
             }
         }
@@ -450,7 +469,7 @@ public sealed class TcpGameServer(
             }
 
             if (!deploymentRejected
-                && _gameplayEntities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                && sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
                 && ship is not null
                 && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
                 && physics is not null)
@@ -830,13 +849,15 @@ public sealed class TcpGameServer(
 
         lock (_simulationLock)
         {
-            if (!_sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
+            SectorRuntime ownerRuntime = owner.Runtime;
+            if (!ownerRuntime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
                 return;
 
             foreach (ClientConnection recipient in _clients.Values)
             {
                 if (ReferenceEquals(recipient, owner)
-                    || !_sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
+                    || !ReferenceEquals(recipient.Runtime, ownerRuntime)
+                    || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
                     || recipientSector != ownerSector)
                 {
                     continue;
@@ -862,7 +883,7 @@ public sealed class TcpGameServer(
         ClientConnection currentConnection,
         SectorManager sectors)
     {
-        if (!sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
+        if (!currentConnection.Runtime.Sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
             return Array.Empty<RemoteShipState>();
 
         var visibleIds = new HashSet<long>(sectors.GetEntityIds(currentSector));
@@ -875,7 +896,7 @@ public sealed class TcpGameServer(
         SectorManager sectors)
     {
         if (entityIds.Count == 0
-            || !sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
+            || !currentConnection.Runtime.Sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
         {
             return Array.Empty<RemoteShipState>();
         }
@@ -889,7 +910,8 @@ public sealed class TcpGameServer(
         foreach (ClientConnection connection in connections)
         {
             if (!entityIds.Contains(connection.ControlledEntityId)
-                || !sectors.TryGetSector(connection.ControlledEntityId, out SectorId shipSector)
+                || !ReferenceEquals(connection.Runtime, currentConnection.Runtime)
+                || !connection.Runtime.Sectors.TryGetSector(connection.ControlledEntityId, out SectorId shipSector)
                 || shipSector != currentSector)
             {
                 continue;
@@ -1054,7 +1076,7 @@ public sealed class TcpGameServer(
             StreamWriter writer,
             BlockStructure gameplayWorld,
             BlockStructure builderWorld,
-            EntityManager entities,
+            SectorRuntime runtime,
             long controlledEntityId)
         {
             _client = client;
@@ -1063,7 +1085,7 @@ public sealed class TcpGameServer(
             GameplayWorld = gameplayWorld;
             BuilderWorld = builderWorld;
             IsBuilderMode = true;
-            Entities = entities;
+            Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             ControlledEntityId = controlledEntityId;
             LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
@@ -1073,7 +1095,8 @@ public sealed class TcpGameServer(
         public BlockStructure BuilderWorld { get; }
         public bool IsBuilderMode { get; set; }
         public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
-        public EntityManager Entities { get; }
+        public SectorRuntime Runtime { get; set; }
+        public EntityManager Entities => Runtime.Entities;
         public long ControlledEntityId { get; }
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }

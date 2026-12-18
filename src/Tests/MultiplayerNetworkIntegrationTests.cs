@@ -148,6 +148,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 77,
             NetworkTimeout);
         Assert.True(secondSectorResult.Accepted, secondSectorResult.Message);
+        Assert.Equal(2, server.LoadedSectorRuntimeCount);
+        Assert.Equal(2, server.ActiveSectorRuntimeCount);
 
         ServerMessage leftOldSector = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
@@ -170,6 +172,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 78,
             NetworkTimeout);
         Assert.True(firstSectorResult.Accepted, firstSectorResult.Message);
+        Assert.Equal(2, server.LoadedSectorRuntimeCount);
+        Assert.Equal(1, server.ActiveSectorRuntimeCount);
 
         ServerMessage enteredNewInterestSet = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
@@ -242,6 +246,8 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         public GameContent Content { get; }
         public IPEndPoint EndPoint => _server.LocalEndpoint;
+        public int LoadedSectorRuntimeCount => _server.LoadedSectorRuntimeCount;
+        public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
 
         public static RunningServer Start() => new(ContentLoader.Load());
 
