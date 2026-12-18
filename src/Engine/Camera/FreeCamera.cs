@@ -163,9 +163,6 @@ public sealed class FreeCamera
         return IsFinite(worldPosition);
     }
 
-    private static bool IsFinite(Vector3 value) =>
-        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
-
     public Matrix4x4 CreateProjection(float aspectRatio)
     {
         if (!float.IsFinite(aspectRatio) || aspectRatio <= 0f)
