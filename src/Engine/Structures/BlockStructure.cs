@@ -360,7 +360,7 @@ public class BlockStructure : SceneObject
             if (replacement.InstanceId <= 0
                 || _legacySpatialIds.Contains(replacement.InstanceId)
                 || !uniqueIds.Add(replacement.InstanceId)
-                || definition is null || definition.IsCore
+                || definition is null || definition.IsCore || !definition.CanResize
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
@@ -627,7 +627,7 @@ public class BlockStructure : SceneObject
         {
             SpatialBlockPlacement placement = placements[i];
             BlockDefinition? definition = Registry.Find(placement.BlockId);
-            if (definition is null || !definition.Buildable
+            if (definition is null || !definition.Buildable || !definition.CanResize
                 || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
                 || !placement.Geometry.IsValid)
                 return false;
@@ -1254,6 +1254,7 @@ public class BlockStructure : SceneObject
         {
             BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
             if (definition is null || spatialBlock.Block.Health == 0
+                || (!_legacySpatialIds.Contains(spatialBlock.InstanceId) && !definition.CanResize)
                 || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry)
                 || !definition.AllowsSize(spatialBlock.Geometry.Dimensions.Value)
                 || !spatialValidation.TryAdd(spatialBlock))
