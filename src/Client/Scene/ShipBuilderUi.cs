@@ -78,7 +78,7 @@ public static class ShipBuilderUi
         ImGui.End();
 
         ImGui.SetNextWindowPos(new float2(Math.Max(280, viewportWidth * 0.5f - 230), 14), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(460, 190), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(460, 250), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / SHIPYARD"u8))
         {
             ImGui.Text("PRIVATE SHIP CONSTRUCTION"u8);

@@ -467,7 +467,12 @@ public sealed class BuilderEditorTests
         ClientBlockRotateCommand restored = JsonSerializer.Deserialize<ClientBlockRotateCommand>(json, options)!;
 
         Assert.True(restored.IsValid);
-        Assert.Equal(message, restored);
+        Assert.Equal(message.Type, restored.Type);
+        Assert.Equal(message.RequestId, restored.RequestId);
+        Assert.Equal(message.Sources, restored.Sources);
+        Assert.Equal(message.Pivot, restored.Pivot);
+        Assert.Equal(message.Axis, restored.Axis);
+        Assert.Equal(message.QuarterTurns, restored.QuarterTurns);
         Assert.False((message with { RequestId = 0 }).IsValid);
         Assert.False((message with { QuarterTurns = 0 }).IsValid);
         Assert.False((message with { Pivot = new BlockCell(0, 0, 0) }).IsValid);

@@ -139,6 +139,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
         Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
+        Console.WriteLine("Rotate: выбери группу, укажи ось X/Y/Z в панели и нажми ЛКМ для поворота на 90°.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");

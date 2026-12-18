@@ -121,7 +121,9 @@ public sealed record ClientBlockRotateCommand(
         && Sources.Distinct().Count() == Sources.Length
         && Sources.Contains(Pivot)
         && Enum.IsDefined(Axis)
-        && QuarterTurns is not 0 and >= -3 and <= 3;
+        && QuarterTurns != 0
+        && QuarterTurns >= -3
+        && QuarterTurns <= 3;
 }
 
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>
