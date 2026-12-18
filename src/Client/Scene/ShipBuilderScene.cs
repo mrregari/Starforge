@@ -115,11 +115,12 @@ public sealed class ShipBuilderScene
         PrintStats();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
+        Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
-            Console.WriteLine("Полёт: W/S — вперёд/назад (I/K — альтернатива), A/D — боковое движение; J/L — рыскание, стрелки — тангаж, Q/E — крен.");
+            Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
     }
 
     public BlockStructure Ship { get; private set; }
@@ -129,6 +130,8 @@ public sealed class ShipBuilderScene
 
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
+
+    public ShipSteeringMode SteeringMode { get; private set; } = ShipSteeringMode.Mouse;
 
     public FreeCamera Camera { get; private set; }
 
@@ -179,6 +182,15 @@ public sealed class ShipBuilderScene
         if (input.ConsumeToggleMode())
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
 
+        if (input.ConsumeToggleSteeringMode() && Mode == ClientGameMode.Gameplay)
+        {
+            SteeringMode = SteeringMode == ShipSteeringMode.Mouse
+                ? ShipSteeringMode.Keyboard
+                : ShipSteeringMode.Mouse;
+            input.ResetCursorDelta();
+            Console.WriteLine($"Управление кораблём: {SteeringMode}.");
+        }
+
         // Сначала применяем серверный snapshot. При переходе между секторами
         // он содержит новую принадлежность корабля и актуальное ECS-состояние.
         ApplyNetworkMessages();
@@ -203,16 +215,13 @@ public sealed class ShipBuilderScene
         if (input.ConsumeSectorTransition())
             RequestSectorTransition();
 
-        if (_networkClient is not null)
+        ShipControlState shipInput = Mode == ClientGameMode.Gameplay
+            ? input.GetShipControlState(SteeringMode, deltaSeconds)
+            : ShipControlState.Neutral;
+        if (_networkClient is not null && _lastSentShipInput != shipInput)
         {
-            ShipControlState shipInput = Mode == ClientGameMode.Gameplay
-                ? input.GetShipControlState()
-                : ShipControlState.Neutral;
-            if (_lastSentShipInput != shipInput)
-            {
-                _networkClient.SendShipInput(shipInput);
-                _lastSentShipInput = shipInput;
-            }
+            _networkClient.SendShipInput(shipInput);
+            _lastSentShipInput = shipInput;
         }
 
         // У режимов разные камеры: редактор всегда орбитальный, игровой режим следует за кораблём.
@@ -228,8 +237,29 @@ public sealed class ShipBuilderScene
         {
             Camera = _gameplayCamera;
             Camera.SetOrbitTarget(Ship.Transform.Position);
-            var (mouseX, mouseY) = input.ConsumeLookDelta();
-            Camera.Rotate(mouseX, mouseY);
+
+            if (SteeringMode == ShipSteeringMode.Mouse)
+            {
+                if (input.IsRightMouseDown)
+                {
+                    // ПКМ временно переводит мышь в режим свободного обзора.
+                    var (mouseX, mouseY) = input.ConsumeOrbitDelta();
+                    Camera.Rotate(mouseX, mouseY);
+                }
+                else
+                {
+                    // В обычном режиме камера следует за направлением носа корабля.
+                    Vector3 forward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
+                    Camera.Yaw = MathF.Atan2(forward.X, -forward.Z);
+                    Camera.Pitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
+                }
+            }
+            else
+            {
+                var (mouseX, mouseY) = input.ConsumeLookDelta();
+                Camera.Rotate(mouseX, mouseY);
+            }
+
             Camera.Zoom(input.ConsumeZoomDelta());
         }
 

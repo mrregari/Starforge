@@ -38,6 +38,7 @@ public sealed class InputState
     private bool _toggleMode;
     private bool _transitionSector;
     private bool _fire;
+    private bool _toggleSteeringMode;
 
     public void OnKey(GlfwKey key, GlfwKeyAction action)
     {
@@ -53,6 +54,8 @@ public sealed class InputState
                 _toggleInspect = true;
             else if (key == GlfwKey.F)
                 _fire = true;
+            else if (key == GlfwKey.F2)
+                _toggleSteeringMode = true;
             else if (key == GlfwKey.Delete)
                 _removeSelection = true;
             else if (IsControlDown() && key == GlfwKey.C)
@@ -120,17 +123,43 @@ public sealed class InputState
     }
 
     /// <summary>
-    /// Оси управления кораблём:
-    /// W/S — вперёд/назад (I/K — альтернативные клавиши тяги),
-    /// A/D — боковое движение, J/L — рыскание, стрелки — тангаж, Q/E — крен.
+    /// Собирает ввод корабля. В Mouse Steering относительное движение мыши задаёт
+    /// рыскание и тангаж; при удержании ПКМ мышь временно освобождается для камеры.
     /// </summary>
-    public ShipControlState GetShipControlState()
+    public ShipControlState GetShipControlState(ShipSteeringMode steeringMode, float deltaSeconds)
     {
         float throttle = Axis(GlfwKey.W, GlfwKey.S, GlfwKey.I, GlfwKey.K);
         float strafe = Axis(GlfwKey.D, GlfwKey.A);
-        float yaw = Axis(GlfwKey.L, GlfwKey.J);
-        float pitch = Axis(GlfwKey.Up, GlfwKey.Down);
         float roll = Axis(GlfwKey.E, GlfwKey.Q);
+        float yaw;
+        float pitch;
+
+        if (steeringMode == ShipSteeringMode.Mouse && !_rightMouseDown)
+        {
+            var (mouseDeltaX, mouseDeltaY) = ConsumeLookDelta();
+            float frameTime = float.IsFinite(deltaSeconds) && deltaSeconds > 0f
+                ? Math.Clamp(deltaSeconds, 1f / 240f, 1f / 15f)
+                : 1f / 60f;
+
+            // Переводим скорость мыши в нормализованное намерение вращения.
+            // Это сохраняет одинаковую чувствительность при разном FPS.
+            const float mouseSensitivity = 0.0025f;
+            const float maximumAngularRate = 1.2f;
+            yaw = Math.Clamp(mouseDeltaX * mouseSensitivity / frameTime / maximumAngularRate, -1f, 1f);
+            pitch = Math.Clamp(-mouseDeltaY * mouseSensitivity / frameTime / maximumAngularRate, -1f, 1f);
+        }
+        else if (steeringMode == ShipSteeringMode.Mouse)
+        {
+            // ПКМ временно отдаёт мышь камере, а не управлению кораблём.
+            yaw = 0f;
+            pitch = 0f;
+        }
+        else
+        {
+            yaw = Axis(GlfwKey.L, GlfwKey.J);
+            pitch = Axis(GlfwKey.Up, GlfwKey.Down);
+        }
+
         return new ShipControlState(throttle, pitch, yaw, roll, strafe);
     }
 
@@ -261,4 +290,22 @@ public sealed class InputState
         _fire = false;
         return result;
     }
+
+    public bool IsRightMouseDown => _rightMouseDown;
+
+    public bool ConsumeToggleSteeringMode()
+    {
+        bool result = _toggleSteeringMode;
+        _toggleSteeringMode = false;
+        return result;
+    }
+}
+
+/// <summary>Клиентская схема управления кораблём.</summary>
+public enum ShipSteeringMode
+{
+    /// <summary>Мышь управляет рысканием/тангажом, ПКМ временно вращает камеру.</summary>
+    Mouse,
+    /// <summary>Клавиши управляют вращением, мышь независимо вращает камеру.</summary>
+    Keyboard,
 }
