@@ -43,7 +43,7 @@ public readonly record struct SpatialBlockDestroyedInfo(
 /// Блоки лежат в системе координат сетки, лучи из мира переводятся в неё обратной мировой матрицей,
 /// поэтому структуру можно двигать и поворачивать. Предполагается масштаб 1.
 /// </summary>
-public class BlockStructure : SceneObject
+public partial class BlockStructure : SceneObject
 {
     public const int MaximumBatchPlacementCount = 256;
     public const int MaximumSpatialBlockCount = 4096;
