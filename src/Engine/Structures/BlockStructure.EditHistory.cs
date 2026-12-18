@@ -43,6 +43,13 @@ public partial class BlockStructure
                 return false;
             }
 
+            if (Stats.DisconnectedCount != 0 || IsDestroyed)
+            {
+                if (!TryApplyBuilderEditSnapshot(before))
+                    throw new InvalidOperationException("Не удалось откатить строительную транзакцию с нарушенной связностью.");
+                return false;
+            }
+
             _builderUndo.Push(before);
             TrimHistory(_builderUndo);
             _builderRedo.Clear();
