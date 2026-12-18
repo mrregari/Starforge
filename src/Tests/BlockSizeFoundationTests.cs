@@ -10,7 +10,7 @@ namespace Starforge.Tests;
 
 public sealed class BlockSizeFoundationTests
 {
-    private static BlockRegistry CreateRegistry(string hullProperties = "")
+    private static BlockRegistry CreateRegistry(bool restrictHullSize = false)
     {
         var prototypes = new PrototypeManager();
         prototypes.LoadYaml("""
@@ -24,16 +24,30 @@ public sealed class BlockSizeFoundationTests
                   isCore: "true"
                   canResize: "false"
             """);
-        prototypes.LoadYaml($"""
-            id: hull
-            name: Hull
-            components:
-              - type: shipBlock
-                properties:
-                  mass: "2"
-                  maxHealth: "100"
-                  {hullProperties}
-            """);
+
+        string hullYaml = restrictHullSize
+            ? """
+                id: hull
+                name: Hull
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "2"
+                      maxHealth: "100"
+                      canResize: "true"
+                      minSize: "0.05,0.10,0.01"
+                      maxSize: "4,8,2"
+                """
+            : """
+                id: hull
+                name: Hull
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "2"
+                      maxHealth: "100"
+                """;
+        prototypes.LoadYaml(hullYaml);
         return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
 
@@ -53,11 +67,7 @@ public sealed class BlockSizeFoundationTests
     [Fact]
     public void PrototypeCanRestrictItsAllowedSizeRangePerAxis()
     {
-        BlockDefinition hull = CreateRegistry("""
-                  canResize: "true"
-                  minSize: "0.05,0.10,0.01"
-                  maxSize: "4,8,2"
-            """).Get("hull");
+        BlockDefinition hull = CreateRegistry(restrictHullSize: true).Get("hull");
 
         Assert.Equal(new Vector3(0.05f, 0.10f, 0.01f), hull.MinimumSize);
         Assert.Equal(new Vector3(4f, 8f, 2f), hull.MaximumSize);
