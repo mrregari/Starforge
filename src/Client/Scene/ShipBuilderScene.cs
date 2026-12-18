@@ -1365,12 +1365,12 @@ public sealed class ShipBuilderScene
 
         if (ActiveTool == ShipBuilderTool.Rotate && _selectedSpatialBlocks.Count > 0)
         {
-            if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialRotateAnchor))
                 return;
 
             Vector3 axis = GetRotationAxisVector(_rotationAxis);
             Quaternion rotation = Quaternion.CreateFromAxisAngle(axis, MathF.PI / 2f);
-            Vector3 pivot = anchor.Geometry.Center;
+            Vector3 pivot = spatialRotateAnchor.Geometry.Center;
             var previews = new List<SpatialBlockPlacement>(_selectedSpatialBlocks.Count);
             foreach (long id in _selectedSpatialBlocks)
             {
@@ -1392,8 +1392,8 @@ public sealed class ShipBuilderScene
 
         if (ActiveTool == ShipBuilderTool.Move && _selectedSpatialBlocks.Count > 0)
         {
-            if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
-                || !TryGetSpatialMoveOffset(anchor, out Vector3 offset))
+            if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialMoveAnchor)
+                || !TryGetSpatialMoveOffset(spatialMoveAnchor, out Vector3 offset))
                 return;
 
             var previews = new List<SpatialBlockPlacement>(_selectedSpatialBlocks.Count);
@@ -1538,8 +1538,8 @@ public sealed class ShipBuilderScene
         if (_selectedSpatialBlocks.Count > 0)
         {
             if (_selectedBlocks.Count > 0
-                || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
-                || !TryGetSpatialMoveOffset(anchor, out Vector3 offset))
+                || !TryGetSpatialSelectionAnchor(out SpatialBlock spatialMoveAnchor)
+                || !TryGetSpatialMoveOffset(spatialMoveAnchor, out Vector3 offset))
             {
                 Console.WriteLine("Для переноса OBB-группы выбери только свободные блоки и наведи курсор на грань корабля.");
                 return;
@@ -1617,18 +1617,18 @@ public sealed class ShipBuilderScene
     {
         if (_selectedSpatialBlocks.Count > 0)
         {
-            if (_selectedBlocks.Count > 0 || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            if (_selectedBlocks.Count > 0 || !TryGetSpatialSelectionAnchor(out SpatialBlock spatialAnchor))
             {
                 Console.WriteLine("Для поворота OBB-группы выбери только свободные блоки.");
                 return;
             }
 
-            Vector3 pivot = anchor.Geometry.Center;
+            Vector3 spatialPivot = spatialAnchor.Geometry.Center;
             long[] ids = _selectedSpatialBlocks.Order().ToArray();
-            bool accepted = _networkClient is not null
-                ? _networkClient.SendRotateSpatialBlocks(ids, pivot, _rotationAxis, 1)
-                : Ship.TryRotateSpatialBlocks(ids, pivot, _rotationAxis, 1);
-            if (!accepted)
+            bool spatialAccepted = _networkClient is not null
+                ? _networkClient.SendRotateSpatialBlocks(ids, spatialPivot, _rotationAxis, 1)
+                : Ship.TryRotateSpatialBlocks(ids, spatialPivot, _rotationAxis, 1);
+            if (!spatialAccepted)
             {
                 Console.WriteLine("Поворот OBB-группы отклонён: проверь коллизии и связность корабля.");
                 return;
