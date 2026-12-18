@@ -21,7 +21,7 @@ public readonly record struct SpatialBlockRaycastHit(
 /// Не создаёт ECS-сущность на каждый блок. Экземпляр принадлежит одной конструкции и должен изменяться
 /// с той же стороны, которая владеет авторитетным состоянием (обычно сервером).
 ///
-/// Это первая spatial-версия хранилища. Пока она не заменяет legacy BlockWorld внутри BlockStructure.
+SpatialBlockWorld является авторитетным хранилищем экземпляров в BlockStructure; legacy BlockWorld пока служит адаптером для старых editor/network consumers.
 /// </summary>
 public sealed class SpatialBlockWorld
 {
@@ -136,6 +136,9 @@ public sealed class SpatialBlockWorld
     /// <summary>Получает неизменяемый по отношению к хранилищу отсортированный снимок всех экземпляров.</summary>
     public IReadOnlyList<SpatialBlock> GetAll() =>
         _blocks.Values.OrderBy(block => block.InstanceId).ToArray();
+
+    /// <summary>Перебирает экземпляры без создания отсортированного массива; использовать для чтения в кадре.</summary>
+    public IEnumerable<SpatialBlock> Enumerate() => _blocks.Values;
 
     /// <summary>
     /// Возвращает broadphase-кандидатов, чьи индексные ячейки пересекают AABB геометрии с заданным допуском.

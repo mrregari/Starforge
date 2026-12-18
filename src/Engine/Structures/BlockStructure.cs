@@ -110,6 +110,9 @@ public class BlockStructure : SceneObject
     /// <summary>Неизменяемый снимок всех пространственных блоков в порядке InstanceId.</summary>
     public IReadOnlyList<SpatialBlock> SpatialBlocks => _spatialWorld.GetAll();
 
+    /// <summary>Перебор без выделения массива; предназначен для клиентского рендера.</summary>
+    public IEnumerable<SpatialBlock> EnumerateSpatialBlocks() => _spatialWorld.Enumerate();
+
     /// <summary>Идентификатор пространственного экземпляра ядра, если ядро существует.</summary>
     public long CoreSpatialInstanceId => _coreSpatialInstanceId;
 
