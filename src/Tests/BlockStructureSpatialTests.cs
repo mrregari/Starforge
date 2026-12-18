@@ -129,6 +129,22 @@ public sealed class BlockStructureSpatialTests
         Assert.False(structure.Grid.GetBlock(x + 1, y, z).IsAir);
         Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out var redoneAdaptive));
         Assert.Equal(leavesBefore, redoneAdaptive.LeafCount);
+        Assert.Equal(1, structure.SubdivisionBudget.Consumed);
+
+        Assert.True(structure.TryExecuteBuilderEdit(() =>
+            structure.RemoveBlocks([(x, y, z)], notifyDestroyed: false) == 1));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.Equal(1, structure.SubdivisionBudget.Consumed);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out var restoredAfterRemoval));
+        Assert.Equal(leavesBefore, restoredAfterRemoval.LeafCount);
+        Assert.Equal(1, structure.SubdivisionBudget.Consumed);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.Equal(1, structure.SubdivisionBudget.Consumed);
     }
 
     [Fact]
