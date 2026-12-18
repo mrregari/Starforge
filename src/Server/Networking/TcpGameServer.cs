@@ -28,6 +28,7 @@ public sealed class TcpGameServer(
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 16_384;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
+    private const int MaxReplicatedShipBlockCount = 4096;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly TcpListener _listener = new(address, port);
@@ -599,7 +600,7 @@ public sealed class TcpGameServer(
         return false;
     }
 
-    private static ServerMessage CreateEntitySnapshot(ClientConnection connection)
+    private ServerMessage CreateEntitySnapshot(ClientConnection connection)
     {
         var states = new List<EntityTransformState>();
         foreach (Entity entity in connection.Entities.Query<TransformComponent>())
@@ -618,12 +619,14 @@ public sealed class TcpGameServer(
             EntityRevision: connection.EntityRevision,
             Entities: states.ToArray(),
             RemovedEntityIds: Array.Empty<long>(),
-            ControlledEntityId: connection.ControlledEntityId);
+            ControlledEntityId: connection.ControlledEntityId,
+            RemoteShips: CreateRemoteShipSnapshots(connection));
     }
 
-    private static ServerMessage? CreateEntityDelta(ClientConnection connection)
+    private ServerMessage? CreateEntityDelta(ClientConnection connection)
     {
         var changed = new List<EntityTransformState>();
+        var newlyAddedIds = new HashSet<long>();
         var activeIds = new HashSet<long>();
 
         foreach (Entity entity in connection.Entities.Query<TransformComponent>())
@@ -632,8 +635,13 @@ public sealed class TcpGameServer(
                 continue;
 
             activeIds.Add(state.EntityId);
-            if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous)
-                || previous != state)
+            if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous))
+            {
+                changed.Add(state);
+                newlyAddedIds.Add(state.EntityId);
+                connection.LastSentEntityStates[state.EntityId] = state;
+            }
+            else if (previous != state)
             {
                 changed.Add(state);
                 connection.LastSentEntityStates[state.EntityId] = state;
@@ -658,7 +666,59 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.EntityDelta,
             EntityRevision: connection.EntityRevision,
             Entities: changed.ToArray(),
-            RemovedEntityIds: removed.ToArray());
+            RemovedEntityIds: removed.ToArray(),
+            RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds));
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshots(ClientConnection currentConnection)
+    {
+        var ids = new HashSet<long>(_clients.Values.Select(connection => connection.ControlledEntityId));
+        ids.Add(currentConnection.ControlledEntityId);
+        return CreateRemoteShipSnapshotsForIds(ids);
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshotsForIds(HashSet<long> entityIds)
+    {
+        if (entityIds.Count == 0)
+            return Array.Empty<RemoteShipState>();
+
+        var connections = _clients.Values.ToList();
+        var snapshots = new List<RemoteShipState>(entityIds.Count);
+        foreach (ClientConnection connection in connections)
+        {
+            if (!entityIds.Contains(connection.ControlledEntityId))
+                continue;
+
+            RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(connection);
+            if (snapshot is not null)
+                snapshots.Add(snapshot);
+        }
+
+        return snapshots.ToArray();
+    }
+
+    private static RemoteShipState? TryCreateRemoteShipSnapshot(ClientConnection connection)
+    {
+        BlockStructure world = connection.GameplayWorld;
+        if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
+            return null;
+
+        var blocks = new List<BlockState>(world.Stats.BlockCount);
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            Block block = world.Grid.GetBlock(x, y, z);
+            if (!block.IsAir)
+                blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
+        }
+
+        return new RemoteShipState(
+            connection.ControlledEntityId,
+            world.Grid.SizeX,
+            world.Grid.SizeY,
+            world.Grid.SizeZ,
+            blocks.ToArray());
     }
 
     private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
