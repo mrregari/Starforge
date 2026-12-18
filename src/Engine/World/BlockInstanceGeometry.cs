@@ -64,6 +64,98 @@ public readonly record struct BlockInstanceGeometry
             && MathF.Abs(local.Z) <= half.Z + tolerance;
     }
 
+    /// <summary>
+    /// Проверяет физический контакт двух прямоугольных блоков по площади грани.
+    /// Простое касание ребром или вершиной не создаёт структурную связь.
+    /// </summary>
+    public bool TouchesFace(BlockInstanceGeometry other, float tolerance = 1e-4f)
+    {
+        EnsureValid();
+        other.EnsureValid();
+        ValidateTolerance(tolerance);
+
+        Span<Vector3> axesA = stackalloc Vector3[3]
+        {
+            Vector3.Transform(Vector3.UnitX, Orientation),
+            Vector3.Transform(Vector3.UnitY, Orientation),
+            Vector3.Transform(Vector3.UnitZ, Orientation)
+        };
+        Span<Vector3> axesB = stackalloc Vector3[3]
+        {
+            Vector3.Transform(Vector3.UnitX, other.Orientation),
+            Vector3.Transform(Vector3.UnitY, other.Orientation),
+            Vector3.Transform(Vector3.UnitZ, other.Orientation)
+        };
+        Vector3 delta = other.Center - Center;
+
+        for (int normalA = 0; normalA < 3; normalA++)
+        for (int normalB = 0; normalB < 3; normalB++)
+        {
+            Vector3 normal = axesA[normalA];
+            if (MathF.Abs(Vector3.Dot(normal, axesB[normalB])) < 0.9999f)
+                continue;
+
+            float normalDistance = MathF.Abs(Vector3.Dot(delta, normal));
+            float expectedDistance = ProjectedRadius(this, normal) + ProjectedRadius(other, normal);
+            if (MathF.Abs(normalDistance - expectedDistance) > tolerance)
+                continue;
+
+            bool hasFaceArea = true;
+            for (int axisA = 0; axisA < 3; axisA++)
+            {
+                if (axisA == normalA)
+                    continue;
+                if (!HasPositiveProjectionOverlap(delta, axesA[axisA], this, other, tolerance))
+                {
+                    hasFaceArea = false;
+                    break;
+                }
+            }
+
+            if (!hasFaceArea)
+                continue;
+
+            for (int axisB = 0; axisB < 3; axisB++)
+            {
+                if (axisB == normalB)
+                    continue;
+                if (!HasPositiveProjectionOverlap(delta, axesB[axisB], this, other, tolerance))
+                {
+                    hasFaceArea = false;
+                    break;
+                }
+            }
+
+            if (hasFaceArea)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasPositiveProjectionOverlap(
+        Vector3 centerDelta,
+        Vector3 axis,
+        BlockInstanceGeometry first,
+        BlockInstanceGeometry second,
+        float tolerance)
+    {
+        float distance = MathF.Abs(Vector3.Dot(centerDelta, axis));
+        float overlap = ProjectedRadius(first, axis) + ProjectedRadius(second, axis) - distance;
+        return overlap > tolerance;
+    }
+
+    private static float ProjectedRadius(BlockInstanceGeometry geometry, Vector3 axis)
+    {
+        Vector3 x = Vector3.Transform(Vector3.UnitX, geometry.Orientation);
+        Vector3 y = Vector3.Transform(Vector3.UnitY, geometry.Orientation);
+        Vector3 z = Vector3.Transform(Vector3.UnitZ, geometry.Orientation);
+        Vector3 half = geometry.Dimensions.Value * 0.5f;
+        return half.X * MathF.Abs(Vector3.Dot(axis, x))
+             + half.Y * MathF.Abs(Vector3.Dot(axis, y))
+             + half.Z * MathF.Abs(Vector3.Dot(axis, z));
+    }
+
     /// <summary>Возвращает ограничивающий AABB ориентированного блока в координатах корабля.</summary>
     public (Vector3 Min, Vector3 Max) GetAxisAlignedBounds()
     {
