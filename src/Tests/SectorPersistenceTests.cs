@@ -521,6 +521,49 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
+    public void Snapshot_RestoresGridRegionsConnectedThroughAFreeformBridge()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Entity ship = source.Entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Spatial bridge", 21, 13, 31, content.Blocks);
+        BlockDefinition hull = content.Blocks.Get("block_hull");
+        int leftX = structure.Core.X + 1;
+        int rightX = structure.Core.X + 3;
+        structure.Grid.SetBlock(leftX, structure.Core.Y, structure.Core.Z, new Block(hull.Id, hull.MaxHealth));
+        structure.Grid.SetBlock(rightX, structure.Core.Y, structure.Core.Z, new Block(hull.Id, hull.MaxHealth));
+        structure.Refresh();
+        Assert.Equal(1, structure.Stats.DisconnectedCount);
+
+        var bridgeGeometry = new BlockInstanceGeometry(
+            new Vector3(2f, 0f, 0f),
+            BlockDimensions.Unit,
+            Quaternion.Identity);
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(hull.Id, bridgeGeometry)],
+            out long[] bridgeIds));
+        Assert.Single(bridgeIds);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        ship.SetComponent(new ShipStructureComponent(structure));
+        ship.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(ship, source.Id);
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(source);
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorSnapshotService.Restore(snapshot, destination, content);
+
+        BlockStructure restored = Assert.Single(destination.Entities.All)
+            .GetComponent<ShipStructureComponent>().Structure;
+        Assert.Equal(4, restored.SpatialBlockCount);
+        Assert.Equal(0, restored.Stats.DisconnectedCount);
+        Assert.True(restored.IsSpatialBlockConnected(bridgeIds[0]));
+    }
+
+    [Fact]
     public void Restore_RejectsDisconnectedSpatialBlockBeforeCreatingEntities()
     {
         GameContent content = ContentLoader.Load();
