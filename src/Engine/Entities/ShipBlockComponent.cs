@@ -1,16 +1,24 @@
 using System.Numerics;
+using Engine.World;
 
 namespace Engine.Entities;
 
 /// <summary>
-/// Описание типа корабельного блока, которое берётся из прототипа: масса, прочность, цвет и правила стройки.
-/// Числовой Id блока в сетке здесь не хранится: его назначает <see cref="Structures.BlockRegistry"/> при загрузке,
-/// чтобы блоки из разных модов не могли получить один и тот же номер.
+/// Описание типа корабельного блока из прототипа: физические характеристики, внешний вид и правила строительства.
+/// Геометрия конкретного экземпляра задаётся отдельно и может отличаться от размеров других экземпляров того же прототипа.
 /// </summary>
 public sealed class ShipBlockComponent : IComponent
 {
-    public ShipBlockComponent(float mass, ushort maxHealth, bool isCore = false, bool buildable = true,
-        Vector3? color = null, int sortOrder = 100)
+    public ShipBlockComponent(
+        float mass,
+        ushort maxHealth,
+        bool isCore = false,
+        bool buildable = true,
+        Vector3? color = null,
+        int sortOrder = 100,
+        bool canResize = true,
+        Vector3? minSize = null,
+        Vector3? maxSize = null)
     {
         if (!float.IsFinite(mass) || mass <= 0f)
             throw new ArgumentOutOfRangeException(nameof(mass), "Масса блока должна быть положительным конечным числом.");
@@ -20,6 +28,34 @@ public sealed class ShipBlockComponent : IComponent
         Vector3 value = color ?? new Vector3(0.8f, 0.8f, 0.8f);
         if (!IsUnit(value.X) || !IsUnit(value.Y) || !IsUnit(value.Z))
             throw new ArgumentOutOfRangeException(nameof(color), "Компоненты цвета должны быть числами от 0 до 1.");
+
+        CanResize = canResize;
+        if (!canResize)
+        {
+            if ((minSize is { } fixedMin && fixedMin != Vector3.One)
+                || (maxSize is { } fixedMax && fixedMax != Vector3.One))
+            {
+                throw new ArgumentException("Для блока без масштабирования minSize и maxSize должны быть равны 1,1,1.");
+            }
+
+            MinimumSize = Vector3.One;
+            MaximumSize = Vector3.One;
+        }
+        else
+        {
+            MinimumSize = minSize ?? new Vector3(BlockDimensions.MinimumSupportedDimension);
+            MaximumSize = maxSize ?? new Vector3(BlockDimensions.MaximumSupportedDimension);
+
+            if (!BlockDimensions.IsSupported(MinimumSize)
+                || !BlockDimensions.IsSupported(MaximumSize)
+                || MinimumSize.X > MaximumSize.X
+                || MinimumSize.Y > MaximumSize.Y
+                || MinimumSize.Z > MaximumSize.Z)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minSize),
+                    $"Диапазон размеров блока должен находиться в пределах {BlockDimensions.MinimumSupportedDimension}..{BlockDimensions.MaximumSupportedDimension} м и иметь minSize не больше maxSize.");
+            }
+        }
 
         Mass = mass;
         MaxHealth = maxHealth;
@@ -31,7 +67,7 @@ public sealed class ShipBlockComponent : IComponent
 
     public float Mass { get; }
 
-    /// <summary>Здоровье нового блока этого типа.</summary>
+    /// <summary>Здоровье эталонного экземпляра размером 1×1×1 м.</summary>
     public ushort MaxHealth { get; }
 
     /// <summary>Ядро структуры (мостик): создаётся вместе со структурой, его нельзя снять вручную.</summary>
@@ -45,6 +81,21 @@ public sealed class ShipBlockComponent : IComponent
 
     /// <summary>Порядок в списке блоков для стройки: меньше значит раньше.</summary>
     public int SortOrder { get; }
+
+    /// <summary>Разрешено ли менять размеры экземпляров этого прототипа.</summary>
+    public bool CanResize { get; }
+
+    /// <summary>Минимальный размер экземпляра по каждой оси, в метрах.</summary>
+    public Vector3 MinimumSize { get; }
+
+    /// <summary>Максимальный размер экземпляра по каждой оси, в метрах.</summary>
+    public Vector3 MaximumSize { get; }
+
+    /// <summary>Проверяет, разрешён ли заданный размер этим прототипом.</summary>
+    public bool AllowsSize(Vector3 size) =>
+        BlockDimensions.IsSupported(size)
+        && size.X >= MinimumSize.X && size.Y >= MinimumSize.Y && size.Z >= MinimumSize.Z
+        && size.X <= MaximumSize.X && size.Y <= MaximumSize.Y && size.Z <= MaximumSize.Z;
 
     private static bool IsUnit(float value) => float.IsFinite(value) && value is >= 0f and <= 1f;
 }

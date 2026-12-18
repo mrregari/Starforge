@@ -1,6 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Prototypes;
+using Engine.World;
 
 namespace Engine.Structures;
 
@@ -22,6 +23,9 @@ public sealed class BlockDefinition
         Buildable = data.Buildable && !data.IsCore;
         Color = data.Color;
         SortOrder = data.SortOrder;
+        CanResize = data.CanResize;
+        MinimumSize = data.MinimumSize;
+        MaximumSize = data.MaximumSize;
     }
 
     public ushort Id { get; }
@@ -33,6 +37,15 @@ public sealed class BlockDefinition
     public bool Buildable { get; }
     public Vector3 Color { get; }
     public int SortOrder { get; }
+    public bool CanResize { get; }
+    public Vector3 MinimumSize { get; }
+    public Vector3 MaximumSize { get; }
+
+    /// <summary>Проверяет, допустим ли физический размер экземпляра для этого прототипа.</summary>
+    public bool AllowsSize(Vector3 size) =>
+        BlockDimensions.IsSupported(size)
+        && size.X >= MinimumSize.X && size.Y >= MinimumSize.Y && size.Z >= MinimumSize.Z
+        && size.X <= MaximumSize.X && size.Y <= MaximumSize.Y && size.Z <= MaximumSize.Z;
 }
 
 /// <summary>
