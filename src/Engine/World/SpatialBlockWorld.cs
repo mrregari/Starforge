@@ -20,8 +20,8 @@ public readonly record struct SpatialBlockRaycastHit(
 /// Использует hash-grid только для широкого поиска кандидатов; пересечения проверяются по точным OBB.
 /// Не создаёт ECS-сущность на каждый блок. Экземпляр принадлежит одной конструкции и должен изменяться
 /// с той же стороны, которая владеет авторитетным состоянием (обычно сервером).
-///
-SpatialBlockWorld является авторитетным хранилищем экземпляров в BlockStructure; legacy BlockWorld пока служит адаптером для старых editor/network consumers.
+/// SpatialBlockWorld является авторитетным хранилищем экземпляров в BlockStructure;
+/// legacy BlockWorld пока служит адаптером для старых editor/network consumers.
 /// </summary>
 public sealed class SpatialBlockWorld
 {
