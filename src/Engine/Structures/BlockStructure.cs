@@ -364,6 +364,215 @@ public class BlockStructure : SceneObject
         return false;
     }
 
+    /// <summary>Проверяет поворот выбранной группы на 90-градусные шаги без изменения сетки.</summary>
+    public bool CanRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (IsDestroyed || Stats.DisconnectedCount != 0 || sources.Count == 0
+            || sources.Count > MaximumBatchPlacementCount
+            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3)
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        if (!sources.Contains(pivot))
+            return false;
+
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z) || source == Core
+                || !sourceSet.Add(source) || Grid.GetBlock(source.X, source.Y, source.Z).IsAir
+                || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination)
+                || !Grid.IsInside(destination.X, destination.Y, destination.Z)
+                || !destinationSet.Add(destination))
+                return false;
+        }
+
+        foreach (var destination in destinationSet)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+                return false;
+
+        bool IsOccupiedAfterRotation(int x, int y, int z)
+        {
+            var cell = (x, y, z);
+            if (destinationSet.Contains(cell)) return true;
+            if (sourceSet.Contains(cell)) return false;
+            return !Grid.GetBlock(x, y, z).IsAir;
+        }
+
+        var visited = new HashSet<(int X, int Y, int Z)> { Core };
+        var pending = new Queue<(int X, int Y, int Z)>();
+        pending.Enqueue(Core);
+        while (pending.Count > 0)
+        {
+            var current = pending.Dequeue();
+            foreach (var offset in Neighbors)
+            {
+                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
+                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
+                    || !IsOccupiedAfterRotation(next.Item1, next.Item2, next.Item3))
+                    continue;
+                visited.Add(next);
+                pending.Enqueue(next);
+            }
+        }
+
+        return visited.Count == Stats.BlockCount;
+    }
+
+    /// <summary>Преобразует координату ячейки поворотом вокруг целочисленного pivot.</summary>
+    public static bool TryGetRotatedCell(
+        (int X, int Y, int Z) source,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns,
+        out (int X, int Y, int Z) destination)
+    {
+        destination = default;
+        if (!Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3)
+            return false;
+
+        int x = source.X - pivot.X;
+        int y = source.Y - pivot.Y;
+        int z = source.Z - pivot.Z;
+        int turns = (quarterTurns % 4 + 4) % 4;
+        for (int i = 0; i < turns; i++)
+        {
+            (x, y, z) = axis switch
+            {
+                BlockRotationAxis.X => (x, -z, y),
+                BlockRotationAxis.Y => (z, y, -x),
+                BlockRotationAxis.Z => (-y, x, z),
+                _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+            };
+        }
+
+        destination = (pivot.X + x, pivot.Y + y, pivot.Z + z);
+        return true;
+    }
+
+    /// <summary>
+    /// Поворачивает группу атомарно. Сохраняет здоровье, параметры и adaptive voxel trees,
+    /// включая их локальную геометрию и четверть-поворот ориентации блока.
+    /// </summary>
+    public bool TryRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (!CanRotateBlocks(sources, pivot, axis, quarterTurns))
+            return false;
+
+        var moves = new List<(
+            int SourceX, int SourceY, int SourceZ,
+            int DestinationX, int DestinationY, int DestinationZ,
+            int SourceIndex, int DestinationIndex,
+            Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive,
+            bool HadOrientation, ParameterValue PreviousOrientation)>(sources.Count);
+
+        foreach (var source in sources)
+        {
+            if (!TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+                return false;
+
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            int destinationIndex = Index(destination.X, destination.Y, destination.Z);
+            _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+            _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+            bool hadOrientation = parameters is not null
+                && parameters.TryGet("builder.rotation", out ParameterValue previousOrientation)
+                && previousOrientation.Type == ParameterType.Vector3;
+            ParameterValue storedOrientation = hadOrientation
+                ? parameters!.Get("builder.rotation")
+                : ParameterValue.Vector(Vector3.Zero);
+            moves.Add((
+                source.X, source.Y, source.Z,
+                destination.X, destination.Y, destination.Z,
+                sourceIndex, destinationIndex,
+                Grid.GetBlock(source.X, source.Y, source.Z),
+                parameters, adaptive, hadOrientation, storedOrientation));
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+            _blockParameters.Remove(move.SourceIndex);
+            _adaptiveBlocks.Remove(move.SourceIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+            if (move.Parameters is not null)
+            {
+                Vector3 orientation = move.HadOrientation
+                    ? move.PreviousOrientation.AsVector()
+                    : Vector3.Zero;
+                Vector3 axisRotation = axis switch
+                {
+                    BlockRotationAxis.X => new Vector3(quarterTurns, 0f, 0f),
+                    BlockRotationAxis.Y => new Vector3(0f, quarterTurns, 0f),
+                    BlockRotationAxis.Z => new Vector3(0f, 0f, quarterTurns),
+                    _ => Vector3.Zero,
+                };
+                move.Parameters.Set("builder.rotation", ParameterValue.Vector(new Vector3(
+                    NormalizeQuarterTurns(orientation.X + axisRotation.X),
+                    NormalizeQuarterTurns(orientation.Y + axisRotation.Y),
+                    NormalizeQuarterTurns(orientation.Z + axisRotation.Z))));
+                _blockParameters[move.DestinationIndex] = move.Parameters;
+            }
+            if (move.Adaptive is not null)
+            {
+                move.Adaptive.RotateQuarterTurns(axis, quarterTurns);
+                _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+            }
+        }
+
+        Recalculate();
+        if (Stats.DisconnectedCount == 0)
+            return true;
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            _blockParameters.Remove(move.DestinationIndex);
+            _adaptiveBlocks.Remove(move.DestinationIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.SourceX, move.SourceY, move.SourceZ, move.Block);
+            if (move.Parameters is not null)
+            {
+                if (move.HadOrientation)
+                    move.Parameters.Set("builder.rotation", move.PreviousOrientation);
+                else
+                    move.Parameters.Remove("builder.rotation");
+                _blockParameters[move.SourceIndex] = move.Parameters;
+            }
+            if (move.Adaptive is not null)
+            {
+                move.Adaptive.RotateQuarterTurns(axis, -quarterTurns);
+                _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
+            }
+        }
+
+        Recalculate();
+        return false;
+    }
+
+    private static float NormalizeQuarterTurns(float turns)
+    {
+        int normalized = ((int)MathF.Round(turns) % 4 + 4) % 4;
+        return normalized;
+    }
+
     /// <summary>
     /// Replaces this structure's block layout with a validated copy of another structure.
     /// Used when a player leaves the private builder and deploys their ship into gameplay.
