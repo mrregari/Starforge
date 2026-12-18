@@ -154,6 +154,17 @@ public sealed class ShipBuilderScene
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
 
+        // Блочная модель корабля следует за авторитетной ECS-сущностью в игровом режиме.
+        foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+        {
+            if (entity.Current.PrototypeId != "ship_scout")
+                continue;
+
+            Ship.Transform.Position = entity.Current.Position.ToVector3();
+            Ship.Transform.Rotation = entity.Current.Rotation.ToQuaternion();
+            break;
+        }
+
         ApplyNetworkMessages();
 
         if (_networkClient is not null)
@@ -180,17 +191,7 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
-            Vector3 target = Ship.Transform.Position;
-            foreach (EntityTransformInterpolator entity in _networkEntities.Values)
-            {
-                if (entity.Current.PrototypeId == "ship_scout")
-                {
-                    target = entity.Current.Position.ToVector3();
-                    break;
-                }
-            }
-
-            Camera.SetOrbitTarget(target);
+            Camera.SetOrbitTarget(Ship.Transform.Position);
             var (mouseX, mouseY) = input.ConsumeLookDelta();
             Camera.Rotate(mouseX, mouseY);
             Camera.Zoom(input.ConsumeZoomDelta());
@@ -420,6 +421,8 @@ public sealed class ShipBuilderScene
         foreach (EntityTransformInterpolator interpolator in _networkEntities.Values)
         {
             EntityTransformState state = interpolator.Current;
+            if (state.PrototypeId == "ship_scout")
+                continue;
             var model = Matrix4x4.CreateScale(state.Scale.ToVector3())
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
