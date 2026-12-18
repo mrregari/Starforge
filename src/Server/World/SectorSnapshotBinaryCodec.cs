@@ -67,6 +67,8 @@ public static class SectorSnapshotBinaryCodec
                         writer.Write(control.Pitch);
                         writer.Write(control.Yaw);
                         writer.Write(control.Roll);
+                        if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                            writer.Write(control.Strafe);
                     }
                 }
             }
@@ -97,6 +99,12 @@ public static class SectorSnapshotBinaryCodec
             try
             {
                 int version = reader.ReadInt32();
+                if (version != SectorSnapshotService.LegacyVersion
+                    && version != SectorSnapshotService.CurrentVersion)
+                {
+                    throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
+                }
+
                 var sectorId = new SectorId(new Guid(ReadExact(reader, 16)));
                 var coordinates = new SectorCoordinates(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
                 var type = (SectorType)reader.ReadInt32();
@@ -137,11 +145,14 @@ public static class SectorSnapshotBinaryCodec
                     ShipControlSnapshot? control = null;
                     if (ReadBoolean(reader))
                     {
-                        control = new ShipControlSnapshot(
-                            reader.ReadSingle(),
-                            reader.ReadSingle(),
-                            reader.ReadSingle(),
-                            reader.ReadSingle());
+                        float throttle = reader.ReadSingle();
+                        float pitch = reader.ReadSingle();
+                        float yaw = reader.ReadSingle();
+                        float roll = reader.ReadSingle();
+                        float strafe = version >= SectorSnapshotService.CurrentVersion
+                            ? reader.ReadSingle()
+                            : 0f;
+                        control = new ShipControlSnapshot(throttle, pitch, yaw, roll, strafe);
                     }
 
                     entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control);

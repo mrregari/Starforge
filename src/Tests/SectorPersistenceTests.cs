@@ -25,7 +25,7 @@ public sealed class SectorPersistenceTests
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
         ship.GetComponent<TransformComponent>().Position = expectedPosition;
         ship.SetComponent(new PhysicsComponent(18f, expectedVelocity, new Vector3(0.1f, 0.2f, 0.3f)));
-        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f));
+        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f));
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
 
@@ -73,7 +73,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(expectedVelocity, restored.GetComponent<PhysicsComponent>().LinearVelocity);
             Assert.Equal(source.Id, restored.GetComponent<SectorComponent>().Id);
             Assert.Equal(
-                new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f),
+                new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f),
                 restored.GetComponent<ShipControlComponent>().Input);
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
@@ -310,6 +310,26 @@ public sealed class SectorPersistenceTests
 
         Assert.Throws<InvalidDataException>(() => SectorSnapshotService.Restore(snapshot, destination, content));
         Assert.Empty(destination.Entities.All);
+    }
+
+    [Fact]
+    public void BinaryCodec_RestoresVersionOneSnapshotsWithNeutralStrafe()
+    {
+        var (runtime, _, _) = CreateRuntimeWithShip();
+        Entity ship = Assert.Single(runtime.Entities.All);
+        ship.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(0.5f, 0f, 0f, 0f, Strafe: 1f));
+
+        SectorSnapshot legacy = SectorSnapshotService.Capture(runtime) with
+        {
+            Version = SectorSnapshotService.LegacyVersion
+        };
+
+        byte[] payload = SectorSnapshotBinaryCodec.Serialize(legacy);
+        SectorSnapshot restored = SectorSnapshotBinaryCodec.Deserialize(payload);
+
+        Assert.Equal(SectorSnapshotService.LegacyVersion, restored.Version);
+        Assert.Equal(0f, Assert.Single(restored.Entities).Control!.Strafe);
     }
 
     [Fact]

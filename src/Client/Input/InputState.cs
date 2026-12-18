@@ -119,19 +119,34 @@ public sealed class InputState
         _hasCursorPosition = true;
     }
 
-    /// <summary>Оси управления кораблём: W/S — тяга, A/D — рыскание, стрелки — тангаж, Q/E — крен.</summary>
+    /// <summary>
+    /// Оси управления кораблём:
+    /// W/S — вперёд/назад (I/K — альтернативные клавиши тяги),
+    /// A/D — боковое движение, J/L — рыскание, стрелки — тангаж, Q/E — крен.
+    /// </summary>
     public ShipControlState GetShipControlState()
     {
-        float throttle = Axis(GlfwKey.W, GlfwKey.S);
-        float yaw = Axis(GlfwKey.D, GlfwKey.A);
+        float throttle = Axis(GlfwKey.W, GlfwKey.S, GlfwKey.I, GlfwKey.K);
+        float strafe = Axis(GlfwKey.D, GlfwKey.A);
+        float yaw = Axis(GlfwKey.L, GlfwKey.J);
         float pitch = Axis(GlfwKey.Up, GlfwKey.Down);
         float roll = Axis(GlfwKey.E, GlfwKey.Q);
-        return new ShipControlState(throttle, pitch, yaw, roll);
+        return new ShipControlState(throttle, pitch, yaw, roll, strafe);
     }
 
-    private float Axis(GlfwKey positive, GlfwKey negative) =>
-        (_heldKeys.Contains(positive) ? 1f : 0f)
-        - (_heldKeys.Contains(negative) ? 1f : 0f);
+    private float Axis(
+        GlfwKey positive,
+        GlfwKey negative,
+        GlfwKey? alternatePositive = null,
+        GlfwKey? alternateNegative = null)
+    {
+        bool positiveDown = _heldKeys.Contains(positive)
+            || (alternatePositive.HasValue && _heldKeys.Contains(alternatePositive.Value));
+        bool negativeDown = _heldKeys.Contains(negative)
+            || (alternateNegative.HasValue && _heldKeys.Contains(alternateNegative.Value));
+
+        return (positiveDown ? 1f : 0f) - (negativeDown ? 1f : 0f);
+    }
 
     private bool IsControlDown() =>
         _heldKeys.Contains(GlfwKey.LeftControl) || _heldKeys.Contains(GlfwKey.RightControl);
