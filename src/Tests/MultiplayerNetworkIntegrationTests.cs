@@ -223,6 +223,137 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task SpatialBuilderCommands_AreValidatedPrivatelyAndPublishedToSectorPeers()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer first = await TestPeer.ConnectAsync(server);
+        ServerMessage firstWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        Assert.Empty(firstWorld.SpatialBlocks!);
+        long firstEntityId = firstEntities.ControlledEntityId;
+
+        await using TestPeer second = await TestPeer.ConnectAsync(server);
+        ServerMessage secondWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        Assert.Empty(secondWorld.SpatialBlocks!);
+        long secondEntityId = secondEntities.ControlledEntityId;
+        Assert.NotEqual(firstEntityId, secondEntityId);
+
+        await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
+            NetworkTimeout);
+
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        var initialPlacement = new SpatialBlockPlacementData(
+            hullId,
+            CenterX: 2f, CenterY: 0f, CenterZ: 0f,
+            SizeX: 1f, SizeY: 2f, SizeZ: 0.25f,
+            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f);
+        await first.SendAsync(new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 101,
+            Placements: [initialPlacement]));
+
+        ServerMessage placeResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 101,
+            NetworkTimeout);
+        Assert.True(placeResult.Accepted, placeResult.Message);
+        ServerMessage firstPlacementDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState placed = Assert.Single(firstPlacementDelta.SpatialBlocks!);
+        Assert.Equal(hullId, placed.BlockId);
+        Assert.Equal(2f, placed.CenterX, 4);
+        Assert.Equal(1f, placed.SizeX, 4);
+        long firstSpatialId = placed.InstanceId;
+
+        // A server-side overlap check must reject the command and must not emit a state delta.
+        var overlappingPlacement = new SpatialBlockPlacementData(
+            hullId,
+            CenterX: 2.25f, CenterY: 0f, CenterZ: 0f,
+            SizeX: 1f, SizeY: 1f, SizeZ: 0.25f,
+            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f);
+        await first.SendAsync(new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 102,
+            Placements: [overlappingPlacement]));
+        ServerMessage overlapResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 102,
+            NetworkTimeout);
+        Assert.False(overlapResult.Accepted);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
+
+        await first.SendAsync(new ClientSpatialBlockResizeCommand(
+            NetworkMessageTypes.ResizeSpatialBlock,
+            RequestId: 103,
+            InstanceId: firstSpatialId,
+            SizeX: 2f, SizeY: 2f, SizeZ: 0.25f));
+        ServerMessage resizeResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 103,
+            NetworkTimeout);
+        Assert.True(resizeResult.Accepted, resizeResult.Message);
+        ServerMessage resizeDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState resized = Assert.Single(resizeDelta.SpatialBlocks!);
+        Assert.Equal(firstSpatialId, resized.InstanceId);
+        Assert.Equal(2f, resized.SizeX, 4);
+        Assert.Equal(2.5f, resized.CenterX, 4);
+
+        var secondPlacement = new SpatialBlockPlacementData(
+            hullId,
+            CenterX: 3.75f, CenterY: 0f, CenterZ: 0f,
+            SizeX: 0.5f, SizeY: 0.5f, SizeZ: 0.25f,
+            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f);
+        await first.SendAsync(new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 104,
+            Placements: [secondPlacement]));
+        ServerMessage secondPlaceResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 104,
+            NetworkTimeout);
+        Assert.True(secondPlaceResult.Accepted, secondPlaceResult.Message);
+        ServerMessage secondPlacementDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(2, secondPlacementDelta.SpatialBlocks!.Length);
+        long secondSpatialId = secondPlacementDelta.SpatialBlocks.Single(block => block.InstanceId != firstSpatialId).InstanceId;
+
+        await first.SendAsync(new ClientSpatialBlockRemoveCommand(
+            NetworkMessageTypes.RemoveSpatialBlocks,
+            RequestId: 105,
+            InstanceIds: [secondSpatialId]));
+        ServerMessage removeResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 105,
+            NetworkTimeout);
+        Assert.True(removeResult.Accepted, removeResult.Message);
+        ServerMessage removeDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState remaining = Assert.Single(removeDelta.SpatialBlocks!);
+        Assert.Equal(firstSpatialId, remaining.InstanceId);
+
+        // Builder edits remain private. The peer must not receive the new OBB geometry before publish.
+        Assert.False(await second.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
+
+        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        ServerMessage publishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        SpatialBlockState published = Assert.Single(publishedWorld.SpatialBlocks!);
+        Assert.Equal(firstSpatialId, published.InstanceId);
+        Assert.Equal(2f, published.SizeX, 4);
+
+        ServerMessage publishResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage remoteGeometry = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShips?.Any(ship =>
+                    ship.EntityId == firstEntityId
+                    && ship.SpatialBlocks?.Any(block => block.InstanceId == firstSpatialId) == true) == true,
+            NetworkTimeout);
+        SpatialBlockState remote = Assert.Single(
+            remoteGeometry.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).SpatialBlocks!);
+        Assert.Equal(firstSpatialId, remote.InstanceId);
+        Assert.Equal(2f, remote.SizeX, 4);
+        Assert.Equal(2.5f, remote.CenterX, 4);
+    }
+
+    [Fact]
     public async Task Handshake_RejectsIncompatibleProtocolAndContent()
     {
         await using RunningServer server = RunningServer.Start();

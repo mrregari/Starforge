@@ -187,7 +187,6 @@ public sealed class ShipBuilderScene
     public bool SpatialPlacementEnabled => _spatialPlacementEnabled;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public bool CanUseSpatialPlacement => Mode == ClientGameMode.Builder
-        && _networkClient is null
         && SelectedBlock.CanResize;
     public bool CanResizeSelectedSpatialBlock => TryGetSingleSelectedSpatialBlock(out SpatialBlock selected)
         && RegistryCanResize(selected.Block.Id);
@@ -247,9 +246,7 @@ public sealed class ShipBuilderScene
     {
         if (enabled && !CanUseSpatialPlacement)
         {
-            Console.WriteLine(_networkClient is not null
-                ? "Свободное размещение пока доступно только в локальной верфи; сетевые команды ещё не реализованы."
-                : "Выбранный тип блока не поддерживает произвольный размер.");
+            Console.WriteLine("Выбранный тип блока не поддерживает произвольный размер.");
             _spatialPlacementEnabled = false;
             return;
         }
@@ -263,79 +260,45 @@ public sealed class ShipBuilderScene
 
     public bool TrySetSpatialPlacementDimensions(Vector3 dimensions)
     {
-        if (!BlockDimensions.TryCreate(dimensions, out _))
+        if (!SelectedBlock.AllowsSize(dimensions)
+            || !BlockDimensions.TryCreate(dimensions, out _))
             return false;
 
         _spatialPlacementDimensions = dimensions;
         return true;
     }
 
-    /// <summary>Изменяет габариты одного выбранного свободного блока, сохраняя контакт с опорной гранью.</summary>
+    /// <summary>Запрашивает серверное или локальное изменение размеров одного выбранного свободного блока.</summary>
     public bool ResizeSelectedSpatialBlock(Vector3 dimensions)
     {
-        if (_networkClient is not null || Mode != ClientGameMode.Builder
+        if (Mode != ClientGameMode.Builder
             || !TryGetSingleSelectedSpatialBlock(out SpatialBlock selected))
         {
-            Console.WriteLine("Для изменения размера выбери один свободный блок в локальной верфи.");
+            Console.WriteLine("Для изменения размера выбери один свободный блок.");
             return false;
         }
 
         BlockDefinition? definition = _registry.Find(selected.Block.Id);
-        if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions))
+        if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions)
+            || !BlockDimensions.TryCreate(dimensions, out BlockDimensions newDimensions))
         {
             Console.WriteLine("Размер не разрешён прототипом выбранного блока.");
             return false;
         }
 
-        if (!BlockDimensions.TryCreate(dimensions, out BlockDimensions newDimensions))
-            return false;
-
-        Vector3 newCenter = selected.Geometry.Center;
-        Vector3 supportDirection = Vector3.Zero;
-        float nearestSupport = float.PositiveInfinity;
-        foreach (SpatialBlock candidate in Ship.EnumerateSpatialBlocks())
+        if (_networkClient is not null)
         {
-            if (candidate.InstanceId == selected.InstanceId
-                || !Ship.IsSpatialBlockConnected(candidate.InstanceId)
-                || !selected.Geometry.TouchesFace(candidate.Geometry))
-                continue;
-
-            float distance = Vector3.DistanceSquared(
-                selected.Geometry.Center,
-                candidate.Geometry.Center);
-            if (distance < nearestSupport)
+            if (!_networkClient.SendResizeSpatialBlock(selected.InstanceId, dimensions))
             {
-                nearestSupport = distance;
-                Vector3 localDelta = Vector3.Transform(
-                    candidate.Geometry.Center - selected.Geometry.Center,
-                    Quaternion.Inverse(selected.Geometry.Orientation));
-                Vector3 absolute = Vector3.Abs(localDelta);
-                if (absolute.X >= absolute.Y && absolute.X >= absolute.Z)
-                    supportDirection = new Vector3(MathF.Sign(localDelta.X), 0f, 0f);
-                else if (absolute.Y >= absolute.Z)
-                    supportDirection = new Vector3(0f, MathF.Sign(localDelta.Y), 0f);
-                else
-                    supportDirection = new Vector3(0f, 0f, MathF.Sign(localDelta.Z));
+                Console.WriteLine("Не удалось отправить изменение размера на сервер.");
+                return false;
             }
+
+            Console.WriteLine($"Запрошено изменение размера блока {selected.InstanceId}: {FormatDimensions(dimensions)} м.");
+            return true;
         }
 
-        if (supportDirection != Vector3.Zero)
-        {
-            Vector3 oldHalf = selected.Geometry.Dimensions.Value * 0.5f;
-            Vector3 newHalf = dimensions * 0.5f;
-            float oldExtent = Vector3.Dot(Vector3.Abs(supportDirection), oldHalf);
-            float newExtent = Vector3.Dot(Vector3.Abs(supportDirection), newHalf);
-            Vector3 direction = Vector3.Transform(
-                supportDirection,
-                selected.Geometry.Orientation);
-            newCenter += direction * (oldExtent - newExtent);
-        }
-
-        var geometry = new BlockInstanceGeometry(
-            newCenter,
-            newDimensions,
-            selected.Geometry.Orientation);
-        if (!Ship.TrySetSpatialGeometry(selected.InstanceId, geometry))
+        if (!Ship.TryResizeSpatialBlock(selected.InstanceId, newDimensions))
         {
             Console.WriteLine("Изменение размера отклонено: блок пересекается с другими или теряет связь с конструкцией.");
             return false;
@@ -731,6 +694,32 @@ public sealed class ShipBuilderScene
             if (message.Blocks is null || message.Revision <= _worldRevision)
                 continue;
 
+            SpatialBlockState[] spatialStates = message.SpatialBlocks ?? [];
+            if (spatialStates.Length > BlockStructure.MaximumSpatialBlockCount)
+            {
+                Console.WriteLine("Отклонён снимок мира: слишком много свободных spatial-блоков.");
+                continue;
+            }
+
+            var spatialIds = new HashSet<long>();
+            var spatialBlocks = new SpatialBlock[spatialStates.Length];
+            bool validSpatialState = true;
+            for (int i = 0; i < spatialStates.Length; i++)
+            {
+                if (!spatialStates[i].TryToSpatialBlock(_registry, out spatialBlocks[i])
+                    || !spatialIds.Add(spatialBlocks[i].InstanceId))
+                {
+                    validSpatialState = false;
+                    break;
+                }
+            }
+
+            if (!validSpatialState)
+            {
+                Console.WriteLine("Отклонён снимок мира: некорректная геометрия свободных блоков.");
+                continue;
+            }
+
             // Сервер присылает WorldSnapshot только после успешной смены пространства.
             // Сначала переключаем активную структуру, затем применяем снимок к её сетке.
             if (message.Type == NetworkMessageTypes.WorldSnapshot && _pendingModeChange is ClientGameMode confirmedMode)
@@ -785,6 +774,12 @@ public sealed class ShipBuilderScene
             }
 
             Ship.Refresh();
+            if (!Ship.TryReplaceSpatialBlocks(spatialBlocks))
+            {
+                Console.WriteLine("Снимок мира не применён: свободные блоки пересекаются или не связаны с ядром.");
+                continue;
+            }
+
             _worldRevision = message.Revision;
             PrintStats();
         }
@@ -801,7 +796,8 @@ public sealed class ShipBuilderScene
                 || snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
                 || snapshot.Blocks is null || snapshot.Blocks.Length == 0
                 || snapshot.Blocks.Length > 4096
-                || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000)
+                || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000
+                || (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount)
                 continue;
 
             bool valid = snapshot.Blocks.All(block =>
@@ -813,6 +809,20 @@ public sealed class ShipBuilderScene
                     && block.BlockId != 0 && block.Health > 0
                     && definition is not null && block.Health <= definition.MaxHealth;
             });
+
+            SpatialBlockState[] spatial = snapshot.SpatialBlocks ?? [];
+            var spatialIds = new HashSet<long>();
+            valid &= spatial.All(block =>
+                block.TryToSpatialBlock(_registry, out SpatialBlock instance)
+                && spatialIds.Add(instance.InstanceId)
+                && _registry.Find(instance.Block.Id) is BlockDefinition definition
+                && instance.Block.Health <= Math.Clamp(
+                    (int)Math.Round(
+                        definition.MaxHealth * instance.Geometry.Dimensions.Volume,
+                        MidpointRounding.AwayFromZero),
+                    1,
+                    ushort.MaxValue));
+
             if (valid)
                 _remoteShipStates[snapshot.EntityId] = snapshot;
         }
@@ -868,6 +878,36 @@ public sealed class ShipBuilderScene
                         block.Y + 0.5f - remoteShip.SizeY * 0.5f,
                         block.Z + 0.5f - remoteShip.SizeZ * 0.5f);
                     Matrix4x4 remoteModel = Matrix4x4.CreateTranslation(localPosition) * remoteTransform;
+                    items.Add(new DrawItem
+                    {
+                        Mvp = remoteModel * viewProjection,
+                        Color = new Vector4(remoteColor, 1f),
+                        LightTint = new Vector4(LightDirection, 0.25f),
+                    });
+                }
+
+                foreach (SpatialBlockState spatialState in remoteShip.SpatialBlocks ?? [])
+                {
+                    if (!spatialState.TryToSpatialBlock(_registry, out SpatialBlock spatial))
+                        continue;
+
+                    BlockDefinition? definition = _registry.Find(spatial.Block.Id);
+                    if (definition is null)
+                        continue;
+
+                    double maximumHealth = Math.Clamp(
+                        Math.Round(
+                            definition.MaxHealth * spatial.Geometry.Dimensions.Volume,
+                            MidpointRounding.AwayFromZero),
+                        1d,
+                        ushort.MaxValue);
+                    float health = Math.Clamp((float)(spatial.Block.Health / maximumHealth), 0f, 1f);
+                    Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
+                    BlockInstanceGeometry geometry = spatial.Geometry;
+                    Matrix4x4 remoteModel = Matrix4x4.CreateScale(geometry.Dimensions.Value)
+                        * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
+                        * Matrix4x4.CreateTranslation(geometry.Center)
+                        * remoteTransform;
                     items.Add(new DrawItem
                     {
                         Mvp = remoteModel * viewProjection,
@@ -1502,9 +1542,9 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (_networkClient is not null && _selectedSpatialBlocks.Count > 0)
+        if (_networkClient is not null && _selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
         {
-            Console.WriteLine("Удаление свободных блоков по сети станет доступно после обновления сетевого протокола.");
+            Console.WriteLine("Удаляй legacy- и свободные блоки отдельными операциями, чтобы сервер подтвердил каждую транзакцию.");
             return;
         }
 
@@ -1517,12 +1557,27 @@ public sealed class ShipBuilderScene
         int removedSpatial = 0;
         if (_networkClient is not null)
         {
-            if (edits.Length == 0 || !_networkClient.SendBatchEdits(edits))
+            bool queued;
+            if (edits.Length > 0)
             {
-                Console.WriteLine("Не удалось отправить удаление: операция отклонена или соединение недоступно.");
-                return;
+                queued = _networkClient.SendBatchEdits(edits);
+                if (!queued)
+                {
+                    Console.WriteLine("Не удалось отправить удаление legacy-блоков на сервер.");
+                    return;
+                }
+                removedLegacy = edits.Length;
             }
-            removedLegacy = edits.Length;
+            else
+            {
+                queued = _networkClient.SendRemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
+                if (!queued)
+                {
+                    Console.WriteLine("Не удалось отправить удаление свободных блоков на сервер.");
+                    return;
+                }
+                removedSpatial = _selectedSpatialBlocks.Count;
+            }
         }
         else
         {
@@ -1620,7 +1675,7 @@ public sealed class ShipBuilderScene
     private bool TryCreateSpatialPlacement(out SpatialBlockPlacement placement)
     {
         placement = default;
-        if (_networkClient is not null || Mode != ClientGameMode.Builder
+        if (Mode != ClientGameMode.Builder
             || !SelectedBlock.AllowsSize(_spatialPlacementDimensions)
             || !BlockDimensions.TryCreate(_spatialPlacementDimensions, out BlockDimensions dimensions))
             return false;
@@ -1668,12 +1723,6 @@ public sealed class ShipBuilderScene
 
     private void PlaceSpatialBlockAtCursor()
     {
-        if (_networkClient is not null)
-        {
-            Console.WriteLine("Свободные блоки нельзя размещать в сетевом режиме до появления серверных команд.");
-            return;
-        }
-
         if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
         {
             Console.WriteLine("Не удалось построить блок на выбранной грани: проверь наведение и размеры.");
@@ -1681,6 +1730,15 @@ public sealed class ShipBuilderScene
         }
 
         _singleSpatialPlacement[0] = placement;
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendPlaceSpatialBlocks(_singleSpatialPlacement))
+                Console.WriteLine("Не удалось отправить размещение свободного блока на сервер.");
+            else
+                Console.WriteLine($"Отправлено размещение блока {SelectedBlock.Name}: {FormatDimensions(_spatialPlacementDimensions)} м.");
+            return;
+        }
+
         if (!Ship.TryPlaceSpatialBlocks(_singleSpatialPlacement, out long[] instanceIds))
         {
             Console.WriteLine("Размещение отклонено: проверь пересечения и соединение блока с ядром.");
@@ -1698,8 +1756,7 @@ public sealed class ShipBuilderScene
     private bool TryGetSingleSelectedSpatialBlock(out SpatialBlock block)
     {
         block = default;
-        if (_networkClient is not null
-            || _selectedBlocks.Count != 0
+        if (_selectedBlocks.Count != 0
             || _selectedSpatialBlocks.Count != 1)
             return false;
 

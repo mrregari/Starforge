@@ -173,6 +173,52 @@ public sealed class TcpGameClient : IDisposable
         int quarterTurns) =>
         SendRotateBlocks(sources, pivot, axis, quarterTurns, out _);
 
+    /// <summary>Запрашивает атомарное размещение freeform-блоков в личной верфи.</summary>
+    public bool SendPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements)
+    {
+        if (_shutdown.IsCancellationRequested
+            || placements is null
+            || placements.Count == 0
+            || placements.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            placements.Select(SpatialBlockPlacementData.From).ToArray());
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
+    /// <summary>Отправляет запрос на изменение размера одного свободного экземпляра.</summary>
+    public bool SendResizeSpatialBlock(long instanceId, Vector3 dimensions)
+    {
+        if (_shutdown.IsCancellationRequested)
+            return false;
+
+        var command = new ClientSpatialBlockResizeCommand(
+            NetworkMessageTypes.ResizeSpatialBlock,
+            Interlocked.Increment(ref _nextRequestId),
+            instanceId,
+            dimensions.X,
+            dimensions.Y,
+            dimensions.Z);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
+    /// <summary>Отправляет атомарное удаление выделенных свободных spatial-блоков.</summary>
+    public bool SendRemoveSpatialBlocks(IReadOnlyList<long> instanceIds)
+    {
+        if (_shutdown.IsCancellationRequested || instanceIds is null || instanceIds.Count == 0
+            || instanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientSpatialBlockRemoveCommand(
+            NetworkMessageTypes.RemoveSpatialBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            instanceIds.ToArray());
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
     {

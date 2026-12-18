@@ -1,4 +1,6 @@
+using System.Numerics;
 using Engine.Structures;
+using Engine.World;
 using GameShared.World;
 
 namespace GameShared.Networking;
@@ -6,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 15;
+    public const int Version = 16;
 }
 
 public static class NetworkMessageTypes
@@ -16,6 +18,9 @@ public static class NetworkMessageTypes
     public const string BatchEditBlocks = "batchEditBlocks";
     public const string MoveBlocks = "moveBlocks";
     public const string RotateBlocks = "rotateBlocks";
+    public const string PlaceSpatialBlocks = "placeSpatialBlocks";
+    public const string ResizeSpatialBlock = "resizeSpatialBlock";
+    public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string WorldSnapshot = "worldSnapshot";
     public const string WorldDelta = "worldDelta";
     public const string CommandResult = "commandResult";
@@ -129,8 +134,171 @@ public sealed record ClientBlockRotateCommand(
 /// <summary>Состояние одной занятой ячейки в снимке авторитетного мира.</summary>
 public readonly record struct BlockState(int X, int Y, int Z, ushort BlockId, ushort Health);
 
+/// <summary>
+/// Передаваемая клиентом геометрия нового freeform-блока. Используются скалярные поля вместо
+/// Vector3/Quaternion, чтобы формат JSON не зависел от сериализации полей System.Numerics.
+/// </summary>
+public readonly record struct SpatialBlockPlacementData(
+    ushort BlockId,
+    float CenterX, float CenterY, float CenterZ,
+    float SizeX, float SizeY, float SizeZ,
+    float RotationX, float RotationY, float RotationZ, float RotationW)
+{
+    public bool IsValid =>
+        BlockId != 0
+        && BlockDimensions.IsSupported(new Vector3(SizeX, SizeY, SizeZ))
+        && IsFinite(new Vector3(CenterX, CenterY, CenterZ))
+        && IsValidRotation(new Quaternion(RotationX, RotationY, RotationZ, RotationW));
+
+    public static SpatialBlockPlacementData From(SpatialBlockPlacement placement)
+    {
+        BlockInstanceGeometry geometry = placement.Geometry;
+        return new SpatialBlockPlacementData(
+            placement.BlockId,
+            geometry.Center.X, geometry.Center.Y, geometry.Center.Z,
+            geometry.Dimensions.X, geometry.Dimensions.Y, geometry.Dimensions.Z,
+            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W);
+    }
+
+    public bool TryToPlacement(BlockRegistry registry, out SpatialBlockPlacement placement)
+    {
+        placement = default;
+        if (!IsValid)
+            return false;
+
+        BlockDefinition? definition = registry.Find(BlockId);
+        if (definition is null || !definition.Buildable || !definition.CanResize
+            || !definition.AllowsSize(new Vector3(SizeX, SizeY, SizeZ)))
+            return false;
+
+        var geometry = new BlockInstanceGeometry(
+            new Vector3(CenterX, CenterY, CenterZ),
+            new BlockDimensions(new Vector3(SizeX, SizeY, SizeZ)),
+            new Quaternion(RotationX, RotationY, RotationZ, RotationW));
+        placement = new SpatialBlockPlacement(BlockId, geometry);
+        return true;
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool IsValidRotation(Quaternion value)
+    {
+        if (!float.IsFinite(value.X) || !float.IsFinite(value.Y)
+            || !float.IsFinite(value.Z) || !float.IsFinite(value.W))
+            return false;
+
+        float lengthSquared = value.LengthSquared();
+        return float.IsFinite(lengthSquared) && lengthSquared >= 1e-12f;
+    }
+}
+
+/// <summary>Атомарная команда размещения одного или нескольких freeform-блоков.</summary>
+public sealed record ClientSpatialBlockPlaceCommand(
+    string Type,
+    long RequestId,
+    SpatialBlockPlacementData[]? Placements)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.PlaceSpatialBlocks
+        && RequestId > 0
+        && Placements is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && Placements.All(placement => placement.IsValid);
+}
+
+/// <summary>Команда изменения размера одного свободного экземпляра; положение рассчитывает сервер.</summary>
+public sealed record ClientSpatialBlockResizeCommand(
+    string Type,
+    long RequestId,
+    long InstanceId,
+    float SizeX,
+    float SizeY,
+    float SizeZ)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.ResizeSpatialBlock
+        && RequestId > 0
+        && InstanceId > 0
+        && BlockDimensions.IsSupported(new Vector3(SizeX, SizeY, SizeZ));
+}
+
+/// <summary>Атомарное удаление выбранных freeform-экземпляров по их стабильным InstanceId.</summary>
+public sealed record ClientSpatialBlockRemoveCommand(
+    string Type,
+    long RequestId,
+    long[]? InstanceIds)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RemoveSpatialBlocks
+        && RequestId > 0
+        && InstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && InstanceIds.All(id => id > 0)
+        && InstanceIds.Distinct().Count() == InstanceIds.Length;
+}
+
+/// <summary>Передаваемое состояние spatial-экземпляра в снимке мира или удалённого корабля.</summary>
+public readonly record struct SpatialBlockState(
+    long InstanceId,
+    ushort BlockId,
+    ushort Health,
+    float CenterX, float CenterY, float CenterZ,
+    float SizeX, float SizeY, float SizeZ,
+    float RotationX, float RotationY, float RotationZ, float RotationW)
+{
+    public static SpatialBlockState From(SpatialBlock block)
+    {
+        BlockInstanceGeometry geometry = block.Geometry;
+        return new SpatialBlockState(
+            block.InstanceId,
+            block.Block.Id,
+            block.Block.Health,
+            geometry.Center.X, geometry.Center.Y, geometry.Center.Z,
+            geometry.Dimensions.X, geometry.Dimensions.Y, geometry.Dimensions.Z,
+            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W);
+    }
+
+    public bool TryToSpatialBlock(BlockRegistry registry, out SpatialBlock block)
+    {
+        block = default;
+        if (InstanceId <= 0 || BlockId == 0 || Health == 0
+            || !BlockDimensions.TryCreate(new Vector3(SizeX, SizeY, SizeZ), out BlockDimensions dimensions))
+            return false;
+
+        BlockDefinition? definition = registry.Find(BlockId);
+        Vector3 center = new(CenterX, CenterY, CenterZ);
+        var orientation = new Quaternion(RotationX, RotationY, RotationZ, RotationW);
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(dimensions.Value)
+            || !IsFinite(center) || !IsValidRotation(orientation))
+            return false;
+
+        var geometry = new BlockInstanceGeometry(center, dimensions, orientation);
+        block = new SpatialBlock(InstanceId, new Block(BlockId, Health), geometry);
+        return true;
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool IsValidRotation(Quaternion value)
+    {
+        if (!float.IsFinite(value.X) || !float.IsFinite(value.Y)
+            || !float.IsFinite(value.Z) || !float.IsFinite(value.W))
+            return false;
+
+        float lengthSquared = value.LengthSquared();
+        return float.IsFinite(lengthSquared) && lengthSquared >= 1e-12f;
+    }
+}
+
 /// <summary>Компактное представление блочной модели одного удалённого корабля.</summary>
-public sealed record RemoteShipState(long EntityId, int SizeX, int SizeY, int SizeZ, BlockState[] Blocks);
+public sealed record RemoteShipState(
+    long EntityId,
+    int SizeX,
+    int SizeY,
+    int SizeZ,
+    BlockState[] Blocks,
+    SpatialBlockState[]? SpatialBlocks = null);
 
 /// <summary>Сообщение сервера. Снимки имеют возрастающий Revision, чтобы клиент игнорировал устаревшие данные.</summary>
 public sealed record ServerMessage(
@@ -146,4 +314,5 @@ public sealed record ServerMessage(
     long ControlledEntityId = 0,
     RemoteShipState[]? RemoteShips = null,
     SectorId? ControlledSectorId = null,
-    SectorCoordinates? ControlledSectorCoordinates = null);
+    SectorCoordinates? ControlledSectorCoordinates = null,
+    SpatialBlockState[]? SpatialBlocks = null);
