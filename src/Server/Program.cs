@@ -3,10 +3,24 @@ using System.Net;
 using Engine;
 using GameShared.Content;
 using Starforge.Server.Networking;
+using Starforge.Server.World;
 using GameShared.World;
 
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
+
+FileSectorSnapshotStore? snapshotStore = null;
+if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SectorSaveKey.EnvironmentVariableName)))
+{
+    string dataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR")
+        ?? Path.Combine(AppContext.BaseDirectory, "data");
+    snapshotStore = FileSectorSnapshotStore.FromEnvironment(
+        Path.Combine(dataDirectory, "sectors"));
+}
+else
+{
+    Console.WriteLine($"Для persistence задайте {SectorSaveKey.EnvironmentVariableName} (32 байта в Base64).");
+}
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
 await using var networkServer = new TcpGameServer(
@@ -14,7 +28,8 @@ await using var networkServer = new TcpGameServer(
     7777,
     content,
     () => StarterShipFactory.Create(content.Blocks),
-    GalaxyRegistry.CreateDevelopmentRegistry());
+    GalaxyRegistry.CreateDevelopmentRegistry(),
+    snapshotStore);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
