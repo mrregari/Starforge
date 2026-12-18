@@ -555,7 +555,7 @@ static unsafe void Run(string[] args)
     var clock = Stopwatch.StartNew();
     double lastTime = 0;
     var drawList = new List<DrawItem>(4096);
-    var activeCursorMode = Glfw.Constants.GLFW_CURSOR_NORMAL;
+    bool rawMouseMotionSupported = Glfw.RawMotionSupported();
 
     while (!window.ShouldClose)
     {
@@ -569,12 +569,21 @@ static unsafe void Run(string[] args)
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
-        if (activeCursorMode != desiredCursorMode)
+
+        // Сверяемся с фактическим состоянием GLFW, а не только с локальным кешем.
+        // Это повторно захватывает указатель, если оконная система сбросила режим курсора.
+        if (window.GetInputMode(GlfwInputMode.Cursor) != desiredCursorMode)
         {
             window.SetInputMode(GlfwInputMode.Cursor, desiredCursorMode);
-            activeCursorMode = desiredCursorMode;
             input.ResetCursorDelta();
         }
+
+        int desiredRawMouseMotion = desiredCursorMode == Glfw.Constants.GLFW_CURSOR_DISABLED
+            && rawMouseMotionSupported
+                ? Glfw.Constants.GLFW_TRUE
+                : Glfw.Constants.GLFW_FALSE;
+        if (window.GetInputMode(GlfwInputMode.RawMouseMotion) != desiredRawMouseMotion)
+            window.SetInputMode(GlfwInputMode.RawMouseMotion, desiredRawMouseMotion);
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
 
