@@ -945,9 +945,9 @@ public sealed class ShipBuilderScene
                 return;
 
             var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
-            var sources = _selectedBlocks.ToArray();
-            _ghostPreviewValid = Ship.CanRotateBlocks(sources, pivot, _rotationAxis, 1);
-            foreach (var source in sources)
+            var rotateSources = _selectedBlocks.ToArray();
+            _ghostPreviewValid = Ship.CanRotateBlocks(rotateSources, pivot, _rotationAxis, 1);
+            foreach (var source in rotateSources)
             {
                 if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
                     continue;

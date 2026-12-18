@@ -121,6 +121,26 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Отправляет серверу атомарный поворот выбранной группы на четверть-обороты.</summary>
+    public bool SendRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        if (_shutdown.IsCancellationRequested || sources is null || sources.Count == 0 || sources.Count > 256)
+            return false;
+
+        var command = new ClientBlockRotateCommand(
+            NetworkMessageTypes.RotateBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            sources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            new BlockCell(pivot.X, pivot.Y, pivot.Z),
+            axis,
+            quarterTurns);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
     {

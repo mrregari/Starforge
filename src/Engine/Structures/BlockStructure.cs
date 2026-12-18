@@ -52,6 +52,7 @@ public class BlockStructure : SceneObject
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
+    private SubdivisionBudgetPool _subdivisionBudget;
 
     /// <param name="registry">Справочник типов блоков (из прототипов).</param>
     /// <param name="coreBlockId">Прототип ядра; по умолчанию берётся блок-ядро реестра.</param>
@@ -64,7 +65,7 @@ public class BlockStructure : SceneObject
         if (!float.IsFinite(minimumFragmentSize) || minimumFragmentSize <= 0f)
             throw new ArgumentOutOfRangeException(nameof(minimumFragmentSize));
         _minimumFragmentSize = minimumFragmentSize;
-        SubdivisionBudget = new SubdivisionBudgetPool(subdivisionBudgetCapacity);
+        _subdivisionBudget = new SubdivisionBudgetPool(subdivisionBudgetCapacity);
 
         var core = coreBlockId is null ? registry.DefaultCore : registry.Get(coreBlockId);
         if (!core.IsCore)
@@ -81,7 +82,7 @@ public class BlockStructure : SceneObject
     public BlockRegistry Registry { get; }
 
     /// <summary>Общий резерв подразделения всех блоков этой структуры.</summary>
-    public SubdivisionBudgetPool SubdivisionBudget { get; }
+    public SubdivisionBudgetPool SubdivisionBudget => _subdivisionBudget;
 
     public BlockWorld Grid { get; }
     public BlockSandbox Sandbox { get; }
@@ -662,8 +663,48 @@ public class BlockStructure : SceneObject
                 return false;
         }
 
+        // Copy parameter sets so the private builder and live ship never share mutable state.
+        var parameterCopies = new Dictionary<int, ParameterSet>(source._blockParameters.Count);
+        foreach (var (index, sourceParameters) in source._blockParameters)
+        {
+            var copy = new ParameterSet();
+            foreach (string name in sourceParameters.Names)
+                if (sourceParameters.TryGet(name, out ParameterValue value))
+                    copy.Set(name, value);
+            parameterCopies.Add(index, copy);
+        }
+
+        var adaptiveSnapshots = source._adaptiveBlocks
+            .ToDictionary(pair => pair.Key, pair => pair.Value.CaptureSnapshot());
+        int requiredSubdivisionBudget = adaptiveSnapshots.Values.Sum(snapshot => CountSplitNodes(snapshot.Root));
+        if (requiredSubdivisionBudget > SubdivisionBudget.Capacity)
+            return false;
+
+        // Validate snapshots before touching the destination's shared pool.
+        foreach (var (index, snapshot) in adaptiveSnapshots)
+        {
+            int x = index % Grid.SizeX;
+            int y = index / Grid.SizeX % Grid.SizeY;
+            int z = index / (Grid.SizeX * Grid.SizeY);
+            BlockDefinition? definition = Registry.Find(source.Grid.GetBlock(x, y, z).Id);
+            if (definition is null)
+                return false;
+
+            try
+            {
+                _ = AdaptiveVoxelBlock.RestoreSnapshot(
+                    snapshot,
+                    expectedMaterial: new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth));
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
         _blockParameters.Clear();
         _adaptiveBlocks.Clear();
+        _subdivisionBudget = new SubdivisionBudgetPool(SubdivisionBudget.Capacity);
         IsDestroyed = false;
 
         for (int z = 0; z < Grid.SizeZ; z++)
@@ -671,8 +712,32 @@ public class BlockStructure : SceneObject
         for (int x = 0; x < Grid.SizeX; x++)
             Grid.SetBlock(x, y, z, source.Grid.GetBlock(x, y, z));
 
+        foreach (var (index, parameters) in parameterCopies)
+            _blockParameters[index] = parameters;
+
+        foreach (var (index, snapshot) in adaptiveSnapshots)
+        {
+            int x = index % Grid.SizeX;
+            int y = index / Grid.SizeX % Grid.SizeY;
+            int z = index / (Grid.SizeX * Grid.SizeY);
+            BlockDefinition definition = Registry.Find(Grid.GetBlock(x, y, z).Id)!;
+            var material = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
+            _adaptiveBlocks[index] = AdaptiveVoxelBlock.RestoreSnapshot(snapshot, SubdivisionBudget, material);
+        }
+
         Recalculate();
         return Stats.DisconnectedCount == 0 && !Grid.GetBlock(Core.X, Core.Y, Core.Z).IsAir;
+    }
+
+    private static int CountSplitNodes(AdaptiveVoxelNodeSnapshot node)
+    {
+        if (node.Children is not { Length: > 0 } children)
+            return 0;
+
+        int count = 1;
+        foreach (AdaptiveVoxelNodeSnapshot child in children)
+            count += CountSplitNodes(child);
+        return count;
     }
 
     /// <summary>
