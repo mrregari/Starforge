@@ -1094,6 +1094,9 @@ public sealed class ShipBuilderScene
                 }
 
                 _selectedSpatialBlocks.Add(anchorId);
+                if (Ship.TryGetSpatialBlock(anchorId, out SpatialBlock selectedSpatial)
+                    && RegistryCanResize(selectedSpatial.Block.Id))
+                    _spatialPlacementDimensions = selectedSpatial.Geometry.Dimensions.Value;
                 Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
                 return;
             }
