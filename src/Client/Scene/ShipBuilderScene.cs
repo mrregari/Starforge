@@ -180,6 +180,11 @@ public sealed class ShipBuilderScene
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
 
+        // Сначала применяем сетевые сообщения: секторный переход присылает новый
+        // авторитетный EntitySnapshot. Затем синхронизируем блочную модель и камеру
+        // с уже обновлённым Transform, не оставляя кадр со старой позицией.
+        ApplyNetworkMessages();
+
         // Блочная модель следует за ECS-кораблём только в игровом пространстве.
         // В строительной комнате у корабля собственная локальная позиция (начало координат).
         if (Mode == ClientGameMode.Gameplay
@@ -193,8 +198,6 @@ public sealed class ShipBuilderScene
                 Ship.Transform.Rotation = state.Rotation.ToQuaternion();
             }
         }
-
-        ApplyNetworkMessages();
 
         if (input.ConsumeSectorTransition())
             RequestSectorTransition();
