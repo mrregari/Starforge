@@ -13,6 +13,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using Engine;
+using Engine.Rendering;
 using GameShared.Content;
 using Starforge.Client;
 using Starforge.Client.Networking;
@@ -232,6 +233,69 @@ static unsafe void Run(string[] args)
     indices.CopyTo(new Span<uint>((void*)indexAllocationInfo.PMappedData, indices.Length));
     allocator.FlushAllocation(indexAllocation, ByteSize.Zero, indicesSize);
     var indexCount = scene.CubeIndexCount;
+
+    // GPU-копии адаптивной геометрии обновляются только при изменении GeometryRevision структуры.
+    var adaptiveGpuMeshes = new Dictionary<int, (VkBuffer VertexBuffer, VmaAllocation VertexAllocation,
+        VkBuffer IndexBuffer, VmaAllocation IndexAllocation, int IndexCount, long Revision)>();
+
+    void UpdateAdaptiveGpuMesh(int meshId)
+    {
+        Mesh? mesh = scene.GetAdaptiveMesh(meshId, out long revision);
+        if (adaptiveGpuMeshes.TryGetValue(meshId, out var current) && current.Revision == revision)
+            return;
+
+        if (adaptiveGpuMeshes.Remove(meshId, out current))
+        {
+            allocator.DestroyBuffer(current.IndexBuffer, current.IndexAllocation);
+            allocator.DestroyBuffer(current.VertexBuffer, current.VertexAllocation);
+        }
+
+        if (mesh is null)
+            return;
+
+        ReadOnlySpan<MeshVertex> sourceVertices = mesh.Vertices.Span;
+        var gpuVertices = new Vertex[sourceVertices.Length];
+        for (int i = 0; i < sourceVertices.Length; i++)
+        {
+            MeshVertex vertex = sourceVertices[i];
+            gpuVertices[i] = new Vertex(
+                new float3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z),
+                new float3(vertex.Normal.X, vertex.Normal.Y, vertex.Normal.Z));
+        }
+
+        ReadOnlySpan<Vertex> adaptiveVertices = gpuVertices;
+        var adaptiveVertexSize = ByteSize.Of(adaptiveVertices);
+        allocator.CreateBuffer(
+            new VkBufferCreateInfo { Size = adaptiveVertexSize, Usage = VkBufferUsageFlags.VertexBufferBit },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit | VmaAllocationCreateFlags.MappedBit,
+            },
+            out var adaptiveVertexBuffer,
+            out var adaptiveVertexAllocation,
+            out var adaptiveVertexInfo);
+        adaptiveVertices.CopyTo(new Span<Vertex>((void*)adaptiveVertexInfo.PMappedData, adaptiveVertices.Length));
+        allocator.FlushAllocation(adaptiveVertexAllocation, ByteSize.Zero, adaptiveVertexSize);
+
+        ReadOnlySpan<uint> adaptiveIndices = mesh.Indices.Span;
+        var adaptiveIndexSize = ByteSize.Of(adaptiveIndices);
+        allocator.CreateBuffer(
+            new VkBufferCreateInfo { Size = adaptiveIndexSize, Usage = VkBufferUsageFlags.IndexBufferBit },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit | VmaAllocationCreateFlags.MappedBit,
+            },
+            out var adaptiveIndexBuffer,
+            out var adaptiveIndexAllocation,
+            out var adaptiveIndexInfo);
+        adaptiveIndices.CopyTo(new Span<uint>((void*)adaptiveIndexInfo.PMappedData, adaptiveIndices.Length));
+        allocator.FlushAllocation(adaptiveIndexAllocation, ByteSize.Zero, adaptiveIndexSize);
+
+        adaptiveGpuMeshes[meshId] = (adaptiveVertexBuffer, adaptiveVertexAllocation,
+            adaptiveIndexBuffer, adaptiveIndexAllocation, mesh.IndexCount, revision);
+    }
 
     // Создаём представление изображения для каждого изображения swapchain.
     var capabilities = physicalDevice.GetSurfaceCapabilitiesKHR(surface);
@@ -531,8 +595,11 @@ static unsafe void Run(string[] args)
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
 
+        // Дожидаемся предыдущего кадра до освобождения/замены GPU-буферов адаптивной геометрии.
         device.WaitForFence(frameFence, -1);
         device.ResetFences([frameFence]);
+        UpdateAdaptiveGpuMesh(1);
+        UpdateAdaptiveGpuMesh(2);
 
         // Размер окна нельзя менять, поэтому swapchain не пересоздаётся. ErrorOutOfDateKHR приводит к исключению, а
         // результат SuboptimalKHR игнорируется. Для изменяемого окна в обоих случаях нужно пересоздать swapchain.
@@ -598,19 +665,43 @@ static unsafe void Run(string[] args)
             }
         );
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        commandBuffer.BindVertexBuffers(0, [vertexBuffer], [new ByteSize64(0)]);
-        commandBuffer.BindIndexBuffer(indexBuffer, new ByteSize64(0), VkIndexType.UInt32);
+        int boundMeshId = -1;
 
-        // Каждый объект рисуется одним и тем же кубом, меняются только матрица и цвет в push constants.
+        // Кубы используют общий буфер; повреждённые структуры переключаются на свой объединённый mesh.
         foreach (var item in drawList)
         {
+            int meshId = item.MeshId;
+            int drawIndexCount;
+            if (meshId == 0)
+            {
+                if (boundMeshId != 0)
+                {
+                    commandBuffer.BindVertexBuffers(0, [vertexBuffer], [new ByteSize64(0)]);
+                    commandBuffer.BindIndexBuffer(indexBuffer, new ByteSize64(0), VkIndexType.UInt32);
+                    boundMeshId = 0;
+                }
+                drawIndexCount = indexCount;
+            }
+            else
+            {
+                if (!adaptiveGpuMeshes.TryGetValue(meshId, out var adaptive))
+                    continue;
+                if (boundMeshId != meshId)
+                {
+                    commandBuffer.BindVertexBuffers(0, [adaptive.VertexBuffer], [new ByteSize64(0)]);
+                    commandBuffer.BindIndexBuffer(adaptive.IndexBuffer, new ByteSize64(0), VkIndexType.UInt32);
+                    boundMeshId = meshId;
+                }
+                drawIndexCount = adaptive.IndexCount;
+            }
+
             commandBuffer.PushConstants(
                 pipelineLayout,
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 new ByteSize(0),
                 item
             );
-            commandBuffer.DrawIndexed(indexCount, 1, 0, 0, 0);
+            commandBuffer.DrawIndexed(drawIndexCount, 1, 0, 0, 0);
         }
 
         commandBuffer.EndRendering();
@@ -657,6 +748,12 @@ static unsafe void Run(string[] args)
     depthView.Dispose();
     depthImage.Dispose();
 
+    foreach (var adaptive in adaptiveGpuMeshes.Values)
+    {
+        allocator.DestroyBuffer(adaptive.IndexBuffer, adaptive.IndexAllocation);
+        allocator.DestroyBuffer(adaptive.VertexBuffer, adaptive.VertexAllocation);
+    }
+    adaptiveGpuMeshes.Clear();
     allocator.DestroyBuffer(indexBuffer, indexAllocation);
     allocator.DestroyBuffer(vertexBuffer, vertexAllocation);
     device.DestroyVmaAllocator(allocator);

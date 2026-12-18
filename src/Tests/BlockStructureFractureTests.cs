@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Prototypes;
+using Engine.Rendering;
 using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
@@ -192,6 +193,28 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(0, hit.Z);
         Assert.Equal(Vector3.UnitX, hit.Normal);
         Assert.InRange(hit.Distance, 2.49f, 2.51f);
+    }
+
+    [Fact]
+    public void GeometryRevision_ChangesWhenDamageChangesAdaptiveSurface()
+    {
+        var structure = CreateStructure(minimumFragmentSize: 0.5f);
+        long initialRevision = structure.GeometryRevision;
+
+        Assert.Equal(DamageOutcome.Damaged,
+            structure.DamageBlock(0, 0, 0, new Vector3(0.1f), 20f));
+
+        Assert.True(structure.GeometryRevision > initialRevision);
+        Mesh? mesh = AdaptiveVoxelMeshBuilder.BuildStructure(structure);
+        Assert.NotNull(mesh);
+        Assert.True(mesh!.VertexCount > 0);
+        Assert.True(mesh.IndexCount > 0);
+        Assert.All(mesh.Vertices.ToArray(), vertex =>
+        {
+            Assert.InRange(vertex.Position.X, 0f, 1f);
+            Assert.InRange(vertex.Position.Y, 0f, 1f);
+            Assert.InRange(vertex.Position.Z, 0f, 1f);
+        });
     }
 
 }

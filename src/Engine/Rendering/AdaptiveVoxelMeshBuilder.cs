@@ -129,4 +129,38 @@ public static class AdaptiveVoxelMeshBuilder
 
     private static void AddIfValid(List<Rect> list, Rect rect) { if (rect.IsValid) list.Add(rect); }
     private enum Face { PositiveX, NegativeX, PositiveY, NegativeY, PositiveZ, NegativeZ }
+    /// <summary>
+    /// Combines all adaptive cells of a structure into one local-space mesh. This keeps the renderer
+    /// from issuing one draw call per fragment or per damaged cell.
+    /// </summary>
+    public static Mesh? BuildStructure(Engine.Structures.BlockStructure structure)
+    {
+        ArgumentNullException.ThrowIfNull(structure);
+        var vertices = new List<MeshVertex>();
+        var indices = new List<uint>();
+        var grid = structure.Grid;
+
+        for (int z = 0; z < grid.SizeZ; z++)
+        for (int y = 0; y < grid.SizeY; y++)
+        for (int x = 0; x < grid.SizeX; x++)
+        {
+            if (!structure.TryGetAdaptiveBlock(x, y, z, out AdaptiveVoxelBlock adaptive))
+                continue;
+
+            Mesh? cellMesh = Build(adaptive);
+            if (cellMesh is null)
+                continue;
+
+            uint vertexOffset = (uint)vertices.Count;
+            Vector3 cellOffset = new(x, y, z);
+            foreach (MeshVertex vertex in cellMesh.Vertices.Span)
+                vertices.Add(vertex with { Position = vertex.Position + cellOffset });
+
+            foreach (uint index in cellMesh.Indices.Span)
+                indices.Add(vertexOffset + index);
+        }
+
+        return vertices.Count == 0 ? null : new Mesh(vertices, indices);
+    }
+
 }
