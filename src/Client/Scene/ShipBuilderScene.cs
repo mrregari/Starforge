@@ -63,6 +63,7 @@ public sealed class ShipBuilderScene
     private long _entityRevision = -1;
     private long _controlledEntityId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
+    private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private ShipControlState? _lastSentShipInput;
 
     private float _droneAngle;
@@ -317,6 +318,7 @@ public sealed class ShipBuilderScene
                 }
 
                 _networkEntities.Clear();
+                _remoteShipStates.Clear();
                 foreach (EntityTransformState state in message.Entities)
                 {
                     if (!state.IsValid)
@@ -325,6 +327,7 @@ public sealed class ShipBuilderScene
                     _networkEntities[state.EntityId] = new EntityTransformInterpolator(state);
                 }
 
+                ApplyRemoteShipSnapshots(message.RemoteShips, replaceAll: true);
                 _controlledEntityId = message.ControlledEntityId;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
@@ -346,7 +349,10 @@ public sealed class ShipBuilderScene
                 if (message.RemovedEntityIds is not null)
                 {
                     foreach (long entityId in message.RemovedEntityIds)
+                    {
                         _networkEntities.Remove(entityId);
+                        _remoteShipStates.Remove(entityId);
+                    }
                 }
 
                 if (message.Entities is not null)
@@ -368,6 +374,7 @@ public sealed class ShipBuilderScene
                     }
                 }
 
+                ApplyRemoteShipSnapshots(message.RemoteShips, replaceAll: false);
                 _entityRevision = message.EntityRevision;
                 continue;
             }
@@ -426,6 +433,33 @@ public sealed class ShipBuilderScene
         }
     }
 
+    private void ApplyRemoteShipSnapshots(RemoteShipState[]? snapshots, bool replaceAll)
+    {
+        if (replaceAll)
+            _remoteShipStates.Clear();
+        if (snapshots is null)
+            return;
+
+        foreach (RemoteShipState snapshot in snapshots)
+        {
+            if (snapshot.EntityId <= 0
+                || snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
+                || snapshot.Blocks is null || snapshot.Blocks.Length == 0
+                || snapshot.Blocks.Length > 4096
+                || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000)
+                continue;
+
+            bool valid = snapshot.Blocks.All(block =>
+                block.X >= 0 && block.X < snapshot.SizeX
+                && block.Y >= 0 && block.Y < snapshot.SizeY
+                && block.Z >= 0 && block.Z < snapshot.SizeZ
+                && block.BlockId != 0 && block.Health > 0
+                && _registry.Find(block.BlockId) is not null);
+            if (valid)
+                _remoteShipStates[snapshot.EntityId] = snapshot;
+        }
+    }
+
     /// <summary>Шаг симуляции с фиксированным интервалом.</summary>
     public void FixedUpdate(float stepSeconds)
     {
@@ -449,7 +483,7 @@ public sealed class ShipBuilderScene
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
 
-        // ECS-сущности игрового мира не попадают в личную строительную комнату.
+        // Чужие корабли получают настоящую блочную геометрию, а не один proxy-куб.
         if (Mode == ClientGameMode.Gameplay)
         foreach (EntityTransformInterpolator interpolator in _networkEntities.Values)
         {
@@ -457,23 +491,42 @@ public sealed class ShipBuilderScene
             if (state.EntityId == _controlledEntityId)
                 continue;
 
-            Vector3 proxyScale = state.Scale.ToVector3();
-            if (state.PrototypeId == "ship_scout")
-                proxyScale *= new Vector3(7f, 1f, 9f);
+            if (_remoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? remoteShip))
+            {
+                Matrix4x4 remoteTransform = Matrix4x4.CreateScale(state.Scale.ToVector3())
+                    * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
+                    * Matrix4x4.CreateTranslation(state.Position.ToVector3());
+                foreach (BlockState block in remoteShip.Blocks)
+                {
+                    BlockDefinition? definition = _registry.Find(block.BlockId);
+                    if (definition is null)
+                        continue;
 
-            var model = Matrix4x4.CreateScale(proxyScale)
+                    float health = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
+                    Vector3 color = definition.Color * (0.4f + 0.6f * health);
+                    Vector3 localPosition = new(
+                        block.X + 0.5f - remoteShip.SizeX * 0.5f,
+                        block.Y + 0.5f - remoteShip.SizeY * 0.5f,
+                        block.Z + 0.5f - remoteShip.SizeZ * 0.5f);
+                    Matrix4x4 model = Matrix4x4.CreateTranslation(localPosition) * remoteTransform;
+                    items.Add(new DrawItem
+                    {
+                        Mvp = model * viewProjection,
+                        Color = new Vector4(color, 1f),
+                        LightTint = new Vector4(LightDirection, 0.25f),
+                    });
+                }
+                continue;
+            }
+
+            // Резервный proxy для сущностей, для которых пока нет блочного снимка.
+            Matrix4x4 proxy = Matrix4x4.CreateScale(state.Scale.ToVector3() * new Vector3(2f, 1f, 2f))
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
-
-            // Пока передаётся только ECS Transform: чужие корабли отображаются упрощёнными proxy-блоками.
-            Vector4 color = state.PrototypeId == "ship_scout"
-                ? new Vector4(1f, 0.62f, 0.24f, 1f)
-                : new Vector4(0.2f, 0.75f, 1f, 1f);
-
             items.Add(new DrawItem
             {
-                Mvp = model * viewProjection,
-                Color = color,
+                Mvp = proxy * viewProjection,
+                Color = new Vector4(0.2f, 0.75f, 1f, 1f),
                 LightTint = new Vector4(LightDirection, 0.25f),
             });
         }
