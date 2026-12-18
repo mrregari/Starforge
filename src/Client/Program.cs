@@ -523,7 +523,7 @@ static unsafe void Run(string[] args)
                 // Простое освещение: один направленный свет плюс постоянная «подсветка» от окружения.
                 float diffuse = max(dot(normalize(vNormal), normalize(pc.lightTint.xyz)), 0.0);
                 vec3 lit = pc.color.rgb * (0.35 + 0.65 * diffuse);
-                outColor = vec4(mix(lit, vec3(1.0), pc.lightTint.w), 1.0);
+                outColor = vec4(mix(lit, vec3(1.0), pc.lightTint.w), pc.color.a);
             }
             """u8,
                     ShaderKind.FragmentShader
@@ -579,6 +579,27 @@ static unsafe void Run(string[] args)
             MultisampleState = Presets.Multisample.None,
             ColorBlendState = Presets.BlendState.BlendNone,
             DepthStencilState = Presets.DepthStencil.DepthTestWrite,
+            Layout = pipelineLayout,
+        },
+        null
+    );
+
+    // Прозрачный предпросмотр: тест глубины включён, запись глубины отключена,
+    // поэтому ghost не меняет глубину уже нарисованного корабля.
+    var ghostPipeline = device.CreateGraphicsPipeline(
+        VkPipelineCache.NullHandle,
+        new VkGraphicsPipelineCreateInfo
+        {
+            Next = &rendering,
+            StageCount = shaderStages.Count,
+            Stages = shaderStages,
+            VertexInputState = vertexInput,
+            InputAssemblyState = Presets.InputAssembly.TriangleList,
+            ViewportState = &viewportState,
+            RasterizationState = Presets.Rasterization.Fill.CullNone,
+            MultisampleState = Presets.Multisample.None,
+            ColorBlendState = Presets.BlendState.BlendColorAlpha,
+            DepthStencilState = Presets.DepthStencil.DepthTestNoWrite,
             Layout = pipelineLayout,
         },
         null
@@ -747,10 +768,21 @@ static unsafe void Run(string[] args)
             }
         );
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+        bool ghostPipelineBound = false;
         int boundMeshId = -1;
         foreach (var item in drawList)
         {
-            int meshId = item.MeshId;
+            bool isGhost = item.MeshId == -1;
+            if (isGhost != ghostPipelineBound)
+            {
+                commandBuffer.BindPipeline(
+                    VkPipelineBindPoint.Graphics,
+                    isGhost ? ghostPipeline : pipeline);
+                ghostPipelineBound = isGhost;
+                boundMeshId = -1;
+            }
+
+            int meshId = isGhost ? 0 : item.MeshId;
             int drawIndexCount;
             if (meshId == 0)
             {
@@ -852,6 +884,7 @@ static unsafe void Run(string[] args)
     foreach (var semaphore in renderFinished)
         device.DestroySemaphore(semaphore, null);
     device.DestroyCommandPool(commandPool, null);
+    device.DestroyPipeline(ghostPipeline, null);
     device.DestroyPipeline(pipeline, null);
     device.DestroyPipelineLayout(pipelineLayout, null);
     foreach (var imageView in imageViews)

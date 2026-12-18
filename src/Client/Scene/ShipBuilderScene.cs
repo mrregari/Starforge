@@ -16,6 +16,21 @@ using GameShared.World;
 
 namespace Starforge.Client;
 
+/// <summary>Активный инструмент личной верфи.</summary>
+public enum ShipBuilderTool
+{
+    /// <summary>Устанавливает выбранный блок на грань под курсором.</summary>
+    Place,
+    /// <summary>Выделяет блок; Shift выделяет связанную группу, Ctrl добавляет/снимает.</summary>
+    Select,
+    /// <summary>Удаляет выделение или блок под курсором.</summary>
+    Remove,
+    /// <summary>Выделяет блок/группу и помещает её в буфер копирования.</summary>
+    Copy,
+    /// <summary>Переносит выделенную группу на выбранную грань.</summary>
+    Move,
+}
+
 /// <summary>
 /// Данные одного вызова отрисовки. Передаются шейдеру через push constants, размер ровно 96 байт.
 /// </summary>
@@ -81,6 +96,8 @@ public sealed class ShipBuilderScene
     private Vector3 _interactionRayOrigin;
     private Vector3 _interactionRayDirection = -Vector3.UnitZ;
     private readonly HashSet<(int X, int Y, int Z)> _selectedBlocks = [];
+    private readonly List<(int X, int Y, int Z, ushort BlockId)> _ghostPreview = [];
+    private bool _ghostPreviewValid;
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
 
@@ -118,6 +135,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
@@ -141,6 +159,16 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count;
     public bool HasClipboard => _clipboard is { Length: > 0 };
+    public int GhostPreviewCount => _ghostPreview.Count;
+    public bool GhostPreviewValid => _ghostPreview.Count > 0 && _ghostPreviewValid;
+
+    public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
+
+    public void SetBuilderTool(ShipBuilderTool tool)
+    {
+        if (Enum.IsDefined(tool))
+            ActiveTool = tool;
+    }
 
     public void SelectBlock(BlockDefinition definition)
     {
@@ -306,6 +334,7 @@ public sealed class ShipBuilderScene
         // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
+        UpdateGhostPreview(uiWantsMouse);
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
         if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
@@ -325,20 +354,48 @@ public sealed class ShipBuilderScene
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
-        bool placeClicked = Mode == ClientGameMode.Builder && input.ConsumePlaceClick();
-        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked && _targetStructure == Ship)
+        bool placeClicked = input.ConsumePlaceClick(out bool placeSelectGroup, out bool placeAddToSelection);
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked)
         {
-            if (_networkClient is not null)
-                _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
-            else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
-                PrintStats();
+            switch (ActiveTool)
+            {
+                case ShipBuilderTool.Place:
+                    if (_targetStructure == Ship)
+                    {
+                        if (_networkClient is not null)
+                            _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
+                        else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
+                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
+                            PrintStats();
+                    }
+                    break;
+
+                case ShipBuilderTool.Select:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    break;
+
+                case ShipBuilderTool.Remove:
+                    // Если выделение уже есть, удаляем его целиком. Иначе удаляем блок под курсором.
+                    if (_selectedBlocks.Count == 0)
+                        SelectTarget(placeSelectGroup, placeAddToSelection);
+                    RemoveSelection();
+                    break;
+
+                case ShipBuilderTool.Copy:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    CopySelection();
+                    break;
+
+                case ShipBuilderTool.Move:
+                    MoveSelection();
+                    break;
+            }
         }
 
         // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
         if (Mode == ClientGameMode.Gameplay)
         {
-            bool fire = input.ConsumePlaceClick() | input.ConsumeFire();
+            bool fire = placeClicked | input.ConsumeFire();
             if (fire)
                 Fire();
         }
@@ -635,6 +692,9 @@ public sealed class ShipBuilderScene
             });
         }
 
+        if (Mode == ClientGameMode.Builder)
+            AddGhostPreview(viewProjection, items);
+
         // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
         if (Mode == ClientGameMode.Gameplay)
         {
@@ -853,6 +913,112 @@ public sealed class ShipBuilderScene
         Console.WriteLine(_clipboard.Length == 0
             ? "В буфере нет копируемых блоков (ядро корабля копировать нельзя)."
             : $"Скопировано блоков: {_clipboard.Length}. Наведи прицел на грань и нажми Ctrl+V.");
+    }
+
+    private void UpdateGhostPreview(bool uiWantsMouse)
+    {
+        _ghostPreview.Clear();
+        _ghostPreviewValid = false;
+        if (Mode != ClientGameMode.Builder || uiWantsMouse || _targetStructure != Ship)
+            return;
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+
+        if (ActiveTool == ShipBuilderTool.Place)
+        {
+            _ghostPreviewValid = Ship.CanPlaceBlockAt(targetX, targetY, targetZ, SelectedBlock.Id);
+            _ghostPreview.Add((targetX, targetY, targetZ, SelectedBlock.Id));
+            return;
+        }
+
+        if (ActiveTool != ShipBuilderTool.Move || _selectedBlocks.Count == 0)
+            return;
+
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            return;
+
+        var sources = _selectedBlocks.ToArray();
+        _ghostPreviewValid = Ship.CanMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        foreach (var source in sources)
+        {
+            Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+            if (!block.IsAir)
+                _ghostPreview.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ, block.Id));
+        }
+    }
+
+    private void AddGhostPreview(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (_ghostPreview.Count == 0)
+            return;
+
+        Vector3 color = _ghostPreviewValid
+            ? new Vector3(0.18f, 0.95f, 0.42f)
+            : new Vector3(1f, 0.16f, 0.12f);
+        Matrix4x4 structureMatrix = Ship.WorldMatrix;
+        foreach (var ghost in _ghostPreview)
+        {
+            Matrix4x4 model = Matrix4x4.CreateTranslation(Ship.CellToLocal(ghost.X, ghost.Y, ghost.Z))
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(color, 0.34f),
+                LightTint = new Vector4(LightDirection, 0.12f),
+                MeshId = -1,
+            });
+        }
+    }
+
+    private void MoveSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
+            return;
+        }
+
+        if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+        {
+            Console.WriteLine("Для переноса наведи курсор на грань корабля.");
+            return;
+        }
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+        var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+        int deltaX = targetX - anchor.X;
+        int deltaY = targetY - anchor.Y;
+        int deltaZ = targetZ - anchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+        {
+            Console.WriteLine("Группа уже находится в выбранной позиции.");
+            return;
+        }
+
+        var sources = _selectedBlocks.ToArray();
+        bool queued = _networkClient is not null
+            ? _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ)
+            : Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+
+        if (queued)
+        {
+            _selectedBlocks.Clear();
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine($"Перенос группы отправлен: {sources.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ}).");
+        }
+        else
+        {
+            Console.WriteLine("Перенос отклонён: проверь свободное место и соединение всей конструкции с ядром.");
+        }
     }
 
     private void RemoveSelection()

@@ -27,6 +27,8 @@ public sealed class InputState
 
     private bool _rightMouseDown;
     private bool _placeClicked;
+    private bool _placeConnectedGroup;
+    private bool _placeAddToSelection;
     private bool _selectClicked;
     private bool _selectConnectedGroup;
     private bool _addToSelection;
@@ -91,7 +93,12 @@ public sealed class InputState
             return;
 
         if (button == GlfwMouseButton.Left)
+        {
             _placeClicked = true;
+            // Модификаторы фиксируются в момент клика, как и для средней кнопки.
+            _placeConnectedGroup = IsShiftDown();
+            _placeAddToSelection = IsControlDown();
+        }
         else if (button == GlfwMouseButton.Middle)
         {
             _selectClicked = true;
@@ -216,10 +223,14 @@ public sealed class InputState
         return result;
     }
 
-    public bool ConsumePlaceClick()
+    public bool ConsumePlaceClick(out bool selectConnectedGroup, out bool addToSelection)
     {
         bool result = _placeClicked;
+        selectConnectedGroup = result && _placeConnectedGroup;
+        addToSelection = result && _placeAddToSelection;
         _placeClicked = false;
+        _placeConnectedGroup = false;
+        _placeAddToSelection = false;
         return result;
     }
 

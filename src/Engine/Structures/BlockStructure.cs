@@ -105,6 +105,24 @@ public class BlockStructure : SceneObject
     /// <summary>Связан ли блок цепочкой соседних блоков с мостиком.</summary>
     public bool IsConnected(int x, int y, int z) => Grid.IsInside(x, y, z) && _connected[Index(x, y, z)];
 
+    /// <summary>Проверяет одиночное размещение блока без изменения структуры.</summary>
+    public bool CanPlaceBlockAt(int x, int y, int z, ushort blockId)
+    {
+        if (IsDestroyed || !Grid.IsInside(x, y, z) || !Grid.GetBlock(x, y, z).IsAir)
+            return false;
+
+        BlockDefinition? definition = Registry.Find(blockId);
+        if (definition is null || !definition.Buildable)
+            return false;
+
+        return (Grid.IsInside(x + 1, y, z) && IsConnected(x + 1, y, z))
+            || (Grid.IsInside(x - 1, y, z) && IsConnected(x - 1, y, z))
+            || (Grid.IsInside(x, y + 1, z) && IsConnected(x, y + 1, z))
+            || (Grid.IsInside(x, y - 1, z) && IsConnected(x, y - 1, z))
+            || (Grid.IsInside(x, y, z + 1) && IsConnected(x, y, z + 1))
+            || (Grid.IsInside(x, y, z - 1) && IsConnected(x, y, z - 1));
+    }
+
     /// <summary>
     /// Ставит блок заданного типа в ячейку (заменяя то, что там было) с полным здоровьем этого типа.
     /// Используется для начальной компоновки. Сводка пересчитывается сразу.
@@ -185,6 +203,165 @@ public class BlockStructure : SceneObject
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Проверяет перенос группы без мутации сетки: учитывает исходные/целевые ячейки
+    /// и проверяет связность всей конструкции от ядра.
+    /// </summary>
+    public bool CanMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (IsDestroyed || Stats.DisconnectedCount != 0 || sources.Count == 0
+            || sources.Count > MaximumBatchPlacementCount
+            || (deltaX == 0 && deltaY == 0 && deltaZ == 0))
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z) || source == Core
+                || !sourceSet.Add(source) || Grid.GetBlock(source.X, source.Y, source.Z).IsAir)
+                return false;
+
+            long x = (long)source.X + deltaX;
+            long y = (long)source.Y + deltaY;
+            long z = (long)source.Z + deltaZ;
+            if (x < 0 || x >= Grid.SizeX || y < 0 || y >= Grid.SizeY || z < 0 || z >= Grid.SizeZ)
+                return false;
+            destinationSet.Add(((int)x, (int)y, (int)z));
+        }
+
+        if (destinationSet.Count != sources.Count)
+            return false;
+
+        foreach (var destination in destinationSet)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir && !sourceSet.Contains(destination))
+                return false;
+
+        bool IsOccupiedAfterMove(int x, int y, int z)
+        {
+            var cell = (x, y, z);
+            if (destinationSet.Contains(cell)) return true;
+            if (sourceSet.Contains(cell)) return false;
+            return !Grid.GetBlock(x, y, z).IsAir;
+        }
+
+        var visited = new HashSet<(int X, int Y, int Z)> { Core };
+        var pending = new Queue<(int X, int Y, int Z)>();
+        pending.Enqueue(Core);
+        while (pending.Count > 0)
+        {
+            var current = pending.Dequeue();
+            foreach (var offset in Neighbors)
+            {
+                var next = (current.X + offset.X, current.Y + offset.Y, current.Z + offset.Z);
+                if (!Grid.IsInside(next.Item1, next.Item2, next.Item3) || visited.Contains(next)
+                    || !IsOccupiedAfterMove(next.Item1, next.Item2, next.Item3))
+                    continue;
+                visited.Add(next);
+                pending.Enqueue(next);
+            }
+        }
+
+        return visited.Count == Stats.BlockCount;
+    }
+
+    /// <summary>
+    /// Перемещает группу блоков как одну транзакцию. Сохраняет здоровье, параметры и деревья урона.
+    /// Если после переноса хотя бы один блок отсоединяется от ядра, исходная структура восстанавливается.
+    /// </summary>
+    public bool TryMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (!CanMoveBlocks(sources, deltaX, deltaY, deltaZ))
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        var moves = new List<(
+            int SourceX, int SourceY, int SourceZ,
+            int DestinationX, int DestinationY, int DestinationZ,
+            int SourceIndex, int DestinationIndex,
+            Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive)>(sources.Count);
+
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z)
+                || !sourceSet.Add(source)
+                || source == Core)
+                return false;
+
+            Block block = Grid.GetBlock(source.X, source.Y, source.Z);
+            if (block.IsAir)
+                return false;
+
+            int targetX = source.X + deltaX;
+            int targetY = source.Y + deltaY;
+            int targetZ = source.Z + deltaZ;
+            if (!Grid.IsInside(targetX, targetY, targetZ)
+                || !destinationSet.Add((targetX, targetY, targetZ)))
+                return false;
+
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            int destinationIndex = Index(targetX, targetY, targetZ);
+            _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+            _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+            moves.Add((
+                source.X, source.Y, source.Z,
+                targetX, targetY, targetZ,
+                sourceIndex, destinationIndex,
+                block, parameters, adaptive));
+        }
+
+        // Целевые ячейки могут пересекаться с исходной группой, но не с посторонними блоками.
+        foreach (var move in moves)
+        {
+            Block target = Grid.GetBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            if (!target.IsAir && !sourceSet.Contains((move.DestinationX, move.DestinationY, move.DestinationZ)))
+                return false;
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+            _blockParameters.Remove(move.SourceIndex);
+            _adaptiveBlocks.Remove(move.SourceIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.DestinationIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        if (Stats.DisconnectedCount == 0)
+            return true;
+
+        // Откат выполняется целиком: сначала очищаем назначения, затем восстанавливаем источники.
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            _blockParameters.Remove(move.DestinationIndex);
+            _adaptiveBlocks.Remove(move.DestinationIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.SourceX, move.SourceY, move.SourceZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.SourceIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        return false;
     }
 
     /// <summary>
