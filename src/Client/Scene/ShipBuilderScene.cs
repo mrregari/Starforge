@@ -307,7 +307,7 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
-                if (!message.Accepted && _pendingModeChange.HasValue)
+                if (!message.Accepted && message.RequestId == 0 && _pendingModeChange.HasValue)
                 {
                     _pendingModeChange = null;
                     Console.WriteLine($"Переключение пространства отклонено: {message.Message}");
