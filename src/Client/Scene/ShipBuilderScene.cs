@@ -154,15 +154,19 @@ public sealed class ShipBuilderScene
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
 
-        // Блочная модель корабля следует за авторитетной ECS-сущностью в игровом режиме.
-        foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+        // Блочная модель следует за ECS-кораблём только в игровом пространстве.
+        // В строительной комнате у корабля собственная локальная позиция (начало координат).
+        if (Mode == ClientGameMode.Gameplay)
         {
-            if (entity.Current.PrototypeId != "ship_scout")
-                continue;
+            foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+            {
+                if (entity.Current.PrototypeId != "ship_scout")
+                    continue;
 
-            Ship.Transform.Position = entity.Current.Position.ToVector3();
-            Ship.Transform.Rotation = entity.Current.Rotation.ToQuaternion();
-            break;
+                Ship.Transform.Position = entity.Current.Position.ToVector3();
+                Ship.Transform.Rotation = entity.Current.Rotation.ToQuaternion();
+                break;
+            }
         }
 
         ApplyNetworkMessages();
@@ -729,6 +733,11 @@ public sealed class ShipBuilderScene
             return;
 
         Mode = mode;
+        if (mode == ClientGameMode.Builder)
+        {
+            Ship.Transform.Position = Vector3.Zero;
+            Ship.Transform.Rotation = Quaternion.Identity;
+        }
         _selectedBlocks.Clear();
         _clipboard = null;
         _targetStructure = null;
