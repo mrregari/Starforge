@@ -457,11 +457,15 @@ public sealed class ShipBuilderScene
             if (state.EntityId == _controlledEntityId)
                 continue;
 
-            var model = Matrix4x4.CreateScale(state.Scale.ToVector3())
+            Vector3 proxyScale = state.Scale.ToVector3();
+            if (state.PrototypeId == "ship_scout")
+                proxyScale *= new Vector3(7f, 1f, 9f);
+
+            var model = Matrix4x4.CreateScale(proxyScale)
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
 
-            // Пока передаётся только ECS Transform: чужие корабли отображаются простыми прокси-кубами.
+            // Пока передаётся только ECS Transform: чужие корабли отображаются упрощёнными proxy-блоками.
             Vector4 color = state.PrototypeId == "ship_scout"
                 ? new Vector4(1f, 0.62f, 0.24f, 1f)
                 : new Vector4(0.2f, 0.75f, 1f, 1f);
