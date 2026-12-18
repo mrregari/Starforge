@@ -6,6 +6,8 @@
 using System.Diagnostics;
 using Brutal;
 using Brutal.GlfwApi;
+using Brutal.ImGuiApi;
+using Brutal.ImGuiApi.Backends;
 using Brutal.Numerics;
 using Brutal.ShaderCApi;
 using Brutal.Strings;
@@ -341,6 +343,87 @@ static unsafe void Run(string[] args)
             },
             null
         );
+
+    // Dear ImGui рисуется отдельным совместимым render pass поверх динамического Vulkan-рендера сцены.
+    VkAttachmentDescription imguiColorAttachment = new()
+    {
+        Format = format,
+        Samples = VkSampleCountFlags._1Bit,
+        LoadOp = VkAttachmentLoadOp.Load,
+        StoreOp = VkAttachmentStoreOp.Store,
+        StencilLoadOp = VkAttachmentLoadOp.DontCare,
+        StencilStoreOp = VkAttachmentStoreOp.DontCare,
+        InitialLayout = VkImageLayout.ColorAttachmentOptimal,
+        FinalLayout = VkImageLayout.ColorAttachmentOptimal,
+    };
+    VkAttachmentReference imguiColorReference = new()
+    {
+        Attachment = 0,
+        Layout = VkImageLayout.ColorAttachmentOptimal,
+    };
+    VkSubpassDescription imguiSubpass = new()
+    {
+        PipelineBindPoint = VkPipelineBindPoint.Graphics,
+        ColorAttachmentCount = 1,
+        ColorAttachments = &imguiColorReference,
+    };
+    VkSubpassDependency imguiDependency = new()
+    {
+        SrcSubpass = VK.SUBPASS_EXTERNAL,
+        DstSubpass = 0,
+        SrcStageMask = VkPipelineStageFlags.ColorAttachmentOutputBit,
+        DstStageMask = VkPipelineStageFlags.ColorAttachmentOutputBit,
+        SrcAccessMask = VkAccessFlags.ColorAttachmentWriteBit,
+        DstAccessMask = VkAccessFlags.ColorAttachmentReadBit | VkAccessFlags.ColorAttachmentWriteBit,
+        DependencyFlags = VkDependencyFlags.None,
+    };
+    var imguiRenderPass = device.CreateRenderPass(
+        new VkRenderPassCreateInfo
+        {
+            AttachmentCount = 1,
+            Attachments = &imguiColorAttachment,
+            SubpassCount = 1,
+            Subpasses = &imguiSubpass,
+            DependencyCount = 1,
+            Dependencies = &imguiDependency,
+        },
+        null
+    );
+
+    var imguiFramebuffers = new VkFramebuffer[imageViews.Length];
+    for (int i = 0; i < imageViews.Length; i++)
+    {
+        VkImageView attachment = imageViews[i];
+        imguiFramebuffers[i] = device.CreateFramebuffer(
+            new VkFramebufferCreateInfo
+            {
+                RenderPass = imguiRenderPass,
+                AttachmentCount = 1,
+                Attachments = &attachment,
+                Width = extent.Width,
+                Height = extent.Height,
+                Layers = 1,
+            },
+            null
+        );
+    }
+
+    var imguiContext = ImGui.CreateContext();
+    ImGui.GetIO().IniFilename = null;
+    var imguiGlfwBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
+    var imguiVulkanBackend = new VulkanBackend(
+        new VulkanBackend.CreateInfo
+        {
+            Device = device,
+            GraphicsQueue = queue,
+            RenderPass = imguiRenderPass,
+            SubPass = 0,
+            MinImageCount = (int)imageCount,
+            ImageCount = images.Length,
+            SampleCount = VkSampleCountFlags._1Bit,
+            DescriptorPoolSize = 1000,
+        }
+    );
     // Создаём отдельное изображение для хранения глубины каждого пикселя.
     var depthFormat = VkFormat.D32SFloat;
 
@@ -561,11 +644,17 @@ static unsafe void Run(string[] args)
     {
         Glfw.PollEvents();
 
+        imguiGlfwBackend.NewFrame();
+        imguiVulkanBackend.NewFrame();
+        ImGui.NewFrame();
+        ImString.SharedStorage.Reset();
+
         // Обновляем игру: ввод и камера каждый кадр, симуляция фиксированными шагами.
         var now = clock.Elapsed.TotalSeconds;
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
-        scene.Update(input, deltaSeconds, extent.Width, extent.Height);
+        bool uiWantsMouse = scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse;
+        scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse);
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
@@ -586,6 +675,8 @@ static unsafe void Run(string[] args)
             window.SetInputMode(GlfwInputMode.RawMouseMotion, desiredRawMouseMotion);
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
+        ShipBuilderUi.Draw(scene, extent.Width, extent.Height);
+        ImGui.Render();
 
         device.WaitForFence(frameFence, -1);
         device.ResetFences([frameFence]);
@@ -688,6 +779,21 @@ static unsafe void Run(string[] args)
 
         commandBuffer.EndRendering();
 
+        // UI использует тот же swapchain image и загружаемый цветовой attachment.
+        commandBuffer.BeginRenderPass(
+            new VkRenderPassBeginInfo
+            {
+                RenderPass = imguiRenderPass,
+                Framebuffer = imguiFramebuffers[imageIndex],
+                RenderArea = new VkRect2D(extent),
+                ClearValueCount = 0,
+                ClearValues = null,
+            },
+            VkSubpassContents.Inline
+        );
+        imguiVulkanBackend.RenderDrawData(ImGui.GetDrawData(), commandBuffer);
+        commandBuffer.EndRenderPass();
+
         // Перед показом на экране изображение переводится в раскладку «готово к показу».
         TransitionImage(
             image,
@@ -726,6 +832,12 @@ static unsafe void Run(string[] args)
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
     // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.
     device.WaitIdle();
+    imguiVulkanBackend.Dispose();
+    imguiGlfwBackend.Dispose();
+    ImGui.DestroyContext(imguiContext);
+    foreach (var framebuffer in imguiFramebuffers)
+        device.DestroyFramebuffer(framebuffer, null);
+    device.DestroyRenderPass(imguiRenderPass, null);
     // Сначала уничтожаем представление, затем само изображение.
     depthView.Dispose();
     depthImage.Dispose();

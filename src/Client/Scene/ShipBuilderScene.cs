@@ -138,6 +138,21 @@ public sealed class ShipBuilderScene
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
     public BlockDefinition SelectedBlock { get; private set; }
 
+    public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
+    public int SelectedBlockCount => _selectedBlocks.Count;
+    public bool HasClipboard => _clipboard is { Length: > 0 };
+
+    public void SelectBlock(BlockDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (definition.Buildable && _registry.Buildable.Contains(definition))
+            SelectedBlock = definition;
+    }
+
+    public void ClearSelection() => _selectedBlocks.Clear();
+
+    public void RequestModeChange(ClientGameMode mode) => SetMode(mode);
+
     public int CubeIndexCount => _cube.IndexCount;
 
     public Mesh? GetAdaptiveMesh(int meshId, out long revision)
@@ -177,7 +192,8 @@ public sealed class ShipBuilderScene
         InputState input,
         float deltaSeconds,
         float viewportWidth = 1280f,
-        float viewportHeight = 720f)
+        float viewportHeight = 720f,
+        bool uiWantsMouse = false)
     {
         if (input.ConsumeToggleMode())
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
@@ -230,8 +246,11 @@ public sealed class ShipBuilderScene
             Camera = _builderCamera;
             Camera.SetOrbitTarget(Ship.Transform.Position);
             var (mouseX, mouseY) = input.ConsumeOrbitDelta();
-            Camera.Rotate(mouseX, mouseY);
-            Camera.Zoom(input.ConsumeZoomDelta());
+            if (!uiWantsMouse)
+                Camera.Rotate(mouseX, mouseY);
+            float zoomDelta = input.ConsumeZoomDelta();
+            if (!uiWantsMouse)
+                Camera.Zoom(zoomDelta);
         }
         else
         {
@@ -289,7 +308,7 @@ public sealed class ShipBuilderScene
         FindTarget();
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
-        if (Mode == ClientGameMode.Builder && selectClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && selectClicked)
             SelectTarget(selectGroup, addToSelection);
 
         bool copyClicked = input.ConsumeCopySelection();
@@ -306,7 +325,8 @@ public sealed class ShipBuilderScene
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
-        if (Mode == ClientGameMode.Builder && input.ConsumePlaceClick() && _targetStructure == Ship)
+        bool placeClicked = Mode == ClientGameMode.Builder && input.ConsumePlaceClick();
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked && _targetStructure == Ship)
         {
             if (_networkClient is not null)
                 _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
