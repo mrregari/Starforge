@@ -50,6 +50,24 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void RejectedBuilderTransactionRollsBackPartialMutation()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement placement = MakePlacement(structure, new Vector3(1f, 0f, 0f));
+
+        bool accepted = structure.TryExecuteBuilderEdit(() =>
+        {
+            Assert.True(structure.TryPlaceSpatialBlocks([placement], out _));
+            return false;
+        });
+
+        Assert.False(accepted);
+        Assert.Equal(1, structure.SpatialBlockCount);
+        Assert.False(structure.CanUndoBuilderEdit);
+        Assert.False(structure.CanRedoBuilderEdit);
+    }
+
+    [Fact]
     public void BuilderHistoryUndoRedoRestoresSpatialGroupGeometry()
     {
         var structure = CreateStructure();
