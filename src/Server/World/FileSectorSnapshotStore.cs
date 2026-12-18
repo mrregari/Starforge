@@ -59,9 +59,10 @@ public sealed class FileSectorSnapshotStore : IDisposable
         SectorSnapshotService.Validate(snapshot);
 
         byte[] plaintext = SectorSnapshotBinaryCodec.Serialize(snapshot);
-        byte[] encryptedFile = Encrypt(snapshot.SectorId, plaintext);
+        byte[]? encryptedFile = null;
         try
         {
+            encryptedFile = Encrypt(snapshot.SectorId, plaintext);
             EnsurePrivateDirectory();
             string destination = GetPath(snapshot.SectorId);
             string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -86,7 +87,8 @@ public sealed class FileSectorSnapshotStore : IDisposable
         finally
         {
             CryptographicOperations.ZeroMemory(plaintext);
-            CryptographicOperations.ZeroMemory(encryptedFile);
+            if (encryptedFile is not null)
+                CryptographicOperations.ZeroMemory(encryptedFile);
         }
     }
 
@@ -154,15 +156,22 @@ public sealed class FileSectorSnapshotStore : IDisposable
             byte[] tag = new byte[TagSize];
             ReadOnlySpan<byte> nonce = header.AsSpan(28, NonceSize);
 
-            using (var aes = new AesGcm(key, TagSize))
-                aes.Encrypt(nonce, plaintext, ciphertext, tag, header);
+            try
+            {
+                using (var aes = new AesGcm(key, TagSize))
+                    aes.Encrypt(nonce, plaintext, ciphertext, tag, header);
 
-            var result = new byte[header.Length + ciphertext.Length + tag.Length];
-            header.CopyTo(result, 0);
-            ciphertext.CopyTo(result, header.Length);
-            tag.CopyTo(result, header.Length + ciphertext.Length);
-            CryptographicOperations.ZeroMemory(ciphertext);
-            return result;
+                var result = new byte[header.Length + ciphertext.Length + tag.Length];
+                header.CopyTo(result, 0);
+                ciphertext.CopyTo(result, header.Length);
+                tag.CopyTo(result, header.Length + ciphertext.Length);
+                return result;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(ciphertext);
+                CryptographicOperations.ZeroMemory(tag);
+            }
         }
         finally
         {
