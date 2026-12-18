@@ -126,6 +126,17 @@ public class BlockStructure : SceneObject
     /// <summary>Проверяет, представлен ли экземпляр старой ячейкой сетки.</summary>
     public bool IsLegacySpatialBlock(long instanceId) => _legacySpatialIds.Contains(instanceId);
 
+    /// <summary>Получает пространственную геометрию legacy-блока по координатам его ячейки.</summary>
+    public bool TryGetLegacySpatialBlock(int x, int y, int z, out SpatialBlock block)
+    {
+        block = default;
+        if (!Grid.IsInside(x, y, z))
+            return false;
+
+        long instanceId = _legacySpatialIdsByCell[Index(x, y, z)];
+        return instanceId != 0 && _spatialWorld.TryGet(instanceId, out block);
+    }
+
     /// <summary>Находит ближайший свободный OBB-блок; legacy-ячейки исключаются, чтобы не дублировать DDA/adaptive raycast.</summary>
     public bool RaycastSpatial(Vector3 worldOrigin, Vector3 worldDirection, float reach, out SpatialBlockRaycastHit hit)
     {

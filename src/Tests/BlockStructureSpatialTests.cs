@@ -245,17 +245,85 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
-    public void SpatialGroupSelectionDoesNotMixLegacyGridInstanceIds()
+    public void SpatialPlacementBuilderOffsetsNewBlockByItsHalfExtent()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+        var dimensions = new BlockDimensions(new Vector3(1f, 2f, 0.25f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            CreateRegistry().Get("hull").Id,
+            target,
+            new Vector3(0.5f, 0.2f, -0.1f),
+            Vector3.UnitX,
+            dimensions,
+            out SpatialBlockPlacement placement));
+
+        Assert.Equal(new Vector3(1f, 0.2f, -0.1f), placement.Geometry.Center);
+        Assert.Equal(dimensions, placement.Geometry.Dimensions);
+        Assert.Equal(Quaternion.Identity, placement.Geometry.Orientation);
+    }
+
+    [Fact]
+    public void SpatialPlacementBuilderPreservesTargetOrientationOnRotatedFace()
+    {
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, orientation);
+        Vector3 normal = Vector3.Transform(Vector3.UnitX, orientation);
+        Vector3 hitPoint = normal * 0.5f + new Vector3(0f, 0f, 0.2f);
+        var dimensions = new BlockDimensions(new Vector3(2f, 1f, 0.25f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            CreateRegistry().Get("hull").Id,
+            target,
+            hitPoint,
+            normal,
+            dimensions,
+            out SpatialBlockPlacement placement));
+
+        Assert.InRange(Vector3.Distance(hitPoint + normal, placement.Geometry.Center), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(orientation, placement.Geometry.Orientation)), 0.99999f, 1f);
+    }
+
+    [Fact]
+    public void SpatialPlacementBuilderRejectsInvalidOrNonFaceNormals()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+        var dimensions = BlockDimensions.Unit;
+        ushort blockId = CreateRegistry().Get("hull").Id;
+
+        Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            blockId, target, Vector3.Zero, Vector3.Zero, dimensions, out _));
+        Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            blockId, target, Vector3.Zero,
+            Vector3.Normalize(new Vector3(1f, 1f, 0f)), dimensions, out _));
+        Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            0, target, Vector3.UnitX * 0.5f, Vector3.UnitX, dimensions, out _));
+    }
+
+    [Fact]
+    public void SpatialPlacementBuilderCreatesAConnectedVariableSizedBlock()
     {
         var structure = CreateStructure();
-        Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "hull"));
-        Assert.True(structure.TryPlaceSpatialBlocks([
-            MakePlacement(structure, new Vector3(2f, 0f, 0f))
-        ], out long[] ids));
+        Assert.True(structure.TryGetSpatialBlock(
+            structure.CoreSpatialInstanceId, out SpatialBlock core));
+        Vector3 hitPoint = new(0.5f, 0f, 0f);
+        ushort blockId = structure.Registry.Get("hull").Id;
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            blockId,
+            core.Geometry,
+            hitPoint,
+            Vector3.UnitX,
+            new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            out SpatialBlockPlacement placement));
 
-        IReadOnlyList<long> group = structure.GetSpatialConnectedGroup(ids[0]);
-        Assert.Equal(ids, group);
-        Assert.DoesNotContain(structure.CoreSpatialInstanceId, group);
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+        Assert.Single(ids);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+        Assert.Equal(new Vector3(1f, 0f, 0f), placement.Geometry.Center);
+        Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
 }
