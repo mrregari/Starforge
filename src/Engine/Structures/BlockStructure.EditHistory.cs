@@ -137,7 +137,8 @@ public partial class BlockStructure
         return new BuilderEditSnapshot(
             Grid.SizeX, Grid.SizeY, Grid.SizeZ,
             gridBlocks.ToArray(), spatialBlocks, parameters.ToArray(), adaptive.ToArray(),
-            _subdivisionBudget.Capacity);
+            _subdivisionBudget.Capacity,
+            _subdivisionBudget.Consumed);
     }
 
     private bool TryApplyBuilderEditSnapshot(BuilderEditSnapshot snapshot)
@@ -198,6 +199,12 @@ public partial class BlockStructure
 
         var restoredBudget = new SubdivisionBudgetPool(snapshot.SubdivisionBudgetCapacity);
         _subdivisionBudget = restoredBudget;
+        int activeSplitNodes = snapshot.AdaptiveBlocks.Sum(state => CountSplitNodes(state.Snapshot.Root));
+        int detachedSplitNodes = snapshot.SubdivisionBudgetConsumed - activeSplitNodes;
+        if (detachedSplitNodes < 0
+            || (detachedSplitNodes > 0 && !restoredBudget.TryConsume(detachedSplitNodes)))
+            return false;
+
         foreach (BuilderAdaptiveState state in snapshot.AdaptiveBlocks)
         {
             if (!TryRestoreAdaptiveBlock(state.X, state.Y, state.Z, state.Snapshot))
@@ -229,5 +236,6 @@ public partial class BlockStructure
         SpatialBlock[] SpatialBlocks,
         BuilderParameterState[] Parameters,
         BuilderAdaptiveState[] AdaptiveBlocks,
-        int SubdivisionBudgetCapacity);
+        int SubdivisionBudgetCapacity,
+        int SubdivisionBudgetConsumed);
 }
