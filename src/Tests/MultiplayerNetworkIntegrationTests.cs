@@ -326,7 +326,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(moveResult.Accepted, moveResult.Message);
         ServerMessage moveDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         SpatialBlockState moved = Assert.Single(
-            moveDelta.SpatialBlocks!.Where(block => block.InstanceId == secondSpatialId));
+            moveDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
         Assert.Equal(0.5f, moved.CenterY, 4);
 
         await first.SendAsync(new ClientSpatialBlockTransformCommand(
@@ -343,7 +343,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(rotateResult.Accepted, rotateResult.Message);
         ServerMessage rotateDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         SpatialBlockState rotated = Assert.Single(
-            rotateDelta.SpatialBlocks!.Where(block => block.InstanceId == secondSpatialId));
+            rotateDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
         Assert.Equal(2f, rotated.CenterX, 4);
         Assert.Equal(1.25f, rotated.CenterY, 4);
 
