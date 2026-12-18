@@ -1,0 +1,282 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Engine.Structures;
+using GameShared.Content;
+using GameShared.Networking;
+using Starforge.Server.Networking;
+using Xunit;
+
+namespace Starforge.Tests;
+
+/// <summary>
+/// Real TCP integration coverage for the server protocol. These tests run the server
+/// in-process and use sockets, not mocked connections or the Vulkan client window.
+/// </summary>
+public sealed class MultiplayerNetworkIntegrationTests
+{
+    private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(5);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer first = await TestPeer.ConnectAsync(server);
+        await using TestPeer second = await TestPeer.ConnectAsync(server);
+
+        ServerMessage firstWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        Assert.Single(firstWorld.Blocks!);
+        Assert.Single(firstEntities.Entities!);
+        long firstEntityId = firstEntities.ControlledEntityId;
+        Assert.Contains(firstEntities.Entities!, entity => entity.EntityId == firstEntityId);
+
+        ServerMessage secondWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        Assert.Single(secondWorld.Blocks!);
+        Assert.Equal(2, secondEntities.Entities!.Length);
+        Assert.Contains(secondEntities.Entities, entity => entity.EntityId == firstEntityId);
+
+        long secondEntityId = secondEntities.ControlledEntityId;
+        Assert.NotEqual(firstEntityId, secondEntityId);
+        Assert.Equal(2, secondEntities.RemoteShips!.Length);
+
+        // The first player must learn about the second ship through a server delta.
+        ServerMessage joined = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
+        Assert.Equal(2, joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+
+        // Each session starts in its own Builder space. Editing it must not produce
+        // a WorldDelta or changed remote geometry for another player.
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        await second.SendAsync(new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 41,
+            Edits: [new BlockEdit(6, 4, 4, hullId)]));
+
+        ServerMessage editResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 41,
+            NetworkTimeout);
+        Assert.True(editResult.Accepted, editResult.Message);
+
+        ServerMessage privateDelta = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Contains(privateDelta.Blocks!, block =>
+            block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+
+        await Task.Delay(200);
+        Assert.Equal(0, first.PendingBytes);
+
+        // Leaving Builder publishes the validated layout. Only then does the peer
+        // receive the updated geometry for the second player's gameplay ship.
+        await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+
+        ServerMessage publishedWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        Assert.Equal(3, publishedWorld.Blocks!.Length);
+
+        ServerMessage publishResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage publishedGeometry = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShips?.Any(ship =>
+                    ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true,
+            NetworkTimeout);
+        Assert.Equal(3, publishedGeometry.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+
+        // Closing the second socket removes its network entity from the first player's
+        // interest set; the first player receives a despawn delta.
+        await second.DisposeAsync();
+        ServerMessage despawn = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemovedEntityIds?.Contains(secondEntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(secondEntityId, despawn.RemovedEntityIds!);
+    }
+
+    [Fact]
+    public async Task Handshake_RejectsIncompatibleProtocolAndContent()
+    {
+        await using RunningServer server = RunningServer.Start();
+
+        await using TestPeer wrongProtocol = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version + 1,
+            server.Content.Hash);
+        Assert.False(wrongProtocol.Handshake.Accepted);
+        Assert.Equal(NetworkProtocol.Version, wrongProtocol.Handshake.ProtocolVersion);
+
+        await using TestPeer wrongContent = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            "not-the-server-content-hash");
+        Assert.False(wrongContent.Handshake.Accepted);
+        Assert.Equal(NetworkProtocol.Version, wrongContent.Handshake.ProtocolVersion);
+        Assert.Equal(server.Content.Hash, wrongContent.Handshake.ContentHash);
+    }
+
+    private sealed class RunningServer : IAsyncDisposable
+    {
+        private readonly TcpGameServer _server;
+        private readonly CancellationTokenSource _simulationShutdown = new();
+        private readonly Task _simulationTask;
+
+        private RunningServer(GameContent content)
+        {
+            Content = content;
+            _server = new TcpGameServer(
+                IPAddress.Loopback,
+                0,
+                content,
+                () => CreateTestShip(content.Blocks));
+            _server.Start();
+            _simulationTask = Task.Run(RunSimulationAsync);
+        }
+
+        public GameContent Content { get; }
+        public IPEndPoint EndPoint => _server.LocalEndpoint;
+
+        public static RunningServer Start() => new(ContentLoader.Load());
+
+        private async Task RunSimulationAsync()
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1000d / 60d));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(_simulationShutdown.Token))
+                    _server.Update(1f / 60f);
+            }
+            catch (OperationCanceledException) when (_simulationShutdown.IsCancellationRequested)
+            {
+                // Normal test-server shutdown.
+            }
+        }
+
+        private static BlockStructure CreateTestShip(BlockRegistry registry)
+        {
+            var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
+            if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
+                throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
+
+            return ship;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _simulationShutdown.Cancel();
+            await _simulationTask;
+            await _server.DisposeAsync();
+            _simulationShutdown.Dispose();
+        }
+    }
+
+    private sealed class TestPeer : IAsyncDisposable
+    {
+        private readonly TcpClient _client;
+        private readonly StreamReader _reader;
+        private readonly StreamWriter _writer;
+
+        private TestPeer(
+            TcpClient client,
+            StreamReader reader,
+            StreamWriter writer,
+            ServerHandshakeResponse handshake)
+        {
+            _client = client;
+            _reader = reader;
+            _writer = writer;
+            Handshake = handshake;
+        }
+
+        public ServerHandshakeResponse Handshake { get; }
+        public int PendingBytes => _client.Available;
+
+        public static async Task<TestPeer> ConnectAsync(RunningServer server)
+        {
+            TestPeer peer = await OpenAsync(server, NetworkProtocol.Version, server.Content.Hash);
+            Assert.True(peer.Handshake.Accepted, peer.Handshake.Message);
+            return peer;
+        }
+
+        public static async Task<TestPeer> OpenAsync(
+            RunningServer server,
+            int protocolVersion,
+            string contentHash)
+        {
+            var client = new TcpClient { NoDelay = true };
+            try
+            {
+                await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
+                NetworkStream stream = client.GetStream();
+                var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+                var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+                {
+                    AutoFlush = true
+                };
+
+                var handshake = new ClientHandshake(protocolVersion, contentHash);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
+
+                using var timeout = new CancellationTokenSource(NetworkTimeout);
+                string? line = await reader.ReadLineAsync(timeout.Token);
+                if (line is null)
+                    throw new EndOfStreamException("Сервер закрыл соединение до ответа handshake.");
+
+                ServerHandshakeResponse response =
+                    JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
+                    ?? throw new InvalidDataException("Сервер прислал пустой ответ handshake.");
+
+                return new TestPeer(client, reader, writer, response);
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+
+        public async Task SendAsync<TMessage>(TMessage message)
+        {
+            string json = JsonSerializer.Serialize(message, JsonOptions);
+            await _writer.WriteLineAsync(json);
+        }
+
+        public Task<ServerMessage> ReadExpectedAsync(string type, TimeSpan timeout) =>
+            ReadUntilAsync(message => message.Type == type, timeout);
+
+        public async Task<ServerMessage> ReadUntilAsync(
+            Func<ServerMessage, bool> predicate,
+            TimeSpan timeout)
+        {
+            using var timeoutSource = new CancellationTokenSource(timeout);
+            while (true)
+            {
+                string? line = await _reader.ReadLineAsync(timeoutSource.Token);
+                if (line is null)
+                    throw new EndOfStreamException("Сервер закрыл соединение до ожидаемого сообщения.");
+
+                ServerMessage message = JsonSerializer.Deserialize<ServerMessage>(line, JsonOptions)
+                    ?? throw new InvalidDataException("Сервер прислал пустое сообщение.");
+
+                if (predicate(message))
+                    return message;
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _writer.Dispose();
+            _reader.Dispose();
+            _client.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
