@@ -269,7 +269,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         // A server-side overlap check must reject the command and must not emit a state delta.
         var overlappingPlacement = new SpatialBlockPlacementData(
             hullId,
-            CenterX: 3f, CenterY: 0f, CenterZ: 0f,
+            CenterX: 2.25f, CenterY: 0f, CenterZ: 0f,
             SizeX: 1f, SizeY: 1f, SizeZ: 0.25f,
             RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f);
         await first.SendAsync(new ClientSpatialBlockPlaceCommand(
