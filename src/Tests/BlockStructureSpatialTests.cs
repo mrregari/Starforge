@@ -390,4 +390,59 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
+    [Fact]
+    public void SpatialGroupMovePreservesGeometryAndRejectsOverlapOrDisconnection()
+    {
+        var structure = CreateStructure();
+        var support = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(
+                Vector3.UnitX,
+                new BlockDimensions(new Vector3(1f, 4f, 1f)),
+                Quaternion.Identity));
+        var root = MakePlacement(structure, new Vector3(2f, -0.5f, 0f));
+        var child = MakePlacement(structure, new Vector3(3f, -0.5f, 0f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support, root, child], out long[] ids));
+        long[] moving = [ids[1], ids[2]];
+
+        Vector3 offset = Vector3.UnitY;
+        Assert.True(structure.CanMoveSpatialBlocks(moving, offset));
+        Assert.True(structure.TryMoveSpatialBlocks(moving, offset));
+        Assert.True(structure.TryGetSpatialBlock(moving[0], out SpatialBlock movedRoot));
+        Assert.True(structure.TryGetSpatialBlock(moving[1], out SpatialBlock movedChild));
+        Assert.Equal(new Vector3(2f, 0.5f, 0f), movedRoot.Geometry.Center);
+        Assert.Equal(new Vector3(3f, 0.5f, 0f), movedChild.Geometry.Center);
+        Assert.Equal(BlockDimensions.Unit, movedRoot.Geometry.Dimensions);
+        Assert.True(structure.IsSpatialBlockConnected(moving[0]));
+        Assert.True(structure.IsSpatialBlockConnected(moving[1]));
+
+        Assert.False(structure.CanMoveSpatialBlocks(moving, -Vector3.UnitX));
+        Assert.False(structure.TryMoveSpatialBlocks(moving, -Vector3.UnitX));
+        Assert.Equal(new Vector3(2f, 0.5f, 0f),
+            Assert.IsType<SpatialBlock>(movedRoot).Geometry.Center);
+    }
+
+    [Fact]
+    public void SpatialGroupRotationMovesCentersAndRotatesOrientationsAtomically()
+    {
+        var structure = CreateStructure();
+        var first = MakePlacement(
+            structure, Vector3.UnitX, new Vector3(1f, 1f, 0.25f));
+        var second = MakePlacement(
+            structure, new Vector3(2f, 0f, 0f), new Vector3(1f, 1f, 0.25f));
+        Assert.True(structure.TryPlaceSpatialBlocks([first, second], out long[] ids));
+
+        Vector3 pivot = Vector3.UnitX;
+        Assert.True(structure.CanRotateSpatialBlocks(ids, pivot, BlockRotationAxis.Z, 1));
+        Assert.True(structure.TryRotateSpatialBlocks(ids, pivot, BlockRotationAxis.Z, 1));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock rotatedRoot));
+        Assert.True(structure.TryGetSpatialBlock(ids[1], out SpatialBlock rotatedChild));
+        Assert.Equal(pivot, rotatedRoot.Geometry.Center);
+        Assert.InRange(Vector3.Distance(new Vector3(1f, 1f, 0f), rotatedChild.Geometry.Center), 0f, 1e-5f);
+        Quaternion expected = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(expected, rotatedChild.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.All(ids, id => Assert.True(structure.IsSpatialBlockConnected(id)));
+    }
+
 }
