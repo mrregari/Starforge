@@ -182,4 +182,66 @@ public sealed class BlockStructureSpatialTests
         Assert.All(ids, id => Assert.False(structure.TryGetSpatialBlock(id, out _)));
         Assert.Equal(0, structure.SpatialBlockCount);
     }
+    [Fact]
+    public void SpatialRaycastFindsFreeformBlocksButSkipsLegacyGridProjection()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(1f, 0f, 0f), new Vector3(1f, 2f, 0.25f))
+        ], out long[] ids));
+
+        Assert.True(structure.RaycastSpatial(
+            new Vector3(4f, 0f, 0f), -Vector3.UnitX, 10f, out SpatialBlockRaycastHit hit));
+        Assert.Equal(ids[0], hit.Block.InstanceId);
+        Assert.Equal(1.5f, hit.Position.X, 4);
+        Assert.Equal(Vector3.UnitX, hit.Normal);
+
+        Assert.True(structure.TryGetSpatialBlock(structure.CoreSpatialInstanceId, out SpatialBlock core));
+        Assert.True(structure.IsLegacySpatialBlock(core.InstanceId));
+    }
+
+    [Fact]
+    public void SpatialGeometryCanResizeWithoutOverlappingOrBreakingConnectivity()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, new Vector3(1f, 0f, 0f), new Vector3(1f, 2f, 0.25f))
+        ], out long[] ids));
+
+        var resized = new BlockInstanceGeometry(
+            new Vector3(1.5f, 0f, 0f),
+            new BlockDimensions(new Vector3(2f, 2f, 0.25f)),
+            Quaternion.Identity);
+        Assert.True(structure.TrySetSpatialGeometry(ids[0], resized));
+        Assert.Equal(12f, structure.Stats.TotalMass, 4);
+        Assert.Equal(200, structure.Stats.MaxHealth);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+
+        var overlapping = new BlockInstanceGeometry(
+            new Vector3(1.25f, 0f, 0f),
+            new BlockDimensions(new Vector3(2f, 2f, 0.25f)),
+            Quaternion.Identity);
+        Assert.False(structure.TrySetSpatialGeometry(ids[0], overlapping));
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock current));
+        Assert.Equal(resized, current.Geometry);
+    }
+
+    [Fact]
+    public void SpatialGroupSelectionFollowsFaceContactsAndRemovalIsAtomic()
+    {
+        var structure = CreateStructure();
+        var placements = new[] {
+            MakePlacement(structure, new Vector3(1f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(2f, 0f, 0f)),
+            MakePlacement(structure, new Vector3(3f, 0f, 0f))
+        };
+        Assert.True(structure.TryPlaceSpatialBlocks(placements, out long[] ids));
+
+        Assert.Equal(ids.Order(), structure.GetSpatialConnectedGroup(ids[0]));
+        Assert.Equal(0, structure.RemoveSpatialBlocks([ids[0], ids[0]]));
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out _));
+        Assert.Equal(3, structure.RemoveSpatialBlocks(ids));
+        Assert.Equal(1, structure.SpatialBlockCount);
+    }
+
 }
