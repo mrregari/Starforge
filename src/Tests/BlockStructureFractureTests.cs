@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Prototypes;
+using Engine.Rendering;
 using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
@@ -232,6 +233,41 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
         Assert.Equal(14f, structure.Stats.TotalMass);
         Assert.Equal(300, structure.Stats.TotalHealth);
+    }
+
+    [Fact]
+    public void Raycast_PassesThroughDestroyedFragmentAndContinuesToNextGridCell()
+    {
+        var structure = CreateStructure(minimumFragmentSize: 0.5f);
+        Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(2, 0, 0, new Vector3(0.1f), 20f));
+        Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(2, 0, 0, new Vector3(0.9f, 0.1f, 0.1f), 20f));
+        Assert.True(structure.Raycast(new Vector3(4f, -0.4f, -0.4f), -Vector3.UnitX, 10f, out BlockRaycastHit hit));
+        Assert.Equal(1, hit.X); Assert.Equal(0, hit.Y); Assert.Equal(0, hit.Z); Assert.True(hit.Distance > 3f);
+    }
+
+    [Fact]
+    public void Raycast_HitsSurvivingAdaptiveFragmentInsideDamagedGridCell()
+    {
+        var structure = CreateStructure(minimumFragmentSize: 0.5f);
+        Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(2, 0, 0, new Vector3(0.1f), 20f));
+        Assert.True(structure.Raycast(new Vector3(4f, 0.4f, 0.4f), -Vector3.UnitX, 10f, out BlockRaycastHit hit));
+        Assert.Equal(2, hit.X); Assert.Equal(0, hit.Y); Assert.Equal(0, hit.Z);
+        Assert.Equal(Vector3.UnitX, hit.Normal); Assert.InRange(hit.Distance, 2.49f, 2.51f);
+    }
+
+    [Fact]
+    public void GeometryRevision_ChangesWhenDamageChangesAdaptiveSurface()
+    {
+        var structure = CreateStructure(minimumFragmentSize: 0.5f);
+        long initialRevision = structure.GeometryRevision;
+        Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(0, 0, 0, new Vector3(0.1f), 20f));
+        Assert.True(structure.GeometryRevision > initialRevision);
+        Mesh? mesh = AdaptiveVoxelMeshBuilder.BuildStructure(structure);
+        Assert.NotNull(mesh); Assert.True(mesh!.VertexCount > 0); Assert.True(mesh.IndexCount > 0);
+        Assert.All(mesh.Vertices.ToArray(), vertex =>
+        {
+            Assert.InRange(vertex.Position.X, 0f, 1f); Assert.InRange(vertex.Position.Y, 0f, 1f); Assert.InRange(vertex.Position.Z, 0f, 1f);
+        });
     }
 
 }

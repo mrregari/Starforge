@@ -29,6 +29,7 @@ public struct DrawItem
 
     /// <summary>XYZ: направление на свет в системе координат объекта. W: сила подсветки от 0 до 1.</summary>
     public Vector4 LightTint;
+    public int MeshId;
 }
 
 /// <summary>
@@ -63,6 +64,7 @@ public sealed class ShipBuilderScene
     private long _entityRevision = -1;
     private long _controlledEntityId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
+    private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private ShipControlState? _lastSentShipInput;
 
     private float _droneAngle;
@@ -129,6 +131,16 @@ public sealed class ShipBuilderScene
     public BlockDefinition SelectedBlock { get; private set; }
 
     public int CubeIndexCount => _cube.IndexCount;
+
+    public Mesh? GetAdaptiveMesh(int meshId, out long revision)
+    {
+        BlockStructure structure = meshId switch { 1 => Ship, 2 => Drone, _ => throw new ArgumentOutOfRangeException(nameof(meshId)) };
+        revision = structure.GeometryRevision;
+        if (_adaptiveMeshCache.TryGetValue(meshId, out var cached) && ReferenceEquals(cached.Structure, structure) && cached.Revision == revision) return cached.Mesh;
+        Mesh? mesh = AdaptiveVoxelMeshBuilder.BuildStructure(structure);
+        _adaptiveMeshCache[meshId] = (structure, revision, mesh);
+        return mesh;
+    }
 
     /// <summary>
     /// Геометрия куба для загрузки на видеокарту: вершины как последовательность
@@ -510,8 +522,9 @@ public sealed class ShipBuilderScene
         {
             var block = grid.GetBlock(x, y, z);
             var definition = _registry.Find(block.Id);
-            if (definition is null || IsFullyEnclosed(structure, x, y, z))
-                continue;
+            if (definition is null) continue;
+            if (structure.TryGetAdaptiveBlock(x, y, z, out _)) continue;
+            if (IsFullyEnclosed(structure, x, y, z)) continue;
 
             float healthFraction = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
@@ -531,6 +544,13 @@ public sealed class ShipBuilderScene
                 Color = new Vector4(blockColor, 1f),
                 LightTint = new Vector4(lightInStructure, tint),
             });
+        }
+
+        int meshId = structure == Ship ? 1 : structure == Drone ? 2 : 0;
+        if (meshId != 0 && GetAdaptiveMesh(meshId, out _) is not null)
+        {
+            var gridOrigin = Matrix4x4.CreateTranslation(-grid.SizeX * 0.5f, -grid.SizeY * 0.5f, -grid.SizeZ * 0.5f);
+            items.Add(new DrawItem { Mvp = gridOrigin * structureMatrix * viewProjection, Color = new Vector4(0.62f, 0.66f, 0.72f, 1f), LightTint = new Vector4(lightInStructure, 0.08f), MeshId = meshId });
         }
     }
 
