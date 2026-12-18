@@ -188,6 +188,106 @@ public class BlockStructure : SceneObject
     }
 
     /// <summary>
+    /// Перемещает группу блоков как одну транзакцию. Сохраняет здоровье, параметры и деревья урона.
+    /// Если после переноса хотя бы один блок отсоединяется от ядра, исходная структура восстанавливается.
+    /// </summary>
+    public bool TryMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (IsDestroyed || sources.Count == 0 || sources.Count > MaximumBatchPlacementCount
+            || (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            || deltaX < -Grid.SizeX || deltaX > Grid.SizeX
+            || deltaY < -Grid.SizeY || deltaY > Grid.SizeY
+            || deltaZ < -Grid.SizeZ || deltaZ > Grid.SizeZ)
+            return false;
+
+        var sourceSet = new HashSet<(int X, int Y, int Z)>();
+        var destinationSet = new HashSet<(int X, int Y, int Z)>();
+        var moves = new List<(
+            int SourceX, int SourceY, int SourceZ,
+            int DestinationX, int DestinationY, int DestinationZ,
+            int SourceIndex, int DestinationIndex,
+            Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive)>(sources.Count);
+
+        foreach (var source in sources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z)
+                || !sourceSet.Add(source)
+                || source == Core)
+                return false;
+
+            Block block = Grid.GetBlock(source.X, source.Y, source.Z);
+            if (block.IsAir)
+                return false;
+
+            int targetX = source.X + deltaX;
+            int targetY = source.Y + deltaY;
+            int targetZ = source.Z + deltaZ;
+            if (!Grid.IsInside(targetX, targetY, targetZ)
+                || !destinationSet.Add((targetX, targetY, targetZ)))
+                return false;
+
+            int sourceIndex = Index(source.X, source.Y, source.Z);
+            int destinationIndex = Index(targetX, targetY, targetZ);
+            _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+            _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+            moves.Add((
+                source.X, source.Y, source.Z,
+                targetX, targetY, targetZ,
+                sourceIndex, destinationIndex,
+                block, parameters, adaptive));
+        }
+
+        // Целевые ячейки могут пересекаться с исходной группой, но не с посторонними блоками.
+        foreach (var move in moves)
+        {
+            Block target = Grid.GetBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            if (!target.IsAir && !sourceSet.Contains((move.DestinationX, move.DestinationY, move.DestinationZ)))
+                return false;
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+            _blockParameters.Remove(move.SourceIndex);
+            _adaptiveBlocks.Remove(move.SourceIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.DestinationIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        if (Stats.DisconnectedCount == 0)
+            return true;
+
+        // Откат выполняется целиком: сначала очищаем назначения, затем восстанавливаем источники.
+        foreach (var move in moves)
+        {
+            Grid.RemoveBlock(move.DestinationX, move.DestinationY, move.DestinationZ);
+            _blockParameters.Remove(move.DestinationIndex);
+            _adaptiveBlocks.Remove(move.DestinationIndex);
+        }
+
+        foreach (var move in moves)
+        {
+            Grid.SetBlock(move.SourceX, move.SourceY, move.SourceZ, move.Block);
+            if (move.Parameters is not null)
+                _blockParameters[move.SourceIndex] = move.Parameters;
+            if (move.Adaptive is not null)
+                _adaptiveBlocks[move.SourceIndex] = move.Adaptive;
+        }
+
+        Recalculate();
+        return false;
+    }
+
+    /// <summary>
     /// Replaces this structure's block layout with a validated copy of another structure.
     /// Used when a player leaves the private builder and deploys their ship into gameplay.
     /// Adaptive damage trees and per-block editor parameters are intentionally not copied:

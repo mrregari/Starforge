@@ -27,6 +27,8 @@ public enum ShipBuilderTool
     Remove,
     /// <summary>Выделяет блок/группу и помещает её в буфер копирования.</summary>
     Copy,
+    /// <summary>Переносит выделенную группу на выбранную грань.</summary>
+    Move,
 }
 
 /// <summary>
@@ -131,6 +133,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — выбрать связанную группу; Ctrl + СКМ — добавить/снять блок или группу; Delete — удалить; Ctrl+C/Ctrl+V — копировать/вставить.");
+        Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
@@ -376,6 +379,10 @@ public sealed class ShipBuilderScene
                 case ShipBuilderTool.Copy:
                     SelectTarget(placeSelectGroup, placeAddToSelection);
                     CopySelection();
+                    break;
+
+                case ShipBuilderTool.Move:
+                    MoveSelection();
                     break;
             }
         }
@@ -898,6 +905,50 @@ public sealed class ShipBuilderScene
         Console.WriteLine(_clipboard.Length == 0
             ? "В буфере нет копируемых блоков (ядро корабля копировать нельзя)."
             : $"Скопировано блоков: {_clipboard.Length}. Наведи прицел на грань и нажми Ctrl+V.");
+    }
+
+    private void MoveSelection()
+    {
+        if (_selectedBlocks.Count == 0)
+        {
+            Console.WriteLine("Сначала выдели блок или группу инструментом Select.");
+            return;
+        }
+
+        if (_targetStructure != Ship || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+        {
+            Console.WriteLine("Для переноса наведи курсор на грань корабля.");
+            return;
+        }
+
+        int targetX = _target.X + (int)_target.Normal.X;
+        int targetY = _target.Y + (int)_target.Normal.Y;
+        int targetZ = _target.Z + (int)_target.Normal.Z;
+        int deltaX = targetX - _selectionAnchor.X;
+        int deltaY = targetY - _selectionAnchor.Y;
+        int deltaZ = targetZ - _selectionAnchor.Z;
+        if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+        {
+            Console.WriteLine("Группа уже находится в выбранной позиции.");
+            return;
+        }
+
+        var sources = _selectedBlocks.ToArray();
+        bool queued = _networkClient is not null
+            ? _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ)
+            : Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+
+        if (queued)
+        {
+            _selectedBlocks.Clear();
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine($"Перенос группы отправлен: {sources.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ}).");
+        }
+        else
+        {
+            Console.WriteLine("Перенос отклонён: проверь свободное место и соединение всей конструкции с ядром.");
+        }
     }
 
     private void RemoveSelection()

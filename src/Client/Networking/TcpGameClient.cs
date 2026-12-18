@@ -106,6 +106,20 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Запрашивает у сервера атомарный перенос выбранной группы блоков.</summary>
+    public bool SendMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    {
+        if (_shutdown.IsCancellationRequested || sources is null || sources.Count == 0 || sources.Count > 256)
+            return false;
+
+        var command = new ClientBlockMoveCommand(
+            NetworkMessageTypes.MoveBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            sources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            deltaX, deltaY, deltaZ);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
     {
