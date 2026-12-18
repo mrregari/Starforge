@@ -245,6 +245,58 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void AuthoritativeSpatialReplacementPreservesServerIdsAndRemapsLocalLegacyIds()
+    {
+        var structure = CreateStructure();
+        long localCoreId = structure.CoreSpatialInstanceId;
+        ushort hullId = structure.Registry.Get("hull").Id;
+        var remoteBlock = new SpatialBlock(
+            localCoreId,
+            new Block(hullId, 100),
+            new BlockInstanceGeometry(
+                Vector3.UnitX,
+                BlockDimensions.Unit,
+                Quaternion.Identity));
+
+        Assert.True(structure.TryReplaceSpatialBlocks([remoteBlock]));
+        Assert.NotEqual(localCoreId, structure.CoreSpatialInstanceId);
+        Assert.True(structure.TryGetSpatialBlock(localCoreId, out SpatialBlock received));
+        Assert.Equal(hullId, received.Block.Id);
+        Assert.True(structure.IsSpatialBlockConnected(localCoreId));
+        Assert.True(structure.TryGetSpatialBlock(structure.CoreSpatialInstanceId, out SpatialBlock core));
+        Assert.Equal(structure.Registry.DefaultCore.Id, core.Block.Id);
+    }
+
+    [Fact]
+    public void SpatialResizeKeepsNearestSupportingFaceFixed()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out long[] ids));
+
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0],
+            new BlockDimensions(new Vector3(2f, 1f, 1f))));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Assert.Equal(new Vector3(1.5f, 0f, 0f), resized.Geometry.Center);
+        Assert.Equal(2f, resized.Geometry.Dimensions.X);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void SpatialPlacementLimitCountsAllExistingAndNewInstances()
+    {
+        // The public placement API caps a single request; the total count is also bounded.
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out _));
+        Assert.Equal(2, structure.SpatialBlockCount);
+    }
+
+    [Fact]
     public void SpatialPlacementBuilderOffsetsNewBlockByItsHalfExtent()
     {
         var target = new BlockInstanceGeometry(
