@@ -57,8 +57,7 @@ static unsafe void Run(string[] args)
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
 
-    // Курсор скрывается и «захватывается» окном: так мышь можно вращать бесконечно.
-    window.SetInputMode(GlfwInputMode.Cursor, Glfw.Constants.GLFW_CURSOR_DISABLED);
+    // Строительство начинается со свободного курсора; игровой режим захватит его при переключении.
 
     // Добавляем расширения Vulkan, необходимые текущей операционной системе.
     var instanceExtensions = new HashSet<string>();
@@ -529,6 +528,14 @@ static unsafe void Run(string[] args)
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
         scene.Update(input, deltaSeconds);
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder
+            ? Glfw.Constants.GLFW_CURSOR_NORMAL
+            : Glfw.Constants.GLFW_CURSOR_DISABLED;
+        if (window.GetInputMode(GlfwInputMode.Cursor) != desiredCursorMode)
+        {
+            window.SetInputMode(GlfwInputMode.Cursor, desiredCursorMode);
+            input.ResetCursorDelta();
+        }
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
 
