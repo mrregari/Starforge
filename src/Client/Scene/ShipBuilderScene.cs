@@ -16,6 +16,19 @@ using GameShared.World;
 
 namespace Starforge.Client;
 
+/// <summary>Активный инструмент личной верфи.</summary>
+public enum ShipBuilderTool
+{
+    /// <summary>Устанавливает выбранный блок на грань под курсором.</summary>
+    Place,
+    /// <summary>Выделяет блок; Shift выделяет связанную группу, Ctrl добавляет/снимает.</summary>
+    Select,
+    /// <summary>Удаляет выделение или блок под курсором.</summary>
+    Remove,
+    /// <summary>Выделяет блок/группу и помещает её в буфер копирования.</summary>
+    Copy,
+}
+
 /// <summary>
 /// Данные одного вызова отрисовки. Передаются шейдеру через push constants, размер ровно 96 байт.
 /// </summary>
@@ -141,6 +154,14 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count;
     public bool HasClipboard => _clipboard is { Length: > 0 };
+
+    public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
+
+    public void SetBuilderTool(ShipBuilderTool tool)
+    {
+        if (Enum.IsDefined(tool))
+            ActiveTool = tool;
+    }
 
     public void SelectBlock(BlockDefinition definition)
     {
@@ -325,20 +346,44 @@ public sealed class ShipBuilderScene
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
-        bool placeClicked = Mode == ClientGameMode.Builder && input.ConsumePlaceClick();
-        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked && _targetStructure == Ship)
+        bool placeClicked = input.ConsumePlaceClick(out bool placeSelectGroup, out bool placeAddToSelection);
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked)
         {
-            if (_networkClient is not null)
-                _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
-            else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
-                PrintStats();
+            switch (ActiveTool)
+            {
+                case ShipBuilderTool.Place:
+                    if (_targetStructure == Ship)
+                    {
+                        if (_networkClient is not null)
+                            _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
+                        else if (GameShared.Systems.BlockConnectivitySystem.TryPlace(
+                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _))
+                            PrintStats();
+                    }
+                    break;
+
+                case ShipBuilderTool.Select:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    break;
+
+                case ShipBuilderTool.Remove:
+                    // Если выделение уже есть, удаляем его целиком. Иначе удаляем блок под курсором.
+                    if (_selectedBlocks.Count == 0)
+                        SelectTarget(placeSelectGroup, placeAddToSelection);
+                    RemoveSelection();
+                    break;
+
+                case ShipBuilderTool.Copy:
+                    SelectTarget(placeSelectGroup, placeAddToSelection);
+                    CopySelection();
+                    break;
+            }
         }
 
         // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
         if (Mode == ClientGameMode.Gameplay)
         {
-            bool fire = input.ConsumePlaceClick() | input.ConsumeFire();
+            bool fire = placeClicked | input.ConsumeFire();
             if (fire)
                 Fire();
         }

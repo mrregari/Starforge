@@ -76,12 +76,21 @@ public static class ShipBuilderUi
         ImGui.End();
 
         ImGui.SetNextWindowPos(new float2(Math.Max(280, viewportWidth * 0.5f - 230), 14), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(460, 78), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(460, 190), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / SHIPYARD"u8))
         {
             ImGui.Text("PRIVATE SHIP CONSTRUCTION"u8);
-            ImGui.Text("LMB PLACE   |   MMB SELECT   |   RMB ORBIT   |   WHEEL ZOOM"u8);
-            ImGui.Text("SHIFT+MMB GROUP   |   CTRL+C / CTRL+V COPY   |   DELETE REMOVE"u8);
+            ImGui.Text($"ACTIVE TOOL  {scene.ActiveTool}");
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Place ? "> " : "")}PLACE"))
+                scene.SetBuilderTool(ShipBuilderTool.Place);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Select ? "> " : "")}SELECT"))
+                scene.SetBuilderTool(ShipBuilderTool.Select);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Remove ? "> " : "")}REMOVE"))
+                scene.SetBuilderTool(ShipBuilderTool.Remove);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Copy ? "> " : "")}COPY"))
+                scene.SetBuilderTool(ShipBuilderTool.Copy);
+            ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE");
+            ImGui.Text("RMB ORBIT  |  WHEEL ZOOM  |  CTRL+V PASTE  |  DELETE REMOVE");
         }
         ImGui.End();
     }
