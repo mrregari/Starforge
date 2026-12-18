@@ -1649,7 +1649,11 @@ public sealed class ShipBuilderScene
                 return false;
 
             targetGeometry = legacyTarget.Geometry;
-            hitPoint = _target.Point;
+            Vector3 gridCenter = new(
+                Ship.Grid.SizeX * 0.5f,
+                Ship.Grid.SizeY * 0.5f,
+                Ship.Grid.SizeZ * 0.5f);
+            hitPoint = _target.Point - gridCenter;
             outwardNormal = _target.Normal;
         }
 
