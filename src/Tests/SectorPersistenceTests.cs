@@ -4,6 +4,7 @@ using System.Text;
 using Engine.Entities;
 using Engine.Parameters;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
@@ -29,6 +30,17 @@ public sealed class SectorPersistenceTests
         Assert.True(shipStructure.TrySubdivideBlockAt(hullX, hullY, hullZ, new Vector3(0.25f)));
         Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "owner", ParameterValue.Text("player")));
         Assert.True(shipStructure.SetBlockParameter(hullX, hullY, hullZ, "temperature", ParameterValue.Number(42.5)));
+
+        Quaternion spatialRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        var spatialGeometry = new BlockInstanceGeometry(
+            new Vector3(2.5f, 0f, 0f),
+            new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            spatialRotation);
+        ushort spatialBlockId = content.Blocks.Get("block_hull").Id;
+        Assert.True(shipStructure.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry)],
+            out long[] spatialIds));
+        long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
         var expectedPosition = new Vector3(12.5f, -4f, 90f);
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
@@ -39,7 +51,12 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(4, captured.Version);
+        Assert.Equal(5, captured.Version);
+        SpatialBlockSnapshot capturedSpatial = Assert.Single(
+            Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
+        Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
+        Assert.Equal("block_hull", capturedSpatial.PrototypeId);
+        Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
@@ -71,6 +88,12 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.SectorId, loaded.SectorId);
             Assert.Equal(captured.Entities.Length, loaded.Entities.Length);
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
+            SpatialBlockSnapshot loadedSpatial = Assert.Single(
+                Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
+            Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
+            Assert.Equal(capturedSpatial.Center, loadedSpatial.Center);
+            Assert.Equal(capturedSpatial.Size, loadedSpatial.Size);
+            Assert.Equal(capturedSpatial.Orientation, loadedSpatial.Orientation);
 
             var destinationManager = new SectorRuntimeManager(galaxy, content);
             SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
@@ -97,6 +120,13 @@ public sealed class SectorPersistenceTests
             Assert.True(restoredStructure.TryGetBlockParameters(hullX, hullY, hullZ, out var restoredParameters));
             Assert.Equal("player", restoredParameters.Get("owner").AsText());
             Assert.Equal(42.5, restoredParameters.Get("temperature").AsNumber());
+            Assert.True(restoredStructure.TryGetSpatialBlock(expectedSpatialId, out SpatialBlock restoredSpatial));
+            Assert.False(restoredStructure.IsLegacySpatialBlock(expectedSpatialId));
+            Assert.Equal(spatialBlockId, restoredSpatial.Block.Id);
+            Assert.Equal(new Vector3(2.5f, 0f, 0f), restoredSpatial.Geometry.Center);
+            Assert.Equal(new Vector3(1f, 2f, 0.25f), restoredSpatial.Geometry.Dimensions.Value);
+            Assert.InRange(MathF.Abs(Quaternion.Dot(spatialRotation, restoredSpatial.Geometry.Orientation)), 0.99999f, 1f);
+            Assert.Equal(3, restoredStructure.SpatialBlockCount);
             Assert.Contains(restored.Id, destination.Sectors.GetEntityIds(destination.Id));
 
             Assert.True(await store.DeleteAsync(source.Id));
