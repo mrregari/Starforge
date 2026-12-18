@@ -15,3 +15,5 @@ components:
       buildable: "true"
       color: "0.8,0.8,0.8"
       sortOrder: "100"
+      canResize: "true"
+      minSize: "0.01,0.01,0.01"
