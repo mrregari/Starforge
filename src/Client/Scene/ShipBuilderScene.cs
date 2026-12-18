@@ -64,6 +64,7 @@ public sealed class ShipBuilderScene
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private long _controlledEntityId;
+    private SectorId? _controlledSectorId;
     private SectorCoordinates? _controlledSector;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
@@ -331,7 +332,9 @@ public sealed class ShipBuilderScene
             if (message.Type == NetworkMessageTypes.EntitySnapshot)
             {
                 if (message.Entities is null
-                    || message.ControlledSector is null
+                    || message.ControlledSectorId is not SectorId controlledSectorId
+                    || !controlledSectorId.IsValid
+                    || message.ControlledSectorCoordinates is not SectorCoordinates controlledSectorCoordinates
                     || message.EntityRevision <= _entityRevision
                     || message.ControlledEntityId <= 0)
                     continue;
@@ -358,7 +361,8 @@ public sealed class ShipBuilderScene
 
                 ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
-                _controlledSector = message.ControlledSector.Value;
+                _controlledSectorId = controlledSectorId;
+                _controlledSector = controlledSectorCoordinates;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;

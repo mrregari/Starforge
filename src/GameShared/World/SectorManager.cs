@@ -4,52 +4,47 @@ using GameShared.Components;
 namespace GameShared.World;
 
 /// <summary>
-/// Серверный индекс ECS-сущностей по логическим секторам галактики.
-/// Позиция Transform относится к локальному пространству сектора и не меняет членство автоматически.
-/// Перемещение между секторами выполняется только явной серверной операцией.
+/// Серверный индекс ECS-сущностей по постоянным ID секторов галактики.
+/// Transform относится к локальному пространству сектора и не меняет членство автоматически.
+/// Проверку существования целевого SectorId выполняет GalaxyRegistry до вызова TryMoveToSector.
 /// Вызывающая сторона отвечает за синхронизацию доступа.
 /// </summary>
 public sealed class SectorManager
 {
-    private readonly Dictionary<SectorCoordinates, HashSet<long>> _entitiesBySector = [];
-    private readonly Dictionary<long, SectorCoordinates> _entitySectors = [];
+    private readonly Dictionary<SectorId, HashSet<long>> _entitiesBySector = [];
+    private readonly Dictionary<long, SectorId> _entitySectors = [];
     private readonly List<long> _staleEntityIds = [];
 
     public int SectorCount => _entitiesBySector.Count;
     public int TrackedEntityCount => _entitySectors.Count;
 
-    /// <summary>Регистрирует сущность в секторе, указанном в SectorComponent, либо в начальном секторе.</summary>
-    public void Register(Entity entity) =>
-        Register(
-            entity,
-            entity.TryGetComponent<SectorComponent>(out SectorComponent? existing) && existing is not null
-                ? existing.Coordinates
-                : default);
-
-    /// <summary>Регистрирует сущность в явно заданном секторе галактики.</summary>
-    public void Register(Entity entity, SectorCoordinates coordinates)
+    /// <summary>Регистрирует сущность в явно заданном постоянном секторе.</summary>
+    public void Register(Entity entity, SectorId sectorId)
     {
         ArgumentNullException.ThrowIfNull(entity);
         EnsureHasTransform(entity);
+        if (!sectorId.IsValid)
+            throw new ArgumentException("Для регистрации требуется корректный SectorId.", nameof(sectorId));
 
         if (!entity.TryGetComponent<SectorComponent>(out SectorComponent? sector) || sector is null)
         {
-            sector = new SectorComponent(coordinates);
+            sector = new SectorComponent(sectorId);
             entity.SetComponent(sector);
         }
 
-        SetMembership(entity.Id, sector, coordinates);
+        SetMembership(entity.Id, sector, sectorId);
     }
 
     /// <summary>
-    /// Переносит сущность в другой логический сектор, не меняя локальную позицию, вращение или скорость.
-    /// Для гейта/гиперпрыжка это базовая операция смены interest group.
+    /// Переносит сущность в другой логический сектор без изменения локального Transform,
+    /// вращения и скорости. Наличие сектора в GalaxyRegistry проверяет серверный обработчик.
     /// </summary>
-    public bool TryMoveToSector(Entity entity, SectorCoordinates target)
+    public bool TryMoveToSector(Entity entity, SectorId target)
     {
         ArgumentNullException.ThrowIfNull(entity);
 
-        if (!_entitySectors.ContainsKey(entity.Id)
+        if (!target.IsValid
+            || !_entitySectors.ContainsKey(entity.Id)
             || !entity.TryGetComponent<SectorComponent>(out SectorComponent? sector)
             || sector is null)
         {
@@ -61,10 +56,6 @@ public sealed class SectorManager
         return true;
     }
 
-    /// <summary>
-    /// Удаляет из индекса исчезнувшие сущности.
-    /// Намеренно не сканирует Transform и не меняет сектор при перемещении внутри локального пространства.
-    /// </summary>
     public void Update(EntityManager entities)
     {
         ArgumentNullException.ThrowIfNull(entities);
@@ -85,18 +76,17 @@ public sealed class SectorManager
             RemoveEntity(entityId);
     }
 
-    public bool TryGetSector(long entityId, out SectorCoordinates sector) =>
+    public bool TryGetSector(long entityId, out SectorId sector) =>
         _entitySectors.TryGetValue(entityId, out sector);
 
-    /// <summary>Возвращает идентификаторы сущностей только указанного сектора.</summary>
-    public IReadOnlyCollection<long> GetEntityIds(SectorCoordinates sector) =>
+    public IReadOnlyCollection<long> GetEntityIds(SectorId sector) =>
         _entitiesBySector.TryGetValue(sector, out HashSet<long>? entityIds)
             ? entityIds
             : Array.Empty<long>();
 
     public void RemoveEntity(long entityId)
     {
-        if (!_entitySectors.Remove(entityId, out SectorCoordinates previous))
+        if (!_entitySectors.Remove(entityId, out SectorId previous))
             return;
 
         if (!_entitiesBySector.TryGetValue(previous, out HashSet<long>? entityIds))
@@ -110,19 +100,17 @@ public sealed class SectorManager
     private static void EnsureHasTransform(Entity entity)
     {
         if (!entity.HasComponent<TransformComponent>())
-        {
             throw new InvalidOperationException(
                 $"Сущность {entity.Id} должна иметь TransformComponent для регистрации в секторе.");
-        }
     }
 
-    private void SetMembership(long entityId, SectorComponent component, SectorCoordinates target)
+    private void SetMembership(long entityId, SectorComponent component, SectorId target)
     {
-        if (_entitySectors.TryGetValue(entityId, out SectorCoordinates current))
+        if (_entitySectors.TryGetValue(entityId, out SectorId current))
         {
             if (current == target)
             {
-                component.Coordinates = target;
+                component.Id = target;
                 return;
             }
 
@@ -137,6 +125,6 @@ public sealed class SectorManager
 
         entityIds.Add(entityId);
         _entitySectors[entityId] = target;
-        component.Coordinates = target;
+        component.Id = target;
     }
 }

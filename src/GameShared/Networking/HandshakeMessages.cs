@@ -5,7 +5,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 11;
+    public const int Version = 12;
 }
 
 public static class NetworkMessageTypes
@@ -106,4 +106,5 @@ public sealed record ServerMessage(
     long[]? RemovedEntityIds = null,
     long ControlledEntityId = 0,
     RemoteShipState[]? RemoteShips = null,
-    SectorCoordinates? ControlledSector = null);
+    SectorId? ControlledSectorId = null,
+    SectorCoordinates? ControlledSectorCoordinates = null);
