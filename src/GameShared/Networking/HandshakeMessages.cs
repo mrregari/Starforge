@@ -167,7 +167,8 @@ public readonly record struct SpatialBlockPlacementData(
             return false;
 
         BlockDefinition? definition = registry.Find(BlockId);
-        if (definition is null || !definition.Buildable || !definition.AllowsSize(new Vector3(SizeX, SizeY, SizeZ)))
+        if (definition is null || !definition.Buildable || !definition.CanResize
+            || !definition.AllowsSize(new Vector3(SizeX, SizeY, SizeZ)))
             return false;
 
         var geometry = new BlockInstanceGeometry(
@@ -266,7 +267,8 @@ public readonly record struct SpatialBlockState(
         BlockDefinition? definition = registry.Find(BlockId);
         Vector3 center = new(CenterX, CenterY, CenterZ);
         var orientation = new Quaternion(RotationX, RotationY, RotationZ, RotationW);
-        if (definition is null || definition.IsCore || !definition.AllowsSize(dimensions.Value)
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(dimensions.Value)
             || !IsFinite(center) || !IsValidRotation(orientation))
             return false;
 
