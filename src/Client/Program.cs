@@ -592,10 +592,11 @@ static unsafe void Run(string[] args)
         DynamicStateCount = 2,
         DynamicStates = dynamicStates,
     };
+    var pipelineColorFormat = format;
     var rendering = new VkPipelineRenderingCreateInfo
     {
         ColorAttachmentCount = 1,
-        ColorAttachmentFormats = &format,
+        ColorAttachmentFormats = &pipelineColorFormat,
         DepthAttachmentFormat = depthFormat,
     };
 
@@ -1072,6 +1073,7 @@ static unsafe void Run(string[] args)
             frameFence
         );
 
+        var presentSwapchain = swapchain;
         try
         {
             queue.PresentKHR(
@@ -1080,7 +1082,7 @@ static unsafe void Run(string[] args)
                     WaitSemaphoreCount = 1,
                     WaitSemaphores = &signalSemaphore,
                     SwapchainCount = 1,
-                    Swapchains = &swapchain,
+                    Swapchains = &presentSwapchain,
                     ImageIndices = &imageIndex,
                 }
             );
