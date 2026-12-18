@@ -132,7 +132,11 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
 
         Assert.True(structure.TryExecuteBuilderEdit(() =>
-            structure.RemoveBlocks([(x, y, z)], notifyDestroyed: false) == 1));
+        {
+            int removed = structure.RemoveBlocks([(x, y, z)], notifyDestroyed: false);
+            BlockConnectivitySystem.DestroyDisconnected(structure);
+            return removed == 1;
+        }));
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
 
@@ -144,6 +148,7 @@ public sealed class BlockStructureSpatialTests
 
         Assert.True(structure.RedoBuilderEdit());
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.Grid.GetBlock(x + 1, y, z).IsAir);
         Assert.Equal(1, structure.SubdivisionBudget.Consumed);
     }
 
