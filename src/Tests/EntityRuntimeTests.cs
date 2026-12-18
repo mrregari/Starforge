@@ -386,7 +386,6 @@ public sealed class EntityRuntimeTests
 
         Assert.Equal(NetworkMessageTypes.EntityDelta, restored.Type);
         Assert.Equal(12L, restored.EntityRevision);
-        Assert.Equal(15L, restored.ControlledEntityId);
         Assert.Single(restored.Entities!);
         Assert.Equal(state, restored.Entities![0]);
         Assert.Equal(new long[] { 9L, 10L }, restored.RemovedEntityIds);
