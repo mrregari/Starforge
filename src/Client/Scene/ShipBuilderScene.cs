@@ -103,8 +103,16 @@ public sealed class ShipBuilderScene
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
     private ClipboardBlock[]? _clipboard;
+    private readonly Dictionary<long, PendingMove> _pendingMoves = [];
+    private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
+    private sealed record PendingMove((int X, int Y, int Z)[] Sources, int DeltaX, int DeltaY, int DeltaZ);
+    private sealed record PendingRotation(
+        (int X, int Y, int Z)[] Sources,
+        (int X, int Y, int Z) Pivot,
+        BlockRotationAxis Axis,
+        int QuarterTurns);
 
     public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
@@ -439,6 +447,26 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (message.Accepted && _pendingMoves.Remove(message.RequestId, out PendingMove? pendingMove))
+                {
+                    if (!Ship.TryMoveBlocks(pendingMove.Sources, pendingMove.DeltaX, pendingMove.DeltaY, pendingMove.DeltaZ))
+                        Console.WriteLine("Ошибка локальной синхронизации: сервер принял перенос, но клиент не смог повторить его.");
+                }
+                else if (message.Accepted && _pendingRotations.Remove(message.RequestId, out PendingRotation? pendingRotation))
+                {
+                    if (!Ship.TryRotateBlocks(
+                        pendingRotation.Sources,
+                        pendingRotation.Pivot,
+                        pendingRotation.Axis,
+                        pendingRotation.QuarterTurns))
+                        Console.WriteLine("Ошибка локальной синхронизации: сервер принял поворот, но клиент не смог повторить его.");
+                }
+                else
+                {
+                    _pendingMoves.Remove(message.RequestId);
+                    _pendingRotations.Remove(message.RequestId);
+                }
+
                 if (!message.Accepted && message.RequestId == 0 && _pendingModeChange.HasValue)
                 {
                     _pendingModeChange = null;
@@ -1043,9 +1071,17 @@ public sealed class ShipBuilderScene
         }
 
         var sources = _selectedBlocks.ToArray();
-        bool queued = _networkClient is not null
-            ? _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ)
-            : Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        bool queued;
+        if (_networkClient is not null)
+        {
+            queued = _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ, out long requestId);
+            if (queued)
+                _pendingMoves[requestId] = new PendingMove(sources, deltaX, deltaY, deltaZ);
+        }
+        else
+        {
+            queued = Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ);
+        }
 
         if (queued)
         {
@@ -1081,9 +1117,17 @@ public sealed class ShipBuilderScene
             rotated.Add(destination);
         }
 
-        bool accepted = _networkClient is not null
-            ? _networkClient.SendRotateBlocks(sources, pivot, _rotationAxis, 1)
-            : Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1);
+        bool accepted;
+        if (_networkClient is not null)
+        {
+            accepted = _networkClient.SendRotateBlocks(sources, pivot, _rotationAxis, 1, out long requestId);
+            if (accepted)
+                _pendingRotations[requestId] = new PendingRotation(sources, pivot, _rotationAxis, 1);
+        }
+        else
+        {
+            accepted = Ship.TryRotateBlocks(sources, pivot, _rotationAxis, 1);
+        }
 
         if (!accepted)
         {

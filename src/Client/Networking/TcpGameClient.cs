@@ -107,39 +107,71 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
-    /// <summary>Запрашивает у сервера атомарный перенос выбранной группы блоков.</summary>
-    public bool SendMoveBlocks(IReadOnlyList<(int X, int Y, int Z)> sources, int deltaX, int deltaY, int deltaZ)
+    /// <summary>Запрашивает атомарный перенос группы и возвращает ID запроса для локальной синхронизации.</summary>
+    public bool SendMoveBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        int deltaX,
+        int deltaY,
+        int deltaZ,
+        out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested || sources is null || sources.Count == 0 || sources.Count > 256)
             return false;
 
+        requestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientBlockMoveCommand(
             NetworkMessageTypes.MoveBlocks,
-            Interlocked.Increment(ref _nextRequestId),
+            requestId,
             sources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
             deltaX, deltaY, deltaZ);
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
     }
 
-    /// <summary>Отправляет серверу атомарный поворот выбранной группы на четверть-обороты.</summary>
+    public bool SendMoveBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        int deltaX,
+        int deltaY,
+        int deltaZ) =>
+        SendMoveBlocks(sources, deltaX, deltaY, deltaZ, out _);
+
+    /// <summary>Отправляет атомарный поворот группы и возвращает ID для локальной синхронизации.</summary>
     public bool SendRotateBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,
         (int X, int Y, int Z) pivot,
         BlockRotationAxis axis,
-        int quarterTurns)
+        int quarterTurns,
+        out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested || sources is null || sources.Count == 0 || sources.Count > 256)
             return false;
 
+        requestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientBlockRotateCommand(
             NetworkMessageTypes.RotateBlocks,
-            Interlocked.Increment(ref _nextRequestId),
+            requestId,
             sources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
             new BlockCell(pivot.X, pivot.Y, pivot.Z),
             axis,
             quarterTurns);
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
     }
+
+    public bool SendRotateBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> sources,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns) =>
+        SendRotateBlocks(sources, pivot, axis, quarterTurns, out _);
 
     /// <summary>Переключает серверную сессию в отдельное игровое или строительное пространство.</summary>
     public bool SendModeChange(ClientGameMode mode)
