@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Security.Cryptography;
 using Engine.Entities;
 using GameShared.Components;
 using GameShared.Content;
@@ -46,6 +47,50 @@ public sealed class SectorRuntimeTests
         Assert.False(destination.IsActive);
         Assert.Equal(0, runtimes.ActiveRuntimeCount);
         Assert.Equal(2, runtimes.LoadedRuntimeCount);
+    }
+
+    [Fact]
+    public async Task SectorRuntimeManager_RestoresSavedSectorAndUnloadsOnlyAfterItBecomesInactive()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "starforge-runtime-tests", Guid.NewGuid().ToString("N"));
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+            using var store = new FileSectorSnapshotStore(directory, key);
+
+            var sourceManager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            Entity ship = source.Entities.Spawn("ship_scout");
+            ship.SetComponent(new SectorComponent(source.Id));
+            source.Sectors.Register(ship, source.Id);
+            await store.SaveAsync(SectorSnapshotService.Capture(source));
+
+            var restoredManager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime restored = restoredManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            Entity restoredShip = Assert.Single(restored.Entities.All);
+            Assert.Equal(ship.Id, restoredShip.Id);
+            Assert.Equal(GalaxyRegistry.HomeSectorId,
+                restoredShip.GetComponent<SectorComponent>().Id);
+
+            restoredManager.AttachPlayer(restored);
+            Assert.Equal(0, restoredManager.UnloadInactive([restored.Id]));
+            Assert.Same(restored, restoredManager.GetOrCreate(restored.Id));
+
+            restoredManager.DetachPlayer(restored);
+            Assert.Equal(1, restoredManager.UnloadInactive([restored.Id]));
+            Assert.Equal(0, restoredManager.LoadedRuntimeCount);
+
+            SectorRuntime loadedAgain = restoredManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            Assert.Equal(ship.Id, Assert.Single(loadedAgain.Entities.All).Id);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
