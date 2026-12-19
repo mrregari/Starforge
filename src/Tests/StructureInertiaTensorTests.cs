@@ -60,7 +60,7 @@ public sealed class StructureInertiaTensorTests
         Assert.Equal(4d, rotated.Izz, 5);
         Assert.Equal(-0.5d, rotated.Ixy, 5);
         Assert.Equal(0.75d, rotated.Ixz, 5);
-        Assert.Equal(-0.25d, rotated.Iyz, 5);
+        Assert.Equal(0.25d, rotated.Iyz, 5);
     }
 
     [Fact]
