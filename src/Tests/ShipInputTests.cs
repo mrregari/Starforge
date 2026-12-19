@@ -34,4 +34,26 @@ public sealed class ShipInputTests
         Assert.Equal(0f, state.Vertical);
         Assert.True(state.IsValid);
     }
+
+    [Fact]
+    public void InputState_MapsShiftToActiveBraking()
+    {
+        var input = new InputState();
+
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Press);
+        ShipControlState braking = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(1f, braking.Brake);
+
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Release);
+        ShipControlState released = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(0f, released.Brake);
+        Assert.True(released.IsValid);
+    }
+
+    [Fact]
+    public void ShipControlState_RejectsInvalidBrakeInput()
+    {
+        Assert.False(new ShipControlState(0f, 0f, 0f, 0f, Brake: -0.1f).IsValid);
+        Assert.False(new ShipControlState(0f, 0f, 0f, 0f, Brake: 1.1f).IsValid);
+    }
 }

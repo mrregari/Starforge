@@ -1,6 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
+using GameShared.Systems;
 
 namespace GameShared.Components;
 
@@ -13,6 +14,13 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private ShipActuatorInstance[] _cachedActuators = [];
     private float _cachedPowerOutput;
     private float _cachedNonThrusterPowerDemand;
+    private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = [];
+
+    /// <summary>Фактическая мощность, потреблённая исполнительными модулями за последний шаг.</summary>
+    public float LastActuatorPowerDraw { get; private set; }
+
+    /// <summary>Тепло, выделенное исполнительными модулями за последний шаг; накопление и охлаждение подключаются отдельно.</summary>
+    public float LastActuatorHeatGenerated { get; private set; }
 
     public BlockStructure Structure { get; } =
         structure ?? throw new ArgumentNullException(nameof(structure));
@@ -204,6 +212,45 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             return ShipThrustWrench.Zero;
 
         return new ShipThrustWrench(totalForce, totalTorque);
+    }
+
+    /// <summary>
+    /// Выполняет один авторитетный шаг распределения 6DOF-команды между установленными модулями.
+    /// Линейная скорость передаётся в локальных координатах корпуса.
+    /// </summary>
+    public ShipThrustWrench SimulateActuators(
+        ShipControlState input,
+        Vector3 localLinearVelocity,
+        float deltaSeconds,
+        float mass)
+    {
+        if (!input.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(input));
+        if (!IsFinite(localLinearVelocity))
+            throw new ArgumentOutOfRangeException(nameof(localLinearVelocity));
+        if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
+            throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
+        if (!float.IsFinite(mass) || mass <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(mass));
+        if (deltaSeconds == 0f)
+            return ShipThrustWrench.Zero;
+
+        ShipPropulsionStats propulsion = GetPropulsionStats();
+        float availablePower = MathF.Max(0f, _cachedPowerOutput - _cachedNonThrusterPowerDemand);
+        ShipActuatorAllocationResult allocation = ShipActuatorAllocator.Allocate(
+            _cachedActuators,
+            Structure.Stats.CenterOfMass,
+            input,
+            localLinearVelocity,
+            deltaSeconds,
+            mass,
+            availablePower,
+            propulsion.AvailableManeuveringTorque,
+            _actuatorRuntimeStates);
+
+        LastActuatorPowerDraw = allocation.PowerConsumed;
+        LastActuatorHeatGenerated = allocation.HeatGenerated;
+        return allocation.Wrench;
     }
 
     private static float ToFiniteFloat(double value) =>

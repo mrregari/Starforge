@@ -169,7 +169,8 @@ public sealed class InputState
             pitch = Axis(GlfwKey.Up, GlfwKey.Down);
         }
 
-        return new ShipControlState(throttle, pitch, yaw, roll, strafe, vertical);
+        float brake = IsShiftDown() ? 1f : 0f;
+        return new ShipControlState(throttle, pitch, yaw, roll, strafe, vertical, brake);
     }
 
     private float Axis(
