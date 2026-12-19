@@ -55,6 +55,117 @@ public sealed class SpatialBlockWorldTests
     }
 
     [Fact]
+    public void ConvexNarrowphaseRejectsOverlappingObbEnvelopesWithoutShapeVolumeOverlap()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        var world = new SpatialBlockWorld(shapeResolver: _ => wedge);
+        SpatialBlock first = CreateBlock(1, Vector3.Zero, Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        SpatialBlock second = CreateBlock(2, new Vector3(0.5f, 0.5f, 0f), Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+
+        Assert.True(first.Geometry.Overlaps(second.Geometry));
+        Assert.True(world.TryAdd(first));
+        Assert.True(world.TryAdd(second));
+        Assert.Empty(world.QueryIntersecting(second));
+        Assert.False(world.TouchesFace(first, second));
+
+        // A third wedge shifted only slightly overlaps the first wedge's actual volume.
+        SpatialBlock overlapping = CreateBlock(3, new Vector3(0.1f, 0f, 0f), Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.False(world.TryAdd(overlapping));
+    }
+
+    [Fact]
+    public void ChangingPrototypeShapeRejectsNewVolumeOverlapAtomically()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        var world = new SpatialBlockWorld(shapeResolver: blockId =>
+            blockId == 2 ? wedge : box);
+
+        SpatialBlock fixedBox = CreateBlock(1, Vector3.Zero, Vector3.One);
+        SpatialBlock wedgeBlock = CreateBlock(
+            2,
+            new Vector3(0.5f, 0.5f, 0f),
+            Vector3.One,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI)) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.True(world.TryAdd(fixedBox));
+        Assert.True(world.TryAdd(wedgeBlock));
+
+        Assert.False(world.TrySetBlock(2, new Block(1, 100)));
+        Assert.True(world.TryGet(2, out SpatialBlock unchanged));
+        Assert.Equal((ushort)2, unchanged.Block.Id);
+    }
+
+    [Fact]
+    public void ConvexShapeFacesDetermineRealStructuralContact()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        var world = new SpatialBlockWorld(shapeResolver: blockId =>
+            blockId == 2 ? wedge : box);
+
+        SpatialBlock core = CreateBlock(1, Vector3.Zero, Vector3.One);
+        SpatialBlock attachedWedge = CreateBlock(2, Vector3.UnitX, Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.True(world.TryAdd(core));
+        Assert.True(world.TryAdd(attachedWedge));
+        Assert.True(world.TouchesFace(core, attachedWedge));
+
+        var wedgeWorld = new SpatialBlockWorld(shapeResolver: _ => wedge);
+        SpatialBlock wedgeA = CreateBlock(10, Vector3.Zero, Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        SpatialBlock wedgeB = CreateBlock(11, new Vector3(0.5f, 0.5f, 0f), Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.True(wedgeWorld.TryAdd(wedgeA));
+        Assert.True(wedgeWorld.TryAdd(wedgeB));
+        Assert.False(wedgeWorld.TouchesFace(wedgeA, wedgeB));
+    }
+
+    [Fact]
+    public void ConvexPointLookupAndRaycastIgnoreTheEmptyPartOfWedgeObb()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        var world = new SpatialBlockWorld(shapeResolver: _ => wedge);
+        Assert.True(world.TryAdd(CreateBlock(1, Vector3.Zero, Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        }));
+
+        Assert.True(world.TryGetContainingPoint(new Vector3(-0.25f, -0.25f, 0f), out _));
+        Assert.False(world.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
+
+        Assert.False(world.TryRaycast(
+            new Vector3(0.25f, 0.25f, 1f),
+            -Vector3.UnitZ,
+            2f,
+            out _));
+        Assert.True(world.TryRaycast(
+            new Vector3(-0.25f, -0.25f, 1f),
+            -Vector3.UnitZ,
+            2f,
+            out SpatialBlockRaycastHit hit));
+        Assert.Equal(0.5f, hit.Distance, 4);
+        Assert.Equal(Vector3.UnitZ, hit.Normal);
+    }
+
+    [Fact]
     public void PointLookupUsesExactGeometryAfterBroadphase()
     {
         var world = new SpatialBlockWorld(cellSize: 1f);

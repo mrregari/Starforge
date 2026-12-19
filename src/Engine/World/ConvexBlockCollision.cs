@@ -1,0 +1,257 @@
+using System.Numerics;
+
+namespace Engine.World;
+
+/// <summary>
+/// Точные запросы между выпуклыми polyhedron shapes.
+/// AABB/OBB используется только как быстрый broadphase; narrowphase работает по реальным граням и рёбрам.
+/// </summary>
+public static class ConvexBlockCollision
+{
+    private const float AxisEpsilon = 1e-8f;
+    private const float ParallelAxisTolerance = 0.9995f;
+
+    /// <summary>
+    /// Проверяет объёмное пересечение двух выпуклых форм по SAT.
+    /// Простое касание гранью, ребром или вершиной не считается пересечением объёмов.
+    /// </summary>
+    public static bool Overlaps(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        float tolerance = 1e-5f)
+    {
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !float.IsFinite(tolerance) || tolerance < 0f)
+            return false;
+
+        // Геометрии являются OBB-envelope соответствующих форм, поэтому это безопасный coarse rejection.
+        if (!geometryA.Overlaps(geometryB))
+            return false;
+
+        var axes = new List<Vector3>(shapeA.Faces.Count + shapeB.Faces.Count + 64);
+        AddFaceNormals(shapeA, geometryA, axes);
+        AddFaceNormals(shapeB, geometryB, axes);
+
+        var edgesA = CollectEdgeDirections(shapeA, geometryA);
+        var edgesB = CollectEdgeDirections(shapeB, geometryB);
+        foreach (Vector3 edgeA in edgesA)
+        foreach (Vector3 edgeB in edgesB)
+            AddUniqueAxis(Vector3.Cross(edgeA, edgeB), axes);
+
+        foreach (Vector3 axis in axes)
+        {
+            float maxA = Vector3.Dot(shapeA.GetSupportPoint(geometryA, axis), axis);
+            float minA = Vector3.Dot(shapeA.GetSupportPoint(geometryA, -axis), axis);
+            float maxB = Vector3.Dot(shapeB.GetSupportPoint(geometryB, axis), axis);
+            float minB = Vector3.Dot(shapeB.GetSupportPoint(geometryB, -axis), axis);
+
+            if (maxA <= minB + tolerance || maxB <= minA + tolerance)
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Проверяет реальный контакт противоположных плоских граней с положительной площадью пересечения.
+    /// Касание рёбрами/вершинами не создаёт физическую связь с кораблём.
+    /// </summary>
+    public static bool TouchesFace(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        float tolerance = 1e-4f)
+    {
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !float.IsFinite(tolerance) || tolerance < 0f)
+            return false;
+
+        foreach (ConvexShapeFace faceA in shapeA.Faces)
+        {
+            Vector3 normalA = shapeA.GetStructureNormal(geometryA, faceA);
+            Vector3 pointA = shapeA.GetStructurePoint(geometryA, faceA.VertexIndices[0]);
+            (Vector3 axisU, Vector3 axisV) = BuildPlaneBasis(normalA);
+
+            List<Vector2> polygonA = ProjectFace(shapeA, geometryA, faceA, axisU, axisV);
+            EnsureCounterClockwise(polygonA);
+            if (polygonA.Count < 3)
+                continue;
+
+            foreach (ConvexShapeFace faceB in shapeB.Faces)
+            {
+                Vector3 normalB = shapeB.GetStructureNormal(geometryB, faceB);
+                if (Vector3.Dot(normalA, normalB) > -ParallelAxisTolerance)
+                    continue;
+
+                Vector3 pointB = shapeB.GetStructurePoint(geometryB, faceB.VertexIndices[0]);
+                if (MathF.Abs(Vector3.Dot(normalA, pointB - pointA)) > tolerance)
+                    continue;
+
+                List<Vector2> polygonB = ProjectFace(shapeB, geometryB, faceB, axisU, axisV);
+                EnsureCounterClockwise(polygonB);
+                if (polygonB.Count < 3)
+                    continue;
+
+                List<Vector2> intersection = ClipConvexPolygon(polygonA, polygonB, tolerance);
+                if (MathF.Abs(SignedArea(intersection)) > tolerance * tolerance)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AddFaceNormals(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        List<Vector3> axes)
+    {
+        foreach (ConvexShapeFace face in shape.Faces)
+            AddUniqueAxis(shape.GetStructureNormal(geometry, face), axes);
+    }
+
+    private static List<Vector3> CollectEdgeDirections(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry)
+    {
+        var result = new List<Vector3>();
+        Vector3 dimensions = geometry.Dimensions.Value;
+        foreach (ConvexShapeFace face in shape.Faces)
+        {
+            for (int i = 0; i < face.VertexIndices.Count; i++)
+            {
+                Vector3 first = shape.Vertices[face.VertexIndices[i]];
+                Vector3 second = shape.Vertices[face.VertexIndices[(i + 1) % face.VertexIndices.Count]];
+                Vector3 localEdge = (second - first) * dimensions;
+                Vector3 structureEdge = Vector3.Transform(localEdge, geometry.Orientation);
+                AddUniqueAxis(structureEdge, result);
+            }
+        }
+        return result;
+    }
+
+    private static void AddUniqueAxis(Vector3 candidate, List<Vector3> axes)
+    {
+        float lengthSquared = candidate.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < AxisEpsilon)
+            return;
+
+        Vector3 normalized = candidate / MathF.Sqrt(lengthSquared);
+        foreach (Vector3 existing in axes)
+            if (MathF.Abs(Vector3.Dot(existing, normalized)) > ParallelAxisTolerance)
+                return;
+        axes.Add(normalized);
+    }
+
+    private static (Vector3 U, Vector3 V) BuildPlaneBasis(Vector3 normal)
+    {
+        Vector3 reference = MathF.Abs(Vector3.Dot(normal, Vector3.UnitX)) < 0.8f
+            ? Vector3.UnitX
+            : Vector3.UnitY;
+        Vector3 u = Vector3.Normalize(Vector3.Cross(reference, normal));
+        Vector3 v = Vector3.Cross(normal, u);
+        return (u, v);
+    }
+
+    private static List<Vector2> ProjectFace(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        ConvexShapeFace face,
+        Vector3 axisU,
+        Vector3 axisV)
+    {
+        var projected = new List<Vector2>(face.VertexIndices.Count);
+        foreach (int index in face.VertexIndices)
+        {
+            Vector3 point = shape.GetStructurePoint(geometry, index);
+            projected.Add(new Vector2(Vector3.Dot(point, axisU), Vector3.Dot(point, axisV)));
+        }
+        return projected;
+    }
+
+    private static void EnsureCounterClockwise(List<Vector2> polygon)
+    {
+        if (SignedArea(polygon) < 0f)
+            polygon.Reverse();
+    }
+
+    private static List<Vector2> ClipConvexPolygon(
+        IReadOnlyList<Vector2> subject,
+        IReadOnlyList<Vector2> clipper,
+        float tolerance)
+    {
+        var output = subject.ToList();
+        for (int edgeIndex = 0; edgeIndex < clipper.Count && output.Count > 0; edgeIndex++)
+        {
+            Vector2 edgeStart = clipper[edgeIndex];
+            Vector2 edgeEnd = clipper[(edgeIndex + 1) % clipper.Count];
+            Vector2 edge = edgeEnd - edgeStart;
+            List<Vector2> input = output;
+            output = [];
+
+            Vector2 previous = input[^1];
+            float previousDistance = Cross(edge, previous - edgeStart);
+            bool previousInside = previousDistance >= -tolerance;
+            foreach (Vector2 current in input)
+            {
+                float currentDistance = Cross(edge, current - edgeStart);
+                bool currentInside = currentDistance >= -tolerance;
+
+                if (currentInside)
+                {
+                    if (!previousInside)
+                        output.Add(IntersectEdge(previous, current, previousDistance, currentDistance));
+                    output.Add(current);
+                }
+                else if (previousInside)
+                {
+                    output.Add(IntersectEdge(previous, current, previousDistance, currentDistance));
+                }
+
+                previous = current;
+                previousDistance = currentDistance;
+                previousInside = currentInside;
+            }
+        }
+
+        return output;
+    }
+
+    private static Vector2 IntersectEdge(
+        Vector2 start,
+        Vector2 end,
+        float startDistance,
+        float endDistance)
+    {
+        float denominator = startDistance - endDistance;
+        if (MathF.Abs(denominator) < AxisEpsilon)
+            return start;
+        float amount = Math.Clamp(startDistance / denominator, 0f, 1f);
+        return start + (end - start) * amount;
+    }
+
+    private static float SignedArea(IReadOnlyList<Vector2> polygon)
+    {
+        if (polygon.Count < 3)
+            return 0f;
+
+        float twiceArea = 0f;
+        for (int i = 0; i < polygon.Count; i++)
+        {
+            Vector2 current = polygon[i];
+            Vector2 next = polygon[(i + 1) % polygon.Count];
+            twiceArea += current.X * next.Y - next.X * current.Y;
+        }
+        return twiceArea * 0.5f;
+    }
+
+    private static float Cross(Vector2 left, Vector2 right) =>
+        left.X * right.Y - left.Y * right.X;
+}

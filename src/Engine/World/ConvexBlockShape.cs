@@ -142,6 +142,115 @@ public sealed class ConvexBlockShape
         return ContainsNormalizedPoint(normalized, tolerance);
     }
 
+    /// <summary>Преобразует вершину грани в локальные координаты конструкции.</summary>
+    public Vector3 GetStructurePoint(BlockInstanceGeometry geometry, int vertexIndex)
+    {
+        if (!geometry.IsValid || (uint)vertexIndex >= (uint)_vertices.Length)
+            throw new ArgumentOutOfRangeException(nameof(vertexIndex));
+        return geometry.Center
+            + Vector3.Transform(_vertices[vertexIndex] * geometry.Dimensions.Value, geometry.Orientation);
+    }
+
+    /// <summary>Преобразует нормаль грани с учётом неравномерного масштаба и поворота.</summary>
+    public Vector3 GetStructureNormal(BlockInstanceGeometry geometry, ConvexShapeFace face)
+    {
+        ArgumentNullException.ThrowIfNull(face);
+        if (!geometry.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(geometry));
+
+        Vector3 dimensions = geometry.Dimensions.Value;
+        Vector3 normal = new(
+            face.Normal.X / dimensions.X,
+            face.Normal.Y / dimensions.Y,
+            face.Normal.Z / dimensions.Z);
+        return Vector3.Normalize(Vector3.Transform(normal, geometry.Orientation));
+    }
+
+    /// <summary>
+    /// Точное пересечение луча с выпуклой формой методом clipping по её полупространствам.
+    /// Направление нормализуется; distance возвращается в метрах вдоль луча.
+    /// </summary>
+    public bool TryRaycast(
+        BlockInstanceGeometry geometry,
+        Vector3 origin,
+        Vector3 direction,
+        float maximumDistance,
+        out float distance,
+        out Vector3 structureNormal)
+    {
+        distance = 0f;
+        structureNormal = Vector3.Zero;
+        float directionLength = direction.LengthSquared();
+        if (!geometry.IsValid || !IsFinite(origin) || !IsFinite(direction)
+            || !float.IsFinite(directionLength) || directionLength < 1e-12f
+            || !float.IsFinite(maximumDistance) || maximumDistance < 0f)
+            return false;
+
+        direction = Vector3.Normalize(direction);
+        Vector3 dimensions = geometry.Dimensions.Value;
+        Quaternion inverse = Quaternion.Inverse(geometry.Orientation);
+        Vector3 localOrigin = geometry.ToBlockPoint(origin);
+        Vector3 localDirection = Vector3.Transform(direction, inverse);
+        Vector3 normalizedOrigin = new(
+            localOrigin.X / dimensions.X,
+            localOrigin.Y / dimensions.Y,
+            localOrigin.Z / dimensions.Z);
+        Vector3 normalizedDirection = new(
+            localDirection.X / dimensions.X,
+            localDirection.Y / dimensions.Y,
+            localDirection.Z / dimensions.Z);
+
+        if (ContainsNormalizedPoint(normalizedOrigin))
+            return true;
+
+        float nearDistance = 0f;
+        float farDistance = maximumDistance;
+        ConvexShapePlane nearPlane = default;
+        bool hasNearPlane = false;
+
+        foreach (ConvexShapePlane plane in _planes)
+        {
+            float numerator = plane.Distance - Vector3.Dot(plane.Normal, normalizedOrigin);
+            float denominator = Vector3.Dot(plane.Normal, normalizedDirection);
+
+            if (MathF.Abs(denominator) < 1e-8f)
+            {
+                if (numerator < -GeometryTolerance)
+                    return false;
+                continue;
+            }
+
+            float intersection = numerator / denominator;
+            if (denominator < 0f)
+            {
+                if (intersection > nearDistance)
+                {
+                    nearDistance = intersection;
+                    nearPlane = plane;
+                    hasNearPlane = true;
+                }
+            }
+            else
+            {
+                farDistance = MathF.Min(farDistance, intersection);
+            }
+
+            if (nearDistance > farDistance)
+                return false;
+        }
+
+        if (!hasNearPlane || farDistance < 0f || nearDistance < 0f || nearDistance > maximumDistance)
+            return false;
+
+        distance = nearDistance;
+        Vector3 localNormal = new(
+            nearPlane.Normal.X / dimensions.X,
+            nearPlane.Normal.Y / dimensions.Y,
+            nearPlane.Normal.Z / dimensions.Z);
+        structureNormal = Vector3.Normalize(Vector3.Transform(localNormal, geometry.Orientation));
+        return true;
+    }
+
     internal static ConvexBlockShape Create(BlockShapeKind kind, params ConvexShapePlane[] planes)
     {
         ArgumentNullException.ThrowIfNull(planes);
