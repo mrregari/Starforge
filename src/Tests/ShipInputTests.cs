@@ -1,4 +1,5 @@
 using Brutal.GlfwApi;
+using GameShared.Components;
 using Starforge.Client;
 using Xunit;
 
