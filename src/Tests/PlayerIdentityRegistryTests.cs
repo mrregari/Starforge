@@ -46,6 +46,30 @@ public sealed class PlayerIdentityRegistryTests
     }
 
     [Fact]
+    public void CancelledChallenge_IsRemovedAndCannotBeCompleted()
+    {
+        string directory = CreateTemporaryDirectory();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = key.ExportSubjectPublicKeyInfo();
+        try
+        {
+            using var registry = new TestRegistry(Path.Combine(directory, "players.json"));
+            PlayerAuthenticationChallenge challenge = registry.Value.BeginChallenge(publicKey);
+            Assert.True(registry.Value.CancelChallenge(challenge.ChallengeId));
+            Assert.False(registry.Value.CancelChallenge(challenge.ChallengeId));
+            Assert.Throws<CryptographicException>(
+                () => registry.Value.CompleteChallenge(challenge.ChallengeId, new byte[64]));
+            Assert.False(registry.Value.TryGetPlayerId(publicKey, out _));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ReplayedChallenge_IsRejected()
     {
         string directory = CreateTemporaryDirectory();
