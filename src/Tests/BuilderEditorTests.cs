@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text.Json;
+using Brutal.GlfwApi;
 using Engine.Camera;
 using Engine.Parameters;
 using Engine.Prototypes;
@@ -7,6 +8,7 @@ using Engine.Structures;
 using GameShared.Content;
 using GameShared.Components;
 using GameShared.Networking;
+using Starforge.Client;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -41,6 +43,32 @@ public sealed class BuilderEditorTests
         var factories = GameComponentFactories.CreateDefault();
         factories.ValidateAll(prototypes);
         return BlockRegistry.Build(prototypes, factories);
+    }
+
+    [Fact]
+    public void ShipBuilderScene_ImGuiKeyboardCaptureSuppressesEditorShortcuts()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        Assert.True(registry.Buildable.Count >= 2);
+
+        var scene = new ShipBuilderScene(registry);
+        var input = new InputState();
+        BlockDefinition initialSelection = scene.SelectedBlock;
+
+        // B, number selection and Ctrl+Z can all arrive while a text input owns focus.
+        input.OnKey(GlfwKey.B, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.Number2, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.LeftControl, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.Z, GlfwKeyAction.Press);
+
+        scene.Update(
+            input,
+            1f / 60f,
+            uiWantsMouse: false,
+            uiWantsKeyboard: true);
+
+        Assert.Equal(ClientGameMode.Builder, scene.Mode);
+        Assert.Same(initialSelection, scene.SelectedBlock);
     }
 
     [Fact]
