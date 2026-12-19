@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `6f4888713bde91637f46c1dc8f894cd2c6398bf8` (PR #71–#77 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью; PR #78 — OBB Rotation Gizmo с произвольным server-authoritative поворотом (protocol v22). Последний полный CI PR #76/#77: Release Build успешен, 207/207 тестов, 0 ошибок/пропусков.
+**Проверенная кодовая база master:** `b7710ea4d94356c6d542adb48df4baf6e7c5a2dd` (PR #71–#78 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью; PR #78 — OBB Rotation Gizmo с произвольным server-authoritative поворотом (protocol v22). CI PR #78: Release Build успешен, 214/214 тестов, 0 ошибок/пропусков.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
