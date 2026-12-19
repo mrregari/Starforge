@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `52a85751194fcc359455f518cd430bc1d98391c3`. PR #31–#78 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — пространственный Move Gizmo и metric snap; PR #78 — Rotation Gizmo и произвольный server-authoritative поворот (protocol v22). CI PR #78: Release Build, 214/214 тестов.
+Проверенная кодовая база: `master` на commit `078761999b77f6f35c32d23af3a86020d4e7e1e7`. PR #31–#84 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo; PR #82/#84 — единый Transform с общими gizmo для legacy-grid и OBB (protocol v22). CI PR #84: Release Build, 225/225 тестов.
 
 ## Уже реализовано
 
@@ -372,7 +372,7 @@ Starforge — многопользовательская космическая 
 
 ## Очередь A — закрыть сетевые пробелы и постоянное владение кораблями
 
-Проверенная кодовая база `master` после PR #78 и синхронизации roadmap PR #79: `52a85751194fcc359455f518cd430bc1d98391c3`.
+Проверенная кодовая база `master` после PR #84 и обновления roadmap: `078761999b77f6f35c32d23af3a86020d4e7e1e7`.
 
 1. **Выполнено в PR #33 (в master):** тесты запускают настоящий TCP-сервер и два сокет-клиента; CI прошёл (81 тест, Release Build).
 2. **Частично выполнено:** проверены движение по серверному вводу, переходы между секторами и обновление interest set. PR #71 проверяет восстановление принадлежащего корабля после reconnect/full server restart. Общая сессия персонажа/инвентаря пока не реализована; обработка некорректных пакетов и ручная проверка графического клиента ещё нужны.
@@ -558,7 +558,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 | Направление | Оценка | Что ещё мешает считать завершённым |
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
-| OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 80% | Нет смешанных legacy+OBB групп; отдельные операции legacy и OBB ещё не объединены |
+| OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 85% | Move/Rotate gizmo теперь единый для каждого типа геометрии, но смешанные legacy+OBB группы, общий clipboard и совместная транзакция ещё не готовы |
 | Единый Transform Gizmo | 75% | Точка входа и режимы Move/Rotate готовы (PR #82); одинаковые X/Y/Z handles/rings работают для отдельного legacy-grid или OBB выделения (PR #84). Не готовы смешанное выделение, единая атомарная транзакция legacy+OBB и ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
