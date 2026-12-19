@@ -3206,6 +3206,41 @@ public sealed class ShipBuilderScene
 
     private void PasteSelection()
     {
+        if (_clipboard is { Length: > 0 } && _spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateMixedClipboardPlacements(
+                out BlockEdit[] legacyEdits,
+                out SpatialBlockPlacement[] spatialPlacements))
+            {
+                Console.WriteLine("Для смешанной вставки наведи курсор на свободную грань legacy-сетки.");
+                return;
+            }
+
+            var legacyPlacements = legacyEdits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray();
+            if (!Ship.CanPlaceMixedBlocks(legacyPlacements, spatialPlacements))
+            {
+                Console.WriteLine("Смешанная вставка отклонена: проверь коллизии, границы и связность всей группы.");
+                return;
+            }
+
+            bool mixedQueued = _networkClient is not null
+                ? _networkClient.SendPlaceMixedBlocks(legacyEdits, spatialPlacements)
+                : Ship.TryPlaceMixedBlocks(legacyPlacements, spatialPlacements);
+            if (mixedQueued)
+            {
+                ActiveTool = ShipBuilderTool.Place;
+                if (_networkClient is null)
+                    PrintStats();
+            }
+
+            Console.WriteLine(mixedQueued
+                ? $"Смешанная вставка отправлена: {legacyEdits.Length} legacy + {spatialPlacements.Length} OBB блок(ов)."
+                : "Смешанная вставка отклонена сервером или локальной проверкой.");
+            return;
+        }
+
         if (_spatialClipboard is { Length: > 0 })
         {
             if (!TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] spatialPlacements)
