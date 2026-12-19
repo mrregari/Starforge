@@ -139,6 +139,42 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void LegacyGridPlacementUsesActualWedgeFaceArea()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: wedge
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "wedge"
+            """);
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        var structure = new BlockStructure("legacy-wedge", 5, 5, 5, registry);
+        ushort wedgeId = registry.Get("wedge").Id;
+
+        Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, wedgeId));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        Assert.False(structure.CanPlaceBlockAt(
+            structure.Core.X + 1,
+            structure.Core.Y + 1,
+            structure.Core.Z,
+            wedgeId));
+    }
+
+    [Fact]
     public void BlockStructureRejectsWedgeThatOnlyTouchesAnotherWedgeAlongAnEdge()
     {
         var prototypes = new PrototypeManager();
