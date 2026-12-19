@@ -521,6 +521,18 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkMessageTypes.WorldDelta, NetworkTimeout);
                     Assert.Contains(editDelta.Blocks!, block =>
                         block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+
+                    // Publish before disconnect: the durable gameplay ship must contain
+                    // the latest Builder layout, not merely the private Builder snapshot.
+                    await first.SendAsync(new ClientModeChange(
+                        NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+                    ServerMessage publishedWorld = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    Assert.Equal(3, publishedWorld.Blocks!.Length);
+                    ServerMessage publishResult = await first.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+                        NetworkTimeout);
+                    Assert.Contains("сохранён", publishResult.Message, StringComparison.OrdinalIgnoreCase);
                 }
                 finally
                 {
@@ -537,7 +549,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                     NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                 Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
                 Assert.Single(restoredEntities.Entities!);
-                Assert.Single(restoredEntities.RemoteShips!);
+                RemoteShipState restoredGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
+                Assert.Equal(originalShipEntityId, restoredGameplayShip.EntityId);
+                Assert.Equal(3, restoredGameplayShip.Blocks.Length);
                 Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
@@ -555,7 +569,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                     NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                 Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
                 Assert.Single(restoredEntities.Entities!);
-                Assert.Single(restoredEntities.RemoteShips!);
+                RemoteShipState restartedGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
+                Assert.Equal(originalShipEntityId, restartedGameplayShip.EntityId);
+                Assert.Equal(3, restartedGameplayShip.Blocks.Length);
                 Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
