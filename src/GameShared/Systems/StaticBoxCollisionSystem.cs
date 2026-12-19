@@ -376,10 +376,10 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
         // Ищем реальный блок со стороны удара, а не наносим урон случайному элементу корпуса.
         float reach = halfExtents.Length() * 2f + DamageRayExtraReach;
-        Vector3 rayOrigin = localContact + localNormal * reach;
+        Vector3 rayOrigin = localContact - localNormal * reach;
         if (!structure.RaycastSpatial(
                 rayOrigin,
-                -localNormal,
+                localNormal,
                 reach,
                 out SpatialBlockRaycastHit hit,
                 includeLegacy: true))
