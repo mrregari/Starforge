@@ -89,24 +89,31 @@ public sealed class TcpGameServer(
 
     private bool IsAuthenticationRateLimited(string remoteAddress)
     {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         if (!_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
         {
             if (_authenticationFailures.Count >= 4096)
+            {
+                foreach (var pair in _authenticationFailures)
+                {
+                    if (pair.Value.IsExpired(now))
+                        _authenticationFailures.TryRemove(pair.Key, out _);
+                }
+            }
+
+            if (_authenticationFailures.Count >= 4096)
                 return true;
+
             window = _authenticationFailures.GetOrAdd(remoteAddress, _ => new AuthenticationFailureWindow());
         }
 
-        return window.IsLimited(DateTimeOffset.UtcNow);
+        return !window.TryBeginAttempt(now);
     }
 
     private void RecordAuthenticationFailure(string remoteAddress)
     {
-        if (_authenticationFailures.Count >= 4096
-            && !_authenticationFailures.ContainsKey(remoteAddress))
-            return;
-
-        _authenticationFailures.GetOrAdd(remoteAddress, _ => new AuthenticationFailureWindow())
-            .RecordFailure(DateTimeOffset.UtcNow);
+        if (_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
+            window.RecordFailure(DateTimeOffset.UtcNow);
     }
 
     private async Task AutosaveLoopAsync(CancellationToken cancellationToken)
@@ -1676,18 +1683,30 @@ public sealed class TcpGameServer(
     private sealed class AuthenticationFailureWindow
     {
         private static readonly TimeSpan WindowLength = TimeSpan.FromMinutes(1);
+        private const int MaximumAttempts = 20;
         private const int MaximumFailures = 5;
         private readonly object _sync = new();
         private DateTimeOffset _windowStarted;
+        private int _attempts;
         private int _failures;
 
-        public bool IsLimited(DateTimeOffset now)
+        public bool TryBeginAttempt(DateTimeOffset now)
         {
             lock (_sync)
             {
                 ResetIfExpired(now);
-                return _failures >= MaximumFailures;
+                if (_attempts >= MaximumAttempts || _failures >= MaximumFailures)
+                    return false;
+
+                _attempts++;
+                return true;
             }
+        }
+
+        public bool IsExpired(DateTimeOffset now)
+        {
+            lock (_sync)
+                return _windowStarted != default && now - _windowStarted >= WindowLength;
         }
 
         public void RecordFailure(DateTimeOffset now)
@@ -1704,6 +1723,7 @@ public sealed class TcpGameServer(
             if (_windowStarted == default || now - _windowStarted >= WindowLength)
             {
                 _windowStarted = now;
+                _attempts = 0;
                 _failures = 0;
             }
         }
