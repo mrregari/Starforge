@@ -86,10 +86,22 @@ public sealed class TcpGameClient : IDisposable
             if (string.IsNullOrWhiteSpace(line))
                 throw new IOException("Сервер закрыл соединение до challenge аутентификации.");
 
+            using (JsonDocument firstResponse = JsonDocument.Parse(line))
+            {
+                if (!firstResponse.RootElement.TryGetProperty("type", out JsonElement messageType)
+                    || messageType.GetString() != NetworkMessageTypes.AuthenticationChallenge)
+                {
+                    var rejected = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
+                        ?? throw new IOException("Сервер прислал некорректный ответ handshake.");
+                    throw new InvalidOperationException($"Сервер отклонил подключение: {rejected.Message}");
+                }
+            }
+
             var challenge = JsonSerializer.Deserialize<ServerAuthenticationChallenge>(line, JsonOptions)
                 ?? throw new IOException("Сервер прислал некорректный challenge.");
-            if (challenge.Type != NetworkMessageTypes.AuthenticationChallenge)
-                throw new IOException("Сервер не запросил подтверждение личности.");
+            if (challenge.Type != NetworkMessageTypes.AuthenticationChallenge
+                || challenge.ChallengeId == Guid.Empty)
+                throw new IOException("Сервер прислал некорректный challenge.");
 
             byte[] payload = PlayerAuthenticationProtocol.BuildSignedPayload(challenge.ChallengeId, challenge.Nonce);
             byte[] signature;
