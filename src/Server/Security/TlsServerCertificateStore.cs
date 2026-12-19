@@ -102,7 +102,7 @@ public static class TlsServerCertificateStore
         }
     }
 
-    private static void ValidateIssuedCertificate(X509Certificate2 certificate, string expectedDomain)
+    public static void ValidateIssuedCertificate(X509Certificate2 certificate, string expectedDomain)
     {
         if (!certificate.HasPrivateKey)
             throw new CryptographicException("ACME leaf certificate has no private key.");
