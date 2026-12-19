@@ -73,8 +73,17 @@ public sealed class TcpGameClient : IDisposable
                     if (certificate is null)
                         return false;
 
-                    // При первом подключении GetOrTrust требует сверить отпечаток
-                    // с консолью сервера. При последующих используется сохранённый pin.
+                    // Явно переданный pin остаётся доступен тестам и администраторским сценариям.
+                    if (!string.IsNullOrWhiteSpace(serverCertificateSha256))
+                        return CertificatePin.Validate(certificate, serverCertificateSha256, errors);
+
+                    // Публичный ACME-сертификат проверяется штатным системным trust store:
+                    // цепочка CA и имя хоста должны совпасть. В этом режиме никаких prompts нет.
+                    if (errors == SslPolicyErrors.None)
+                        return true;
+
+                    // Локальный self-signed режим сохраняет проверяемое первое доверие.
+                    // Принимаем его только после совпадения pin, а не просто из-за ошибки CA.
                     string presentedPin = CertificatePin.Compute(certificate);
                     if (!CertificatePin.Validate(certificate, presentedPin, errors))
                         return false;
@@ -86,7 +95,7 @@ public sealed class TcpGameClient : IDisposable
             {
                 TargetHost = host,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                CertificateRevocationCheckMode = X509RevocationMode.Online
             }, timeout.Token);
 
             Stream stream = tlsStream;
