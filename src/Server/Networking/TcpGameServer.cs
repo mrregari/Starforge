@@ -1972,7 +1972,13 @@ public sealed class TcpGameServer(
             connection.LastSentRemoteShipStates.Remove(entityId);
         }
 
-        if (changed.Count == 0 && removed.Count == 0 && geometryDeltas.Count == 0)
+        RemoteShipState[] newlyAddedShips =
+            CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors);
+        foreach (RemoteShipState ship in newlyAddedShips)
+            connection.LastSentRemoteShipStates[ship.EntityId] = ship;
+
+        if (changed.Count == 0 && removed.Count == 0
+            && newlyAddedShips.Length == 0 && geometryDeltas.Count == 0)
             return null;
 
         connection.EntityRevision++;
@@ -1981,7 +1987,7 @@ public sealed class TcpGameServer(
             EntityRevision: connection.EntityRevision,
             Entities: changed.ToArray(),
             RemovedEntityIds: removed.ToArray(),
-            RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors),
+            RemoteShips: newlyAddedShips,
             RemoteShipDeltas: geometryDeltas.ToArray());
     }
 
