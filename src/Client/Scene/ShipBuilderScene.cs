@@ -1546,6 +1546,62 @@ public sealed class ShipBuilderScene
 
     private void CopySelection()
     {
+        if (_selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
+        {
+            if (!TryGetLegacySelectionAnchor(out var mixedAnchorCell, out SpatialBlock mixedAnchor)
+                || _selectedBlocks.Count + _selectedSpatialBlocks.Count > BlockStructure.MaximumBatchPlacementCount)
+            {
+                Console.WriteLine("Не удалось определить общий якорь смешанной группы.");
+                return;
+            }
+
+            ClipboardBlock[] legacyClipboard = _selectedBlocks
+                .Where(cell => cell != Ship.Core)
+                .Select(cell =>
+                {
+                    Block block = Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z);
+                    return new ClipboardBlock(
+                        cell.X - mixedAnchorCell.X,
+                        cell.Y - mixedAnchorCell.Y,
+                        cell.Z - mixedAnchorCell.Z,
+                        block.Id);
+                })
+                .Where(block => block.BlockId != 0)
+                .ToArray();
+
+            Quaternion inverseAnchor = Quaternion.Inverse(mixedAnchor.Geometry.Orientation);
+            var spatialClipboard = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
+            foreach (long instanceId in _selectedSpatialBlocks.Order())
+            {
+                if (Ship.IsLegacySpatialBlock(instanceId)
+                    || !Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                    || !RegistryCanResize(block.Block.Id))
+                {
+                    Console.WriteLine("Смешанный буфер поддерживает только свободные OBB-блоки с разрешённым размером.");
+                    return;
+                }
+
+                spatialClipboard.Add(new SpatialClipboardBlock(
+                    block.Block.Id,
+                    Vector3.Transform(block.Geometry.Center - mixedAnchor.Geometry.Center, inverseAnchor),
+                    block.Geometry.Dimensions,
+                    Quaternion.Normalize(inverseAnchor * block.Geometry.Orientation)));
+            }
+
+            if (legacyClipboard.Length == 0 || spatialClipboard.Count == 0)
+            {
+                Console.WriteLine("Смешанный буфер пуст: ядро копировать нельзя.");
+                return;
+            }
+
+            _clipboard = legacyClipboard;
+            _spatialClipboard = spatialClipboard.ToArray();
+            _selectionAnchor = mixedAnchorCell;
+            Console.WriteLine(
+                $"Скопирована смешанная группа: {_clipboard.Length} legacy + {_spatialClipboard.Length} OBB блок(ов).");
+            return;
+        }
+
         if (_selectedSpatialBlocks.Count > 0)
         {
             if (_selectedBlocks.Count > 0)
