@@ -92,6 +92,96 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void ConvexMassPropertiesIntegrateWedgeAndTetrahedronExactly()
+    {
+        ConvexShapeMassProperties wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge)
+            .CalculateMassProperties(BlockDimensions.Unit, density: 2d);
+
+        Assert.Equal(0.5d, wedge.Volume, 6);
+        Assert.Equal(1d, wedge.Mass, 6);
+        Assert.Equal(new Vector3(-1f / 6f, -1f / 6f, 0f), wedge.CenterOffset);
+        Assert.Equal(5d / 36d, wedge.Ixx, 6);
+        Assert.Equal(5d / 36d, wedge.Iyy, 6);
+        Assert.Equal(1d / 9d, wedge.Izz, 6);
+        Assert.Equal(1d / 36d, wedge.Ixy, 6);
+        Assert.Equal(0d, wedge.Ixz, 6);
+        Assert.Equal(0d, wedge.Iyz, 6);
+
+        ConvexShapeMassProperties tetrahedron = ConvexBlockShapeLibrary.Get(BlockShapeKind.CornerWedge)
+            .CalculateMassProperties(BlockDimensions.Unit, density: 6d);
+
+        Assert.Equal(1d / 6d, tetrahedron.Volume, 6);
+        Assert.Equal(1d, tetrahedron.Mass, 6);
+        Assert.Equal(new Vector3(-0.25f), tetrahedron.CenterOffset);
+        Assert.Equal(3d / 40d, tetrahedron.Ixx, 6);
+        Assert.Equal(3d / 40d, tetrahedron.Iyy, 6);
+        Assert.Equal(3d / 40d, tetrahedron.Izz, 6);
+        Assert.Equal(1d / 80d, tetrahedron.Ixy, 6);
+        Assert.Equal(1d / 80d, tetrahedron.Ixz, 6);
+        Assert.Equal(1d / 80d, tetrahedron.Iyz, 6);
+    }
+
+    [Fact]
+    public void ConvexMassPropertiesRespectNonUniformInstanceDimensions()
+    {
+        ConvexShapeMassProperties properties = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge)
+            .CalculateMassProperties(
+                new BlockDimensions(new Vector3(2f, 1f, 0.5f)),
+                density: 2d);
+
+        Assert.Equal(0.5d, properties.Volume, 6);
+        Assert.Equal(1d, properties.Mass, 6);
+        Assert.Equal(new Vector3(-1f / 3f, -1f / 6f, 0f), properties.CenterOffset);
+        Assert.True(properties.Ixx > 0d);
+        Assert.True(properties.Iyy > 0d);
+        Assert.True(properties.Izz > 0d);
+        Assert.NotEqual(0d, properties.Ixy);
+    }
+
+    [Fact]
+    public void BlockStructureUsesShapeCentroidMassVolumeAndMaximumHealth()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: wedge
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "wedge"
+            """);
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        var structure = new BlockStructure("wedge-mass-properties", 5, 5, 5, registry);
+        ushort wedgeId = registry.Get("wedge").Id;
+
+        Assert.Equal((ushort)50, registry.Get("wedge").GetMaximumHealth(BlockDimensions.Unit));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, wedgeId));
+
+        StructureStats stats = structure.Stats;
+        Assert.Equal(11f, stats.TotalMass, 5);
+        Assert.Equal(1.5f, stats.TotalVolume, 5);
+        Assert.Equal(5f / 66f, stats.CenterOfMass.X, 5);
+        Assert.Equal(-1f / 66f, stats.CenterOfMass.Y, 5);
+        Assert.Equal(0f, stats.CenterOfMass.Z, 5);
+        Assert.Equal(150, stats.TotalHealth);
+        Assert.Equal(150, stats.MaxHealth);
+        Assert.Equal(50, structure.Grid.GetBlock(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z).Health);
+        Assert.True(stats.InertiaTensor.Ixy > 0d);
+    }
+
+    [Fact]
     public void ShipBlockPrototypeDefaultsToBoxAndCanDeclareShapeMetadata()
     {
         var prototypes = new PrototypeManager();
