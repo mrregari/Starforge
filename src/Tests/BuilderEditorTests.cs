@@ -99,7 +99,7 @@ public sealed class BuilderEditorTests
 
         Assert.False(ShipBuilderGizmoMath.TryIntersectRayPlane(
             Vector3.Zero, Vector3.UnitX,
-            Vector3.UnitY, Vector3.UnitX,
+            Vector3.UnitY, Vector3.UnitY,
             out _, out _));
     }
 
