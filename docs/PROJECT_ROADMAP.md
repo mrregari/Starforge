@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `01f8aeb3ced57220cb5fd93c3561bc6bd1dadd31` (PR #71–#90 merged). PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview. PR #91 открыт: mixed clipboard copy/paste, одна Builder-транзакция и protocol v25; CI ожидается. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
+**Проверенная кодовая база master:** `582f93eb115a0a0955ce1d82f37b07403bd08560` (PR #71–#93 merged). PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview; PR #93 — mixed clipboard Copy/Paste одной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `078761999b77f6f35c32d23af3a86020d4e7e1e7`. PR #31–#84 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo; PR #82/#84 — единый Transform с общими gizmo для legacy-grid и OBB (protocol v22). CI PR #84: Release Build, 225/225 тестов.
+Проверенная кодовая база: `master` на commit `582f93eb115a0a0955ce1d82f37b07403bd08560`. PR #31–#93 входят в `master`. PR #86/#87/#89 завершили смешанный Move/Rotate и общий gizmo; PR #93 завершил смешанный clipboard Copy/Paste с общей атомарной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков.
 
 ## Уже реализовано
 
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86/#87/#89 добавили атомарные mixed Move/Rotate, protocol v23/v24, общий X/Y/Z gizmo и ghost preview. PR #91 (ещё не в master) добавляет смешанный clipboard copy/paste, общую preview-валидацию и сетевую команду protocol v25. Остаётся ручная проверка Vulkan-клиента.
+Первый UI-проход, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed gizmo/ghost preview и mixed clipboard Copy/Paste находятся в master (PR #75–#93). Mixed Paste выполняется одной серверной командой `placeMixedBlocks`, protocol v25; Undo/Redo охватывает обе геометрии. CI PR #93: 232/232. Единственная незавершённая часть текущего Transform-прохода — ручная проверка Vulkan/ImGui UX на реальном клиенте. Следующий технический этап: анализ характеристик корабля, затем треугольные/клиновидные/скошенные формы и система чертежей/шаблонов.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -551,15 +551,19 @@ PR #73/#74 завершили базовый цикл репликации ship 
 12. [x] OBB Move Gizmo: оси X/Y/Z, drag, metric snap, ghost preview и server-authoritative commit — PR #76/#77; CI 207/207.
 13. [x] Rotation Gizmo: кольца X/Y/Z, угловой snap 15° по умолчанию, preview, серверная атомарная команда произвольного OBB-поворота — PR #78, protocol v22.
 14. [x] Единая точка входа Transform и общие Move/Rotate gizmo для legacy-grid и OBB — PR #82/#84; CI PR #84: 225/225.
-15. [ ] Треугольные/клиновидные/скошенные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
+15. [x] Смешанное выделение, общий Move/Rotate gizmo, mixed ghost preview и mixed clipboard Copy/Paste с одной server-authoritative транзакцией — PR #86–#93; protocol v23–v25; CI 232/232.
+16. [ ] Ручной Vulkan/ImGui UX-тест всего строительного прохода.
+17. [ ] Расширенный анализ корабля: габариты, центр масс, инерция, броня/прочность и доступные функциональные характеристики.
+18. [ ] Треугольные, клиновидные и скошенные формы с корректными bounds, picking, collision и persistence.
+19. [ ] Чертежи/шаблоны, версионирование, зеркалирование и проверка применимости blueprint.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
 
 | Направление | Оценка | Что ещё мешает считать завершённым |
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
-| OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 85% | Move/Rotate gizmo теперь единый для каждого типа геометрии, но смешанные legacy+OBB группы, общий clipboard и совместная транзакция ещё не готовы |
-| Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87 — атомарные mixed Move/Rotate; PR #91 реализует mixed clipboard copy/paste (CI ожидается). Не выполнен ручной Vulkan UX-тест |
+| OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 98% | Все операции включая mixed clipboard и общий Undo/Redo реализованы; остаётся ручная проверка Vulkan/ImGui UX |
+| Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87/#89/#93 — атомарные mixed Move/Rotate/Copy/Paste и ghost preview; CI 232/232. Не выполнен ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
@@ -598,7 +602,7 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - Rotation Gizmo (PR #78): кольца X/Y/Z, угловой snap 15° по умолчанию, произвольный угол, ghost preview с проверкой коллизий/связности и серверная атомарная транзакция (protocol v22).
 - Локальная геометрическая проверка — только preview. Сервер получает InstanceId группы, смещение или pivot/ось/угол и повторно проверяет коллизии и связность всей конструкции.
 - Состояния здоровья, размеры, InstanceId и ориентации сохраняются при Move/Rotate; клиент ждёт авторитетный snapshot/delta.
-- PR #86/#87 добавили смешанные Move/Rotate, PR #89 — общий gizmo/ghost preview. PR #91 добавляет mixed clipboard copy/paste с одной серверной транзакцией; CI ожидается.
+- PR #86/#87 добавили смешанные Move/Rotate, PR #89 — общий gizmo/ghost preview, PR #93 — mixed clipboard Copy/Paste одной server-authoritative транзакцией (protocol v25, CI 232/232).
 - [x] Undo/Redo реализовано в PR #62 и находится в master: до 100 успешных транзакций, серверная авторитетность, Ctrl+Z/Ctrl+Y, восстановление legacy grid/OBB/adaptive-состояния и subdivision budget. CI после синхронизации с master: 169 тестов, 0 ошибок/пропусков.
 - [x] Стабильная PlayerId и серверная аутентификация завершены в PR #67–#69: TLS pinning, клиентский ECDSA P-256 ключ, одноразовый challenge-response, rate limiting и привязка PlayerId к ClientConnection.
 - [x] Builder persistence в PR #70 (master): AES-256-GCM, снимки по PlayerId, проверка владельца/ContentHash, немедленное сохранение, autosave, финальная запись и reconnect/restart integration-тест; Release Build и 194 теста успешны.
