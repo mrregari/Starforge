@@ -1,0 +1,19 @@
+id: block_attitude_thruster
+parent: base_ship_block
+name: Сопло ориентации
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.2"
+      maxHealth: "14"
+      color: "0.68,0.48,0.92"
+      sortOrder: "23"
+  - type: shipActuator
+    properties:
+      role: "AttitudeThruster"
+      maxThrust: "24"
+      powerDraw: "6"
+      thrustDirection: "0,0,-1"
+      heatOutput: "1.8"
+      responseTimeSeconds: "0.05"
+      priority: "10"
