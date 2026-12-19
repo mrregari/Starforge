@@ -2633,21 +2633,12 @@ public sealed class TcpGameServer(
             return;
 
         SectorDescriptor[] descriptors = _galaxy.RegisteredSectors.ToArray();
-        using var concurrencyLimit = new SemaphoreSlim(4, 4);
-        Task<SectorRuntime>[] loads = descriptors.Select(async descriptor =>
-        {
-            await concurrencyLimit.WaitAsync(cancellationToken);
-            try
-            {
-                return await _sectorRuntimes.LoadSectorCandidateAsync(descriptor.Id, cancellationToken);
-            }
-            finally
-            {
-                concurrencyLimit.Release();
-            }
-        }).ToArray();
+        Task<SectorRuntime>[] loads = descriptors
+            .Select(descriptor => _sectorRuntimes.LoadSectorCandidateAsync(descriptor.Id, cancellationToken))
+            .ToArray();
 
         SectorRuntime[] candidates = await Task.WhenAll(loads);
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_simulationLock)
         {
             foreach (SectorRuntime candidate in candidates)
