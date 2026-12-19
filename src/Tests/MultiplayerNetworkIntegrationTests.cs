@@ -1,4 +1,5 @@
 using System.Net;
+using System.Numerics;
 using System.Net.Sockets;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -7,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
@@ -63,7 +65,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
             NetworkTimeout);
         Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
-        Assert.Equal(4, joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+        RemoteShipState joinedSecondShip = joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId);
+        Assert.Equal(4, joinedSecondShip.Blocks.Length);
+        Assert.Equal(2, joinedSecondShip.SpatialBlocks?.Length);
 
         // Each session starts in its own Builder space. Editing it must not produce
         // a WorldDelta or changed remote geometry for another player.
