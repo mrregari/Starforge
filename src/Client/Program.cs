@@ -882,7 +882,8 @@ static unsafe void Run(string[] args)
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
         bool uiWantsMouse = scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse;
-        scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse);
+        bool uiWantsKeyboard = scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureKeyboard;
+        scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;

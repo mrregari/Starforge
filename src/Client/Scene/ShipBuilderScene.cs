@@ -366,12 +366,15 @@ public sealed class ShipBuilderScene
         float deltaSeconds,
         float viewportWidth = 1280f,
         float viewportHeight = 720f,
-        bool uiWantsMouse = false)
+        bool uiWantsMouse = false,
+        bool uiWantsKeyboard = false)
     {
-        if (input.ConsumeToggleMode())
+        bool toggleMode = input.ConsumeToggleMode();
+        if (toggleMode && !uiWantsKeyboard)
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
 
-        if (input.ConsumeToggleSteeringMode() && Mode == ClientGameMode.Gameplay)
+        bool toggleSteeringMode = input.ConsumeToggleSteeringMode();
+        if (toggleSteeringMode && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
         {
             SteeringMode = SteeringMode == ShipSteeringMode.Mouse
                 ? ShipSteeringMode.Keyboard
@@ -401,7 +404,7 @@ public sealed class ShipBuilderScene
             }
         }
 
-        if (input.ConsumeSectorTransition())
+        if (input.ConsumeSectorTransition() && !uiWantsKeyboard)
             RequestSectorTransition();
 
         ShipControlState shipInput = Mode == ClientGameMode.Gameplay
@@ -459,13 +462,13 @@ public sealed class ShipBuilderScene
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
         int selection = input.ConsumeBlockSelection();
-        if (selection >= 1 && selection <= _registry.Buildable.Count)
+        if (!uiWantsKeyboard && selection >= 1 && selection <= _registry.Buildable.Count)
         {
             SelectedBlock = _registry.Buildable[selection - 1];
             Console.WriteLine($"Выбран блок: {SelectedBlock.Name}");
         }
 
-        if (input.ConsumeToggleInspect())
+        if (input.ConsumeToggleInspect() && !uiWantsKeyboard)
         {
             _inspect = !_inspect;
             Console.WriteLine(_inspect ? "Осмотр: корабль вращается" : "Осмотр выключен");
@@ -488,7 +491,7 @@ public sealed class ShipBuilderScene
             SelectTarget(selectGroup, addToSelection);
 
         bool undoClicked = input.ConsumeUndoBuilderEdit();
-        if (Mode == ClientGameMode.Builder && undoClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsKeyboard && undoClicked)
         {
             bool queued;
             if (_networkClient is not null)
@@ -503,7 +506,7 @@ public sealed class ShipBuilderScene
         }
 
         bool redoClicked = input.ConsumeRedoBuilderEdit();
-        if (Mode == ClientGameMode.Builder && redoClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsKeyboard && redoClicked)
         {
             bool queued;
             if (_networkClient is not null)
@@ -518,15 +521,15 @@ public sealed class ShipBuilderScene
         }
 
         bool copyClicked = input.ConsumeCopySelection();
-        if (Mode == ClientGameMode.Builder && copyClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsKeyboard && copyClicked)
             CopySelection();
 
         bool removeClicked = input.ConsumeRemoveClick();
-        if (Mode == ClientGameMode.Builder && removeClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsKeyboard && removeClicked)
             RemoveSelection();
 
         bool pasteClicked = input.ConsumePasteSelection();
-        if (Mode == ClientGameMode.Builder && pasteClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsKeyboard && pasteClicked)
             BeginPastePreview();
 
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
