@@ -2,6 +2,7 @@ using System.Numerics;
 using Engine.Entities;
 using GameShared.Components;
 using GameShared.Content;
+using GameShared.Debugging;
 using GameShared.Physics;
 using GameShared.Systems;
 using GameShared.World;
@@ -81,6 +82,7 @@ public sealed class StaticArenaCollisionTests
 
         Assert.Equal(3, home.Systems.Count);
         Assert.Equal(2, destination.Systems.Count);
+        Assert.Equal(DebugArenaGeometry.ObstacleCount, new StaticBoxCollisionSystem().ColliderCount);
     }
 
     [Fact]
@@ -104,8 +106,11 @@ public sealed class StaticArenaCollisionTests
 
         // Финишная стена расположена на Z=-52. Корабль должен остановить swept SAT,
         // хотя за один тик без collision он пролетел бы далеко за границы полигона.
-        Assert.True(transform.Position.Z > -52f - 1f - 10f);
-        Assert.True(transform.Position.Z < -40f);
+        float requiredMinimumZ = -52f + 0.5f
+            + MathF.Max(MathF.Abs(structure.Stats.BoundsMin.Z), MathF.Abs(structure.Stats.BoundsMax.Z))
+            - 0.05f;
+        Assert.True(transform.Position.Z >= requiredMinimumZ);
+        Assert.True(transform.Position.Z < 0f);
         Assert.True(physics.LinearVelocity.Z > 0f);
         Assert.True(structure.Stats.TotalHealth < hullBefore);
     }
