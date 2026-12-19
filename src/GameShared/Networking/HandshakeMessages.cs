@@ -34,6 +34,8 @@ public static class NetworkMessageTypes
     public const string ChangeMode = "changeMode";
     public const string ChangeSector = "changeSector";
     public const string DamageBlock = "damageBlock";
+    public const string AuthenticationChallenge = "authenticationChallenge";
+    public const string AuthenticationProof = "authenticationProof";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
