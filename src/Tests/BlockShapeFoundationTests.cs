@@ -216,7 +216,8 @@ public sealed class BlockShapeFoundationTests
             out BlockRaycastHit hit));
         Assert.Equal(0.5f, hit.Distance, 4);
         Assert.Equal(Vector3.UnitZ, hit.Normal);
-        Assert.Equal(new Vector3(0.75f, -0.25f, 0.5f), hit.Point);
+        // Legacy BlockRaycastHit.Point is expressed in grid coordinates (structure-local + grid center).
+        Assert.Equal(new Vector3(3.25f, 2.25f, 3f), hit.Point);
     }
 
     [Fact]
