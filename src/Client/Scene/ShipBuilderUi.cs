@@ -196,13 +196,45 @@ public static class ShipBuilderUi
     private static void DrawGameplay(ShipBuilderScene scene)
     {
         ImGui.SetNextWindowPos(new float2(16, 16), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(300, 100), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(320, 164), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / FLIGHT"u8))
         {
             ImGui.Text("SHIP CONTROL ACTIVE"u8);
             ImGui.Text($"STEERING  {scene.SteeringMode}");
             ImGui.Text("B  RETURN TO PRIVATE SHIPYARD"u8);
             ImGui.Text("F2  CHANGE STEERING MODE"u8);
+            ImGui.Text("F3  TOGGLE TEST ARENA  |  F4  TELEMETRY"u8);
+
+            bool arenaVisible = scene.DebugArenaVisible;
+            if (ImGui.Checkbox("SHOW TEST ARENA", ref arenaVisible))
+                scene.SetDebugArenaVisible(arenaVisible);
+            bool telemetryVisible = scene.DebugTelemetryVisible;
+            if (ImGui.Checkbox("SHOW PHYSICS TELEMETRY", ref telemetryVisible))
+                scene.SetDebugTelemetryVisible(telemetryVisible);
+        }
+        ImGui.End();
+
+        if (!scene.DebugTelemetryVisible)
+            return;
+
+        ImGui.SetNextWindowPos(new float2(16, 194), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(330, 204), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("PHYSICS / TEST STAND"u8))
+        {
+            ImGui.Text($"SPEED      {scene.DebugSpeedMetersPerSecond,8:0.00} m/s");
+            ImGui.Text($"            {scene.DebugSpeedKilometersPerHour,8:0.0} km/h");
+            ImGui.Text($"ACCEL      {scene.DebugAccelerationMetersPerSecondSquared,8:0.00} m/s^2");
+            ImGui.Text($"ANGULAR    {scene.DebugAngularSpeedDegreesPerSecond,8:0.0} deg/s");
+
+            Vector3 velocity = scene.DebugMeasuredVelocity;
+            Vector3 position = scene.DebugPosition;
+            ImGui.Separator();
+            ImGui.Text($"VELOCITY   {velocity.X:0.00}, {velocity.Y:0.00}, {velocity.Z:0.00}");
+            ImGui.Text($"POSITION   {position.X:0.0}, {position.Y:0.0}, {position.Z:0.0}");
+            ImGui.Separator();
+            ImGui.Text(scene.DebugTelemetrySource);
+            ImGui.Text("ARENA GEOMETRY IS CLIENT-SIDE ONLY");
+            ImGui.Text("COLLISION RESPONSE: NOT INTEGRATED");
         }
         ImGui.End();
     }
