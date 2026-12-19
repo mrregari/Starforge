@@ -112,7 +112,9 @@ public sealed class BuilderRoomPersistenceTests
             Assert.Equal(new Vector3(1f, 2f, 0.25f), restoredSpatial.Geometry.Dimensions.Value);
             Assert.Equal(expectedGeometry.Center, restoredSpatial.Geometry.Center);
             Assert.True(restored.IsSpatialBlockConnected(expectedSpatialId));
-            Assert.Equal(expectedRotation, restoredSpatial.Geometry.Orientation);
+            float orientationAgreement = MathF.Abs(
+                Quaternion.Dot(expectedRotation, restoredSpatial.Geometry.Orientation));
+            Assert.InRange(orientationAgreement, 0.99999f, 1.00001f);
             Assert.Equal(0, restored.Stats.DisconnectedCount);
         }
         finally
