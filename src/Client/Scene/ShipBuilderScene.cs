@@ -1655,6 +1655,10 @@ public sealed class ShipBuilderScene
             long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
             bool rotateMode = ActiveTool == ShipBuilderTool.Rotate
                 || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode;
+            bool moveMode = ActiveTool == ShipBuilderTool.Move
+                || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode;
+            if (!rotateMode && !moveMode)
+                return;
 
             if (rotateMode)
             {
@@ -1668,11 +1672,14 @@ public sealed class ShipBuilderScene
                     return;
 
                 Vector3 pivot = Ship.CellToLocal(pivotCell.X, pivotCell.Y, pivotCell.Z);
-                Vector3 axis = GetRotationAxisVector(_rotationAxis);
+                BlockRotationAxis previewAxis = _legacyRotationGizmoDragging
+                    ? _legacyRotationGizmoAxis
+                    : _rotationAxis;
+                Vector3 axis = GetRotationAxisVector(previewAxis);
                 Quaternion rotation = Quaternion.CreateFromAxisAngle(axis, quarterTurns * (MathF.PI / 2f));
                 foreach (var source in legacySources)
                 {
-                    if (!BlockStructure.TryGetRotatedCell(source, pivotCell, _rotationAxis, quarterTurns, out var destination))
+                    if (!BlockStructure.TryGetRotatedCell(source, pivotCell, previewAxis, quarterTurns, out var destination))
                         return;
                     Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
                     if (!block.IsAir)
@@ -1691,7 +1698,7 @@ public sealed class ShipBuilderScene
                 }
 
                 _ghostPreviewValid = Ship.CanRotateMixedBlocks(
-                    legacySources, spatialIds, pivotCell, _rotationAxis, quarterTurns);
+                    legacySources, spatialIds, pivotCell, previewAxis, quarterTurns);
                 return;
             }
 
