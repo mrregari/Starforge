@@ -3360,6 +3360,39 @@ public sealed class ShipBuilderScene
         return true;
     }
 
+    private bool TryCreateMixedClipboardPlacements(out BlockEdit[] legacyEdits, out SpatialBlockPlacement[] spatialPlacements)
+    {
+        legacyEdits = [];
+        spatialPlacements = [];
+        if (_clipboard is not { Length: > 0 } || _spatialClipboard is not { Length: > 0 }
+            || _targetStructure != Ship || IsSpatialTargetActive
+            || !Ship.Grid.IsInside(_target.X, _target.Y, _target.Z)
+            || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+            return false;
+
+        int anchorX = _target.X + (int)_target.Normal.X;
+        int anchorY = _target.Y + (int)_target.Normal.Y;
+        int anchorZ = _target.Z + (int)_target.Normal.Z;
+        if (!Ship.Grid.IsInside(anchorX, anchorY, anchorZ))
+            return false;
+
+        legacyEdits = BuildPasteEditsAt(anchorX, anchorY, anchorZ);
+        Vector3 anchorCenter = Ship.CellToLocal(anchorX, anchorY, anchorZ);
+        var placements = new SpatialBlockPlacement[_spatialClipboard.Length];
+        for (int i = 0; i < _spatialClipboard.Length; i++)
+        {
+            SpatialClipboardBlock block = _spatialClipboard[i];
+            var geometry = new BlockInstanceGeometry(
+                anchorCenter + block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation);
+            placements[i] = new SpatialBlockPlacement(block.BlockId, geometry);
+        }
+
+        spatialPlacements = placements;
+        return legacyEdits.Length > 0 && spatialPlacements.Length > 0;
+    }
+
     private bool TryGetSpatialMoveOffset(SpatialBlock anchor, out Vector3 offset)
     {
         offset = default;
