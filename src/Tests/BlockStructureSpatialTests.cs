@@ -971,4 +971,44 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(resized, restoredSpatial.Geometry.Dimensions);
     }
 
+    [Fact]
+    public void BuilderSpatialRaycastCanTargetLegacyBlocksWithoutUsingGridDda()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        Assert.True(structure.PlaceBlockAt(x, structure.Core.Y, structure.Core.Z, "hull"));
+
+        Vector3 localOrigin = new(3f, 0f, 0f);
+        Vector3 worldOrigin = Vector3.Transform(localOrigin, structure.WorldMatrix);
+        Vector3 worldDirection = Vector3.Normalize(
+            Vector3.TransformNormal(-Vector3.UnitX, structure.WorldMatrix));
+
+        Assert.False(structure.RaycastSpatial(
+            worldOrigin, worldDirection, 10f, out _));
+
+        Assert.True(structure.RaycastSpatial(
+            worldOrigin, worldDirection, 10f, out SpatialBlockRaycastHit hit,
+            includeLegacy: true));
+        Assert.Equal("hull", structure.Registry.Find(hit.Block.Block.Id)!.PrototypeId);
+        Assert.True(structure.IsLegacySpatialBlock(hit.Block.InstanceId));
+    }
+
+    [Fact]
+    public void SpatialConnectedGroupIncludesUntouchedLegacyBlocks()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.PlaceBlockAt(x + 1, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock first));
+        Assert.True(structure.TryGetLegacySpatialBlock(x + 1, y, z, out SpatialBlock second));
+
+        IReadOnlyList<long> group = structure.GetSpatialConnectedGroup(first.InstanceId);
+
+        Assert.Equal(new[] { first.InstanceId, second.InstanceId }.Order(), group);
+        Assert.All(group, structure.IsSpatialBlockConnected);
+    }
+
 }
