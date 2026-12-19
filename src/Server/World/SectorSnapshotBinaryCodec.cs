@@ -118,7 +118,7 @@ public static class SectorSnapshotBinaryCodec
                                 }
                             }
 
-                            if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                            if (snapshot.Version >= SectorSnapshotService.FifthVersion)
                             {
                                 SpatialBlockSnapshot[] spatialBlocks = structure.SpatialBlocks ?? [];
                                 writer.Write(spatialBlocks.Length);
@@ -132,6 +132,17 @@ public static class SectorSnapshotBinaryCodec
                                     WriteQuaternion(writer, spatial.Orientation);
                                 }
                             }
+                        }
+                    }
+
+                    if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                    {
+                        bool hasOwnership = entity.ShipId.HasValue;
+                        writer.Write(hasOwnership);
+                        if (hasOwnership)
+                        {
+                            writer.Write(entity.ShipId!.Value.ToByteArray());
+                            writer.Write(entity.OwnerPlayerId!.Value.ToByteArray());
                         }
                     }
                 }
@@ -167,6 +178,7 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.PreviousVersion
                     && version != SectorSnapshotService.ThirdVersion
                     && version != SectorSnapshotService.FourthVersion
+                    && version != SectorSnapshotService.FifthVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -273,7 +285,7 @@ public static class SectorSnapshotBinaryCodec
                         }
 
                         SpatialBlockSnapshot[]? spatialBlocks = null;
-                        if (version >= SectorSnapshotService.CurrentVersion)
+                        if (version >= SectorSnapshotService.FifthVersion)
                         {
                             int spatialCount = reader.ReadInt32();
                             if (spatialCount < 0 || spatialCount > BlockStructure.MaximumSpatialBlockCount
@@ -297,7 +309,16 @@ public static class SectorSnapshotBinaryCodec
                             sizeX, sizeY, sizeZ, subdivisionBudgetCapacity, blocks, spatialBlocks);
                     }
 
-                    entities[i] = new SectorEntitySnapshot(id, prototypeId, entityName, transform, physics, control, structure);
+                    Guid? shipId = null;
+                    Guid? ownerPlayerId = null;
+                    if (version >= SectorSnapshotService.CurrentVersion && ReadBoolean(reader))
+                    {
+                        shipId = new Guid(ReadExact(reader, 16));
+                        ownerPlayerId = new Guid(ReadExact(reader, 16));
+                    }
+
+                    entities[i] = new SectorEntitySnapshot(
+                        id, prototypeId, entityName, transform, physics, control, structure, shipId, ownerPlayerId);
                 }
 
                 if (buffer.Position != buffer.Length)

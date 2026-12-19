@@ -26,6 +26,7 @@ public sealed class SectorRuntime
     public EntityManager Entities { get; }
     public EntitySystemRunner Systems { get; }
     public SectorManager Sectors { get; } = new();
+    public DateTimeOffset LastSavedAtUtc { get; internal set; }
 
     /// <summary>Сектор активен, пока в нём находится хотя бы один подключённый игрок.</summary>
     public bool IsActive => ConnectedPlayerCount > 0;
@@ -120,7 +121,10 @@ public sealed class SectorRuntimeManager
         {
             SectorSnapshot? snapshot = _snapshotStore.LoadAsync(id).GetAwaiter().GetResult();
             if (snapshot is not null)
+            {
                 SectorSnapshotService.Restore(snapshot, runtime, _content);
+                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+            }
         }
 
         _runtimes.Add(id, runtime);
@@ -147,7 +151,14 @@ public sealed class SectorRuntimeManager
             throw new InvalidOperationException("Хранилище снимков секторов не настроено.");
 
         foreach (SectorSnapshot snapshot in snapshots)
+        {
             await _snapshotStore.SaveAsync(snapshot, cancellationToken);
+            if (_runtimes.TryGetValue(snapshot.SectorId, out SectorRuntime? runtime)
+                && snapshot.SavedAtUtc > runtime.LastSavedAtUtc)
+            {
+                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+            }
+        }
     }
 
     /// <summary>Выгружает только существующие неактивные runtime; вызывающий отвечает за успешный save.</summary>

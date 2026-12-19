@@ -30,7 +30,9 @@ public sealed record SectorEntitySnapshot(
     TransformSnapshot? Transform,
     PhysicsSnapshot? Physics,
     ShipControlSnapshot? Control,
-    ShipStructureSnapshot? Structure = null);
+    ShipStructureSnapshot? Structure = null,
+    Guid? ShipId = null,
+    Guid? OwnerPlayerId = null);
 
 public readonly record struct Vector3Snapshot(float X, float Y, float Z)
 {
@@ -84,7 +86,8 @@ public static class SectorSnapshotService
     public const int PreviousVersion = 2;
     public const int ThirdVersion = 3;
     public const int FourthVersion = 4;
-    public const int CurrentVersion = 5;
+    public const int FifthVersion = 5;
+    public const int CurrentVersion = 6;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -124,7 +127,8 @@ public static class SectorSnapshotService
                     and not SectorComponent
                     and not ShipControlComponent
                     and not ShipBlockComponent
-                    and not ShipStructureComponent)
+                    and not ShipStructureComponent
+                    and not ShipOwnershipComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
@@ -171,6 +175,14 @@ public static class SectorSnapshotService
             if (entity.TryGetComponent(out ShipStructureComponent? structureComponent) && structureComponent is not null)
                 structure = CaptureStructure(structureComponent.Structure);
 
+            Guid? shipId = null;
+            Guid? ownerPlayerId = null;
+            if (entity.TryGetComponent(out ShipOwnershipComponent? ownership) && ownership is not null)
+            {
+                shipId = ownership.ShipId;
+                ownerPlayerId = ownership.OwnerPlayerId;
+            }
+
             entities.Add(new SectorEntitySnapshot(
                 entity.Id,
                 entity.PrototypeId,
@@ -178,7 +190,9 @@ public static class SectorSnapshotService
                 transform,
                 physics,
                 control,
-                structure));
+                structure,
+                shipId,
+                ownerPlayerId));
         }
 
         var snapshot = new SectorSnapshot(
@@ -263,6 +277,9 @@ public static class SectorSnapshotService
             if (entitySnapshot.Structure is { } shipStructure)
                 entity.SetComponent(new ShipStructureComponent(RestoreStructure(shipStructure, content.Blocks, entitySnapshot.Name)));
 
+            if (entitySnapshot.ShipId is Guid shipId && entitySnapshot.OwnerPlayerId is Guid ownerPlayerId)
+                entity.SetComponent(new ShipOwnershipComponent(shipId, ownerPlayerId));
+
             entity.SetComponent(new SectorComponent(runtime.Id));
             runtime.Sectors.Register(entity, runtime.Id);
         }
@@ -275,9 +292,10 @@ public static class SectorSnapshotService
             && snapshot.Version != PreviousVersion
             && snapshot.Version != ThirdVersion
             && snapshot.Version != FourthVersion
+            && snapshot.Version != FifthVersion
             && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -290,6 +308,8 @@ public static class SectorSnapshotService
             throw new InvalidDataException("Снимок не содержит времени сохранения или списка сущностей.");
 
         var ids = new HashSet<long>();
+        var shipIds = new HashSet<Guid>();
+        var shipOwners = new HashSet<Guid>();
         foreach (SectorEntitySnapshot entity in snapshot.Entities)
         {
             if (entity is null || entity.Id <= 0 || !ids.Add(entity.Id))
@@ -326,6 +346,20 @@ public static class SectorSnapshotService
                     || !IsAxisValid(control.Strafe)))
             {
                 throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный ShipControl.");
+            }
+
+            if (snapshot.Version < CurrentVersion && (entity.ShipId is not null || entity.OwnerPlayerId is not null))
+                throw new InvalidDataException("Старая версия снимка не может содержать идентичность владельца корабля.");
+
+            if (entity.ShipId.HasValue || entity.OwnerPlayerId.HasValue)
+            {
+                if (entity.ShipId is not Guid shipId || entity.OwnerPlayerId is not Guid ownerPlayerId
+                    || shipId == Guid.Empty || ownerPlayerId == Guid.Empty
+                    || !shipIds.Add(shipId) || !shipOwners.Add(ownerPlayerId)
+                    || entity.Structure is null)
+                {
+                    throw new InvalidDataException("Снимок содержит некорректную или повторную идентичность корабля/владельца.");
+                }
             }
 
             if (entity.Structure is { } structure)
@@ -592,7 +626,7 @@ public static class SectorSnapshotService
             || snapshot.Blocks is null || snapshot.Blocks.Length is 0 or > 4096
             || (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount
             || snapshot.Blocks.Length + (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount
-            || (version < CurrentVersion && snapshot.SpatialBlocks is { Length: > 0 }))
+            || (version < FifthVersion && snapshot.SpatialBlocks is { Length: > 0 }))
             throw new InvalidDataException($"Сущность {entityId} содержит недопустимую сетку корабля.");
 
         var indexes = new HashSet<int>();
