@@ -3,12 +3,13 @@ using Engine.World;
 
 namespace Engine.Structures;
 
-/// <summary>Строит геометрию нового блока, прилегающего к выбранной грани существующего OBB.</summary>
+/// <summary>Строит геометрию нового блока, прилегающего к выбранной грани существующего блока.</summary>
 public static class SpatialBlockPlacementBuilder
 {
     /// <summary>
-    /// Размещает новый блок снаружи выбранной грани. Центр берётся из точки попадания,
-    /// размеры — из нового экземпляра, ориентация наследуется от целевого блока.
+    /// Размещает новый блок без construction-grid: опорная грань остаётся общей,
+    /// а центр на плоскости грани привязывается к ближайшему месту с шагом размера нового блока.
+    /// Ориентация нового блока наследуется от опорного экземпляра.
     /// </summary>
     public static bool TryCreateOnFace(
         ushort blockId,
@@ -31,9 +32,9 @@ public static class SpatialBlockPlacementBuilder
             return false;
 
         Vector3 normal = Vector3.Normalize(outwardNormal);
-        Vector3 localNormal = Vector3.Transform(
-            normal,
-            Quaternion.Inverse(targetGeometry.Orientation));
+        Quaternion inverseOrientation = Quaternion.Inverse(targetGeometry.Orientation);
+        Vector3 localNormal = Vector3.Normalize(Vector3.Transform(normal, inverseOrientation));
+        Vector3 localHit = Vector3.Transform(hitPoint - targetGeometry.Center, inverseOrientation);
 
         float axisX = MathF.Abs(localNormal.X);
         float axisY = MathF.Abs(localNormal.Y);
@@ -41,20 +42,71 @@ public static class SpatialBlockPlacementBuilder
         if (MathF.Max(axisX, MathF.Max(axisY, axisZ)) < 0.999f)
             return false;
 
-        Vector3 halfDimensions = dimensions.Value * 0.5f;
-        float offset = axisX * halfDimensions.X
-            + axisY * halfDimensions.Y
-            + axisZ * halfDimensions.Z;
-        Vector3 center = hitPoint + normal * offset;
+        int normalAxis = axisX >= axisY && axisX >= axisZ ? 0
+            : axisY >= axisZ ? 1
+            : 2;
+        float normalSign = MathF.Sign(GetComponent(localNormal, normalAxis));
+        if (normalSign == 0f)
+            return false;
+
+        Vector3 targetHalf = targetGeometry.Dimensions.Value * 0.5f;
+        Vector3 placementHalf = dimensions.Value * 0.5f;
+        Vector3 localCenter = Vector3.Zero;
+
+        // Новый блок касается опорной грани без зазора и без пересечения.
+        SetComponent(
+            ref localCenter,
+            normalAxis,
+            normalSign * (GetComponent(targetHalf, normalAxis) + GetComponent(placementHalf, normalAxis)));
+
+        // На плоскости опоры размещаем блоки рядами, размер к размеру.
+        // Это убирает произвольный сдвиг мышью и даёт повторяемые габариты/стыки без мировой сетки.
+        for (int axis = 0; axis < 3; axis++)
+        {
+            if (axis == normalAxis)
+                continue;
+
+            float targetExtent = GetComponent(targetHalf, axis);
+            float newExtent = GetComponent(placementHalf, axis);
+            float minimumCenter = -targetExtent + newExtent;
+            float maximumCenter = targetExtent - newExtent;
+            float snappedCenter = 0f;
+
+            if (minimumCenter <= maximumCenter)
+            {
+                float step = GetComponent(dimensions.Value, axis);
+                float index = MathF.Round((GetComponent(localHit, axis) - minimumCenter) / step);
+                snappedCenter = Math.Clamp(minimumCenter + index * step, minimumCenter, maximumCenter);
+            }
+
+            SetComponent(ref localCenter, axis, snappedCenter);
+        }
+
+        Vector3 center = targetGeometry.Center
+            + Vector3.Transform(localCenter, targetGeometry.Orientation);
         if (!IsFinite(center))
             return false;
 
-        var geometry = new BlockInstanceGeometry(
-            center,
-            dimensions,
-            targetGeometry.Orientation);
+        var geometry = new BlockInstanceGeometry(center, dimensions, targetGeometry.Orientation);
         placement = new SpatialBlockPlacement(blockId, geometry);
         return true;
+    }
+
+    private static float GetComponent(Vector3 value, int axis) => axis switch
+    {
+        0 => value.X,
+        1 => value.Y,
+        _ => value.Z
+    };
+
+    private static void SetComponent(ref Vector3 value, int axis, float component)
+    {
+        switch (axis)
+        {
+            case 0: value.X = component; break;
+            case 1: value.Y = component; break;
+            default: value.Z = component; break;
+        }
     }
 
     private static bool IsFinite(Vector3 value) =>
