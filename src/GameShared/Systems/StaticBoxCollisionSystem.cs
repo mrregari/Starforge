@@ -218,10 +218,14 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         OrientedBox3 obstacle,
         Vector3 normal)
     {
-        // Центры опорных граней дают стабильнее точку контакта, чем угол одного из OBB.
+        // Tangential coordinates are anchored to the ship face. The static wall can be
+        // much taller/wider than the actual hull, so averaging both face centers could place
+        // the impact point outside the ship's real occupied area and miss the damaged block.
         Vector3 shipFace = FaceCenterToward(ship, -normal);
         Vector3 obstacleFace = FaceCenterToward(obstacle, normal);
-        return (shipFace + obstacleFace) * 0.5f;
+        float obstaclePlane = Vector3.Dot(obstacleFace, normal);
+        float shipPlane = Vector3.Dot(shipFace, normal);
+        return shipFace + normal * ((obstaclePlane - shipPlane) * 0.5f);
     }
 
     private static Vector3 FaceCenterToward(OrientedBox3 box, Vector3 direction)
