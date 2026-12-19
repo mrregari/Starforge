@@ -136,7 +136,7 @@ public sealed class AcmeCertificateManager(
     {
         cancellationToken.ThrowIfCancellationRequested();
         string securityDirectory = Path.Combine(_dataDirectory, "security");
-        Directory.CreateDirectory(securityDirectory);
+        System.IO.Directory.CreateDirectory(securityDirectory);
         RestrictDirectory(securityDirectory);
         string accountKeyPath = Path.Combine(securityDirectory, "acme-account-key.pem");
 
@@ -160,11 +160,13 @@ public sealed class AcmeCertificateManager(
         var acme = new AcmeContext(directory, accountKey);
         try
         {
-            await acme.Account(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await acme.Account();
         }
         catch (AcmeRequestException)
         {
-            await acme.NewAccount(_options.Email, termsOfServiceAgreed: true, cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await acme.NewAccount(_options.Email, termsOfServiceAgreed: true);
         }
 
         return acme;
@@ -175,7 +177,8 @@ public sealed class AcmeCertificateManager(
         Console.WriteLine($"ACME TLS: запрашивается сертификат для {_options.Domain} " +
             $"({_options.UseStaging switch { true => "staging", false => "production" }}).");
 
-        var order = await acme.NewOrder(new[] { _options.Domain }, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var order = await acme.NewOrder(new[] { _options.Domain });
         var challengeLeases = new List<IDisposable>();
         await using var challengeServer = new AcmeHttpChallengeServer(_options.Domain, _options.WebRoot);
 
@@ -183,18 +186,21 @@ public sealed class AcmeCertificateManager(
         {
             foreach (IAuthorizationContext authorization in await order.Authorizations(cancellationToken))
             {
-                var resource = await authorization.Resource(cancellationToken);
-                if (resource.Status == AuthorizationStatus.Valid)
+                cancellationToken.ThrowIfCancellationRequested();
+                var resource = await authorization.Resource();
+                if (resource.Status == Certes.Acme.Resource.AuthorizationStatus.Valid)
                     continue;
 
-                IChallengeContext challenge = await authorization.Http(cancellationToken)
+                IChallengeContext challenge = await authorization.Http()
                     ?? throw new InvalidOperationException("ACME CA не предложил HTTP-01 challenge.");
 
                 if (challengeLeases.Count == 0)
                     challengeServer.Start();
 
                 challengeLeases.Add(challengeServer.Publish(challenge.Token, challenge.KeyAuthz));
-                await challenge.Validate(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                await challenge.Validate();
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             IKey certificateKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
@@ -202,9 +208,9 @@ public sealed class AcmeCertificateManager(
                 new CsrInfo { CommonName = _options.Domain },
                 certificateKey,
                 preferredChain: null,
-                retryCount: 120,
-                cancellationToken: cancellationToken);
+                retryCount: 120);
 
+            cancellationToken.ThrowIfCancellationRequested();
             string fullChainPem = string.Join(
                 Environment.NewLine,
                 new[] { certificateChain.Certificate.ToPem() }
@@ -321,7 +327,7 @@ public sealed class AcmeCertificateManager(
     {
         string directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException("Не удалось определить каталог ACME-аккаунта.");
-        Directory.CreateDirectory(directory);
+        System.IO.Directory.CreateDirectory(directory);
         RestrictDirectory(directory);
         string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(content);
