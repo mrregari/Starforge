@@ -302,7 +302,7 @@ public sealed class TcpGameServer(
         }
 
         using var handshakeSlot = new SemaphoreLease(_handshakeSlots);
-        StreamReader? reader = null;
+        BoundedLineReader? reader = null;
         StreamWriter? writer = null;
         ClientConnection? connection = null;
         SslStream? tlsStream = null;
