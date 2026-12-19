@@ -2607,16 +2607,16 @@ public sealed class ShipBuilderScene
                 return;
             }
 
-            var anchor = _selectedBlocks.Contains(_selectionAnchor)
+            var mixedAnchor = _selectedBlocks.Contains(_selectionAnchor)
                 ? _selectionAnchor
                 : _selectedBlocks.OrderBy(block => block.Z)
                     .ThenBy(block => block.Y)
                     .ThenBy(block => block.X)
                     .First();
-            int deltaX = _target.X + (int)_target.Normal.X - anchor.X;
-            int deltaY = _target.Y + (int)_target.Normal.Y - anchor.Y;
-            int deltaZ = _target.Z + (int)_target.Normal.Z - anchor.Z;
-            if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            int mixedDeltaX = _target.X + (int)_target.Normal.X - mixedAnchor.X;
+            int mixedDeltaY = _target.Y + (int)_target.Normal.Y - mixedAnchor.Y;
+            int mixedDeltaZ = _target.Z + (int)_target.Normal.Z - mixedAnchor.Z;
+            if (mixedDeltaX == 0 && mixedDeltaY == 0 && mixedDeltaZ == 0)
             {
                 Console.WriteLine("Смешанная группа уже находится в выбранной позиции.");
                 return;
@@ -2628,8 +2628,8 @@ public sealed class ShipBuilderScene
                 .ToArray();
             long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
             bool accepted = _networkClient is not null
-                ? _networkClient.SendMoveMixedBlocks(legacySources, spatialIds, deltaX, deltaY, deltaZ)
-                : Ship.TryMoveMixedBlocks(legacySources, spatialIds, new Vector3(deltaX, deltaY, deltaZ));
+                ? _networkClient.SendMoveMixedBlocks(legacySources, spatialIds, mixedDeltaX, mixedDeltaY, mixedDeltaZ)
+                : Ship.TryMoveMixedBlocks(legacySources, spatialIds, new Vector3(mixedDeltaX, mixedDeltaY, mixedDeltaZ));
 
             if (!accepted)
             {
@@ -2641,8 +2641,8 @@ public sealed class ShipBuilderScene
             {
                 _selectedBlocks.Clear();
                 foreach (var source in legacySources)
-                    _selectedBlocks.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ));
-                _selectionAnchor = (anchor.X + deltaX, anchor.Y + deltaY, anchor.Z + deltaZ);
+                    _selectedBlocks.Add((source.X + mixedDeltaX, source.Y + mixedDeltaY, source.Z + mixedDeltaZ));
+                _selectionAnchor = (mixedAnchor.X + mixedDeltaX, mixedAnchor.Y + mixedDeltaY, mixedAnchor.Z + mixedDeltaZ);
                 PrintStats();
             }
             else
@@ -2652,7 +2652,7 @@ public sealed class ShipBuilderScene
             }
 
             Console.WriteLine(
-                $"Смешанная группа перемещена: {legacySources.Length + spatialIds.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ}).");
+                $"Смешанная группа перемещена: {legacySources.Length + spatialIds.Length} блок(ов), смещение ({mixedDeltaX}, {mixedDeltaY}, {mixedDeltaZ}).");
             return;
         }
 
