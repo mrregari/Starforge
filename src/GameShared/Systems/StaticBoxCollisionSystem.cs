@@ -51,11 +51,14 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         if (deltaSeconds <= 1e-6f)
             return;
 
-        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent, ShipStructureComponent>())
+        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
+            if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? ship)
+                || ship is null)
+                continue;
+
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
-            ShipStructureComponent ship = entity.GetComponent<ShipStructureComponent>();
             BlockStructure structure = ship.Structure;
 
             if (structure.IsDestroyed || !TryGetShipHalfExtents(structure, out Vector3 halfExtents))
