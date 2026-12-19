@@ -1741,19 +1741,24 @@ public sealed class ShipBuilderScene
 
         if (_legacyMoveGizmoDragging && _selectedBlocks.Count > 0)
         {
-            int deltaX = (int)MathF.Round(_legacyMoveGizmoOffset.X);
-            int deltaY = (int)MathF.Round(_legacyMoveGizmoOffset.Y);
-            int deltaZ = (int)MathF.Round(_legacyMoveGizmoOffset.Z);
-            if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            int previewDeltaX = (int)MathF.Round(_legacyMoveGizmoOffset.X);
+            int previewDeltaY = (int)MathF.Round(_legacyMoveGizmoOffset.Y);
+            int previewDeltaZ = (int)MathF.Round(_legacyMoveGizmoOffset.Z);
+            if (previewDeltaX == 0 && previewDeltaY == 0 && previewDeltaZ == 0)
                 return;
 
-            var sources = _selectedBlocks.ToArray();
-            _ghostPreviewValid = Ship.CanMoveBlocks(sources, deltaX, deltaY, deltaZ);
-            foreach (var source in sources)
+            var previewSources = _selectedBlocks.ToArray();
+            _ghostPreviewValid = Ship.CanMoveBlocks(
+                previewSources, previewDeltaX, previewDeltaY, previewDeltaZ);
+            foreach (var source in previewSources)
             {
                 Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
                 if (!block.IsAir)
-                    _ghostPreview.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ, block.Id));
+                    _ghostPreview.Add((
+                        source.X + previewDeltaX,
+                        source.Y + previewDeltaY,
+                        source.Z + previewDeltaZ,
+                        block.Id));
             }
             return;
         }
