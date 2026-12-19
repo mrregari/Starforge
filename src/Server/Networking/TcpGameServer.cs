@@ -1,1 +1,2620 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Engine.Entities;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Components;
+using GameShared.Content;
+using GameShared.Networking;
+using GameShared.Systems;
+using GameShared.World;
+using Starforge.Server.World;
+using Starforge.Server.Security;
+
+namespace Starforge.Server.Networking;
+
+/// <summary>
+/// Авторитетный TCP-сервер. ECS-игровое пространство общее для подключённых игроков,
+/// а приватная Builder-комната привязана к постоянному PlayerId и сохраняется отдельно.
+/// </summary>
+public sealed class TcpGameServer(
+    IPAddress address,
+    int port,
+    GameContent content,
+    Func<BlockStructure> createSandbox,
+    GalaxyRegistry galaxyRegistry,
+    PlayerIdentityRegistry identityRegistry,
+    FileSectorSnapshotStore? snapshotStore = null,
+    X509Certificate2? tlsCertificate = null,
+    FileBuilderRoomStore? builderRoomStore = null) : IAsyncDisposable
+{
+    private const float BuildReach = 20f;
+    private const int MaxIncomingLineLength = 131_072;
+    private const float EntityReplicationIntervalSeconds = 1f / 20f;
+    private const int MaxReplicatedShipBlockCount = 4096;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly TcpListener _listener = new(address, port);
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
+    private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
+    private readonly HashSet<Guid> _onlinePlayerIds = [];
+    private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
+    private readonly object _simulationLock = new();
+    private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
+    private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
+    private readonly ConcurrentDictionary<string, AuthenticationFailureWindow> _authenticationFailures = new(StringComparer.Ordinal);
+    private SectorRuntimeManager _sectorRuntimes = null!;
+    private float _entityReplicationElapsed;
+    private long _nextClientId;
+    private Task? _acceptTask;
+    private Task? _autosaveTask;
+    private Task? _builderAutosaveTask;
+
+    /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
+    public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
+    public GalaxyRegistry Galaxy => _galaxy;
+    public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
+    public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
+    public int ConnectedClientCount => _clients.Count;
+    public int ConnectedIdentityCount
+    {
+        get
+        {
+            lock (_simulationLock)
+                return _onlinePlayerIds.Count;
+        }
+    }
+
+    public void Start()
+    {
+        if (_acceptTask is not null)
+            throw new InvalidOperationException("TCP-сервер уже запущен.");
+
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentNullException.ThrowIfNull(createSandbox);
+        if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
+            throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
+        _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
+        _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        if (_builderRoomStore is not null)
+        {
+            _builderAutosaveTask = BuilderAutosaveLoopAsync(_shutdown.Token);
+            Console.WriteLine("Загрузка и автосохранение личных Builder-комнат включены (интервал 15 секунд).");
+        }
+        else
+        {
+            Console.WriteLine($"ВНИМАНИЕ: {FileBuilderRoomStore.EnvironmentVariableName} не задан; Builder persistence отключён.");
+        }
+
+        _listener.Start();
+        _acceptTask = AcceptLoopAsync(_shutdown.Token);
+        if (_sectorRuntimes.PersistenceEnabled)
+        {
+            _autosaveTask = AutosaveLoopAsync(_shutdown.Token);
+            Console.WriteLine("Загрузка/автосохранение секторов включены (интервал 30 секунд).");
+        }
+        else
+        {
+            Console.WriteLine("ВНИМАНИЕ: STARFORGE_WORLD_SAVE_KEY не задан; persistence секторов отключён.");
+        }
+        Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
+    }
+
+    private bool IsAuthenticationRateLimited(string remoteAddress)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
+        {
+            if (_authenticationFailures.Count >= 4096)
+            {
+                foreach (var pair in _authenticationFailures)
+                {
+                    if (pair.Value.IsExpired(now))
+                        _authenticationFailures.TryRemove(pair.Key, out _);
+                }
+            }
+
+            if (_authenticationFailures.Count >= 4096)
+                return true;
+
+            window = _authenticationFailures.GetOrAdd(remoteAddress, _ => new AuthenticationFailureWindow());
+        }
+
+        return !window.TryBeginAttempt(now);
+    }
+
+    private void RecordAuthenticationFailure(string remoteAddress)
+    {
+        if (_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
+            window.RecordFailure(DateTimeOffset.UtcNow);
+    }
+
+    private async Task<bool> SaveBuilderRoomAsync(
+        ClientConnection connection,
+        CancellationToken cancellationToken)
+    {
+        if (_builderRoomStore is null)
+            return true;
+
+        try
+        {
+            BuilderRoomSnapshot snapshot;
+            lock (_simulationLock)
+            {
+                snapshot = BuilderRoomSnapshotService.Capture(
+                    connection.PlayerId,
+                    content.Hash,
+                    connection.BuilderWorld);
+            }
+
+            await _builderRoomStore.SaveAsync(snapshot, cancellationToken);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            Console.WriteLine($"Ошибка сохранения Builder игрока {connection.PlayerId}: {exception}");
+            return false;
+        }
+    }
+
+    private async Task BuilderAutosaveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+                BuilderRoomSnapshot[] snapshots;
+                lock (_simulationLock)
+                {
+                    var captured = new List<BuilderRoomSnapshot>(_clients.Count);
+                    foreach (ClientConnection connection in _clients.Values)
+                    {
+                        try
+                        {
+                            captured.Add(BuilderRoomSnapshotService.Capture(
+                                connection.PlayerId,
+                                content.Hash,
+                                connection.BuilderWorld));
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Автосохранение Builder игрока {connection.PlayerId} пропущено: {exception.Message}");
+                        }
+                    }
+                    snapshots = captured.ToArray();
+                }
+
+                foreach (BuilderRoomSnapshot snapshot in snapshots)
+                {
+                    try
+                    {
+                        await _builderRoomStore!.SaveAsync(snapshot, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        Console.WriteLine($"Ошибка автосохранения Builder игрока {snapshot.PlayerId}: {exception.Message}");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private async Task AutosaveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+                try
+                {
+                    SectorSnapshot[] snapshots;
+                    SectorId[] inactiveAtCapture;
+                    lock (_simulationLock)
+                    {
+                        snapshots = _sectorRuntimes.CaptureSnapshots();
+                        inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
+                            .Where(runtime => !runtime.IsActive)
+                            .Select(runtime => runtime.Id)
+                            .ToArray();
+                    }
+
+                    await _sectorRuntimes.SaveSnapshotsAsync(snapshots, cancellationToken);
+                    lock (_simulationLock)
+                    {
+                        int unloaded = _sectorRuntimes.UnloadInactive(inactiveAtCapture);
+                        if (unloaded > 0)
+                            Console.WriteLine($"Автосохранение: сохранено {snapshots.Length} секторов, выгружено {unloaded} неактивных runtime.");
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    // При ошибке записи runtime остаётся в памяти и не выгружается.
+                    Console.WriteLine($"Ошибка автосохранения секторов: {exception.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                TcpClient client = await _listener.AcceptTcpClientAsync(cancellationToken);
+                long clientId = Interlocked.Increment(ref _nextClientId);
+                Task task = HandleClientAsync(client, clientId, cancellationToken);
+                _clientTasks[clientId] = task;
+
+                // Обработчик может завершиться до регистрации задачи, если клиент закрыл сокет сразу.
+                if (task.IsCompleted)
+                    _clientTasks.TryRemove(clientId, out _);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested) { }
+        catch (SocketException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, long clientId, CancellationToken serverToken)
+    {
+        StreamReader? reader = null;
+        StreamWriter? writer = null;
+        ClientConnection? connection = null;
+        SslStream? tlsStream = null;
+        Guid reservedPlayerId = Guid.Empty;
+        bool playerIdentityReserved = false;
+
+        try
+        {
+            string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
+            string remoteAddress = client.Client.RemoteEndPoint is IPEndPoint remoteEndpoint
+                ? remoteEndpoint.Address.ToString()
+                : remote;
+            if (IsAuthenticationRateLimited(remoteAddress))
+            {
+                Console.WriteLine($"Отклонено подключение {remote}: превышен лимит попыток аутентификации.");
+                return;
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+
+            if (tlsCertificate is null || !tlsCertificate.HasPrivateKey)
+            {
+                Console.WriteLine($"Отклонено подключение {client.Client.RemoteEndPoint}: TLS-сертификат сервера не настроен.");
+                return;
+            }
+
+            client.NoDelay = true;
+            tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+            await tlsStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = tlsCertificate,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                ClientCertificateRequired = false,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            }, timeout.Token);
+            Stream stream = tlsStream;
+            reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
+            writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+            {
+                AutoFlush = true
+            };
+
+            string? line = await reader.ReadLineAsync(timeout.Token);
+            if (string.IsNullOrWhiteSpace(line) || line.Length > MaxIncomingLineLength)
+                return;
+
+            ClientHandshake? request = JsonSerializer.Deserialize<ClientHandshake>(line, JsonOptions);
+            bool protocolMatches = request?.ProtocolVersion == NetworkProtocol.Version;
+            bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
+
+            if (!protocolMatches || !contentMatches || string.IsNullOrWhiteSpace(request?.PublicKey))
+            {
+                string rejection = !protocolMatches
+                    ? "Несовместимая версия сетевого протокола."
+                    : !contentMatches
+                        ? "Игровой контент клиента отличается от контента сервера."
+                        : "Клиент не передал публичный ключ.";
+
+                var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                Console.WriteLine($"Отклонено подключение {remote}: {rejection}");
+                return;
+            }
+
+            PlayerIdentity identity;
+            try
+            {
+                if (request.PublicKey.Length > 1024)
+                    throw new CryptographicException("Публичный ключ слишком велик.");
+                byte[] publicKey = Convert.FromBase64String(request.PublicKey);
+                try
+                {
+                    if (publicKey.Length > 512)
+                        throw new CryptographicException("Публичный ключ слишком велик.");
+
+                    PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
+                    var challengeMessage = new ServerAuthenticationChallenge(
+                        NetworkMessageTypes.AuthenticationChallenge,
+                        challenge.ChallengeId,
+                        challenge.Nonce);
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(challengeMessage, JsonOptions));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(publicKey);
+                }
+
+                line = await reader.ReadLineAsync(timeout.Token);
+                if (string.IsNullOrWhiteSpace(line) || line.Length > 4096)
+                    throw new CryptographicException("Клиент не прислал корректное доказательство владения ключом.");
+
+                ClientAuthenticationProof? proof = JsonSerializer.Deserialize<ClientAuthenticationProof>(line, JsonOptions);
+                if (proof is null
+                    || proof.Type != NetworkMessageTypes.AuthenticationProof
+                    || proof.ChallengeId == Guid.Empty
+                    || string.IsNullOrWhiteSpace(proof.Signature))
+                    throw new CryptographicException("Формат доказательства владения ключом некорректен.");
+
+                byte[] signature = Convert.FromBase64String(proof.Signature);
+                try
+                {
+                    identity = _identities.CompleteChallenge(proof.ChallengeId, signature);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(signature);
+                }
+            }
+            catch (Exception exception) when (
+                exception is CryptographicException or FormatException or InvalidOperationException or JsonException
+                || (exception is OperationCanceledException && !serverToken.IsCancellationRequested))
+            {
+                RecordAuthenticationFailure(remoteAddress);
+                string rejection = "Аутентификация не пройдена.";
+                var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                Console.WriteLine($"Отклонена аутентификация {remote}: {exception.Message}");
+                return;
+            }
+
+            bool identityReserved;
+            lock (_simulationLock)
+                identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
+
+            if (!identityReserved)
+            {
+                var duplicate = new ServerHandshakeResponse(
+                    false,
+                    NetworkProtocol.Version,
+                    content.Hash,
+                    "Эта учётная запись уже подключена к серверу.");
+                await writer.WriteLineAsync(JsonSerializer.Serialize(duplicate, JsonOptions));
+                return;
+            }
+
+            reservedPlayerId = identity.PlayerId;
+            playerIdentityReserved = true;
+
+            BlockStructure gameplayWorld;
+            BlockStructure builderWorld;
+            SectorRuntime gameplayRuntime;
+            Entity scout;
+            SectorSnapshot[]? loginSectorSnapshots = null;
+            try
+            {
+                BuilderRoomSnapshot? savedRoom = _builderRoomStore is null
+                    ? null
+                    : await _builderRoomStore.LoadAsync(identity.PlayerId, serverToken);
+                builderWorld = savedRoom is null
+                    ? createSandbox()
+                    : BuilderRoomSnapshotService.Restore(
+                        savedRoom,
+                        identity.PlayerId,
+                        content.Hash,
+                        content.Blocks);
+                if (savedRoom is not null)
+                    Console.WriteLine($"Builder-комната игрока {identity.PlayerId} восстановлена.");
+
+                lock (_simulationLock)
+                {
+                    OwnedShipLocation? savedShip = FindOwnedShip(identity.PlayerId);
+                    if (savedShip is OwnedShipLocation existing)
+                    {
+                        scout = existing.Entity;
+                        gameplayRuntime = existing.Runtime;
+                        if (!scout.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                            || structure is null)
+                        {
+                            throw new InvalidDataException("Сохранённый корабль владельца не содержит BlockStructure.");
+                        }
+
+                        gameplayWorld = structure.Structure;
+                        if (!scout.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                            || control is null)
+                        {
+                            throw new InvalidDataException("Сохранённый корабль владельца не содержит ShipControl.");
+                        }
+
+                        control.SetInput(ShipControlState.Neutral);
+                        Console.WriteLine(
+                            $"Восстановлен корабль {existing.Entity.GetComponent<ShipOwnershipComponent>().ShipId} игрока {identity.PlayerId} в секторе {gameplayRuntime.Id}.");
+                    }
+                    else
+                    {
+                        gameplayWorld = createSandbox();
+                        gameplayRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+                        scout = gameplayRuntime.Entities.Spawn("ship_scout");
+                        scout.SetComponent(new ShipStructureComponent(gameplayWorld));
+                        scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
+                        scout.GetComponent<TransformComponent>().Position =
+                            new Vector3((clientId - 1) * 12f, 0f, 0f);
+                        gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
+                    }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        // Фиксируем стартовый корабль/восстановленное состояние до успешного handshake.
+                        // Заодно сохраняем очищенные от устаревших копий сектора после reconciliation.
+                        loginSectorSnapshots = _sectorRuntimes.CaptureSnapshots();
+                    }
+                }
+
+                if (loginSectorSnapshots is not null)
+                    await _sectorRuntimes.SaveSnapshotsAsync(loginSectorSnapshots, serverToken);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
+            {
+                Console.WriteLine($"Не удалось восстановить игровые данные игрока {identity.PlayerId}: {exception}");
+                var rejected = new ServerHandshakeResponse(
+                    false,
+                    NetworkProtocol.Version,
+                    content.Hash,
+                    "Сохранение Builder повреждено или несовместимо либо не удалось восстановить принадлежащий игровой корабль; сохранения не изменены.");
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                return;
+            }
+
+            var response = new ServerHandshakeResponse(
+                true,
+                NetworkProtocol.Version,
+                content.Hash,
+                "Соединение и личность подтверждены.",
+                identity.PlayerId);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+
+            lock (_simulationLock)
+            {
+                connection = new ClientConnection(
+                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId);
+
+                // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
+                // видимым общему циклу репликации — так delta не обгонит его snapshot.
+                if (!connection.TryQueueSend(CreateWorldSnapshot(connection))
+                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, gameplayRuntime.Sectors)))
+                {
+                    throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
+                }
+
+                if (!_clients.TryAdd(clientId, connection))
+                    throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
+
+                _sectorRuntimes.AttachPlayer(gameplayRuntime);
+            }
+
+            Console.WriteLine($"Игрок {clientId}: активирован корабль {scout.PrototypeId} #{scout.Id}.");
+
+            Console.WriteLine($"Игрок {clientId} ({identity.PlayerId}) подключён ({remote}). Личная песочница открыта.");
+
+            while (true)
+            {
+                line = await reader.ReadLineAsync(serverToken);
+                if (line is null)
+                    break;
+
+                if (line.Length > MaxIncomingLineLength)
+                {
+                    Console.WriteLine($"Игрок {clientId} отключён: слишком длинная команда.");
+                    break;
+                }
+
+                using JsonDocument document = JsonDocument.Parse(line);
+                if (!document.RootElement.TryGetProperty("type", out JsonElement typeElement)
+                    || typeElement.ValueKind != JsonValueKind.String)
+                    break;
+
+                string? messageType = typeElement.GetString();
+                if (messageType == NetworkMessageTypes.ChangeMode)
+                {
+                    ClientModeChange? modeChange = JsonSerializer.Deserialize<ClientModeChange>(line, JsonOptions);
+                    if (modeChange is null || !modeChange.IsValid)
+                        break;
+
+                    await ProcessModeChangeAsync(connection, modeChange, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.ChangeSector)
+                {
+                    ClientSectorTransition? transition =
+                        JsonSerializer.Deserialize<ClientSectorTransition>(line, JsonOptions);
+                    if (transition is null || !transition.IsValid)
+                        break;
+
+                    await ProcessSectorTransitionAsync(connection, transition, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.ShipInput)
+                {
+                    ClientShipInput? shipInput = JsonSerializer.Deserialize<ClientShipInput>(line, JsonOptions);
+                    if (shipInput is null)
+                        break;
+
+                    // Сетевой поток только помещает последний ввод в mailbox.
+                    // Компонент ECS будет изменён исключительно из главного потока симуляции.
+                    connection.TryQueueShipInput(shipInput);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.BatchEditBlocks)
+                {
+                    ClientBlockBatchCommand? batch = JsonSerializer.Deserialize<ClientBlockBatchCommand>(line, JsonOptions);
+                    if (batch is null)
+                        break;
+
+                    await ProcessBatchCommandAsync(connection, batch, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.MoveBlocks)
+                {
+                    ClientBlockMoveCommand? move = JsonSerializer.Deserialize<ClientBlockMoveCommand>(line, JsonOptions);
+                    if (move is null)
+                        break;
+
+                    await ProcessMoveCommandAsync(connection, move, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.RotateBlocks)
+                {
+                    ClientBlockRotateCommand? rotate = JsonSerializer.Deserialize<ClientBlockRotateCommand>(line, JsonOptions);
+                    if (rotate is null)
+                        break;
+
+                    await ProcessRotateCommandAsync(connection, rotate, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.PlaceSpatialBlocks)
+                {
+                    ClientSpatialBlockPlaceCommand? spatialPlace =
+                        JsonSerializer.Deserialize<ClientSpatialBlockPlaceCommand>(line, JsonOptions);
+                    if (spatialPlace is null)
+                        break;
+
+                    await ProcessSpatialPlaceCommandAsync(connection, spatialPlace, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.ResizeSpatialBlock)
+                {
+                    ClientSpatialBlockResizeCommand? spatialResize =
+                        JsonSerializer.Deserialize<ClientSpatialBlockResizeCommand>(line, JsonOptions);
+                    if (spatialResize is null)
+                        break;
+
+                    await ProcessSpatialResizeCommandAsync(connection, spatialResize, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.RemoveSpatialBlocks)
+                {
+                    ClientSpatialBlockRemoveCommand? spatialRemove =
+                        JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(line, JsonOptions);
+                    if (spatialRemove is null)
+                        break;
+
+                    await ProcessSpatialRemoveCommandAsync(connection, spatialRemove, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.TransformSpatialBlocks)
+                {
+                    ClientSpatialBlockTransformCommand? spatialTransform =
+                        JsonSerializer.Deserialize<ClientSpatialBlockTransformCommand>(line, JsonOptions);
+                    if (spatialTransform is null)
+                        break;
+
+                    await ProcessSpatialTransformCommandAsync(connection, spatialTransform, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.UndoBuilderEdit || messageType == NetworkMessageTypes.RedoBuilderEdit)
+                {
+                    ClientBuilderHistoryCommand? history =
+                        JsonSerializer.Deserialize<ClientBuilderHistoryCommand>(line, JsonOptions);
+                    if (history is null)
+                        break;
+
+                    await ProcessBuilderHistoryCommandAsync(connection, history, serverToken);
+                    continue;
+                }
+
+                ClientCommand? command = JsonSerializer.Deserialize<ClientCommand>(line, JsonOptions);
+                if (command is null)
+                    break;
+
+                await ProcessCommandAsync(connection, command, serverToken);
+            }
+        }
+        catch (OperationCanceledException) when (!serverToken.IsCancellationRequested)
+        {
+            Console.WriteLine("Подключение закрыто: превышено время ожидания handshake.");
+        }
+        catch (JsonException)
+        {
+            Console.WriteLine($"Игрок {clientId} отключён: некорректный JSON.");
+        }
+        catch (Exception exception) when (
+            exception is IOException or SocketException or ObjectDisposedException)
+        {
+            // Разрыв TCP-соединения — штатная ситуация.
+        }
+        catch (OperationCanceledException) when (serverToken.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"Ошибка сессии игрока {clientId}: {exception}");
+        }
+        finally
+        {
+            BuilderRoomSnapshot? finalBuilderSnapshot = null;
+            SectorSnapshot? finalSectorSnapshot = null;
+            lock (_simulationLock)
+            {
+                _clients.TryRemove(clientId, out _);
+                if (connection is not null)
+                {
+                    if (_builderRoomStore is not null)
+                    {
+                        try
+                        {
+                            finalBuilderSnapshot = BuilderRoomSnapshotService.Capture(
+                                connection.PlayerId,
+                                content.Hash,
+                                connection.BuilderWorld);
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Не удалось создать финальный снимок Builder игрока {connection.PlayerId}: {exception.Message}");
+                        }
+                    }
+
+                    // Отключение не уничтожает принадлежащий игроку корабль: он остаётся
+                    // в секторе как обычная игровая сущность и виден остальным игрокам.
+                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? ownedShip)
+                        && ownedShip is not null
+                        && IsOwnedBy(ownedShip, connection.PlayerId)
+                        && ownedShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                        && control is not null)
+                    {
+                        control.SetInput(ShipControlState.Neutral);
+                    }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        try
+                        {
+                            finalSectorSnapshot = SectorSnapshotService.Capture(connection.Runtime);
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Не удалось создать финальный снимок сектора {connection.Runtime.Id}: {exception.Message}");
+                        }
+                    }
+
+                    _sectorRuntimes.DetachPlayer(connection.Runtime);
+                    connection.Dispose();
+                }
+                else if (playerIdentityReserved)
+                {
+                    _onlinePlayerIds.Remove(reservedPlayerId);
+                }
+            }
+
+            if (finalBuilderSnapshot is not null && _builderRoomStore is not null)
+            {
+                try
+                {
+                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, CancellationToken.None);
+                    Console.WriteLine($"Builder-комната игрока {finalBuilderSnapshot.PlayerId} сохранена при отключении.");
+                }
+                catch (Exception exception) when (
+                    exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
+                {
+                    Console.WriteLine($"Ошибка финального сохранения Builder игрока {finalBuilderSnapshot.PlayerId}: {exception}");
+                }
+            }
+
+            if (finalSectorSnapshot is not null)
+            {
+                try
+                {
+                    await _sectorRuntimes.SaveSnapshotsAsync([finalSectorSnapshot], CancellationToken.None);
+                    Console.WriteLine($"Состояние сектора {finalSectorSnapshot.SectorId} с кораблём игрока {connection!.PlayerId} сохранено после отключения.");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"Ошибка сохранения корабля после отключения игрока {connection!.PlayerId}: {exception}");
+                }
+            }
+
+            if (connection is not null)
+            {
+                // Не допускаем повторный вход до завершения финальной записи обеих частей состояния.
+                lock (_simulationLock)
+                    _onlinePlayerIds.Remove(connection.PlayerId);
+            }
+
+            if (connection is null)
+            {
+                writer?.Dispose();
+                reader?.Dispose();
+                tlsStream?.Dispose();
+                client.Dispose();
+            }
+
+            _clientTasks.TryRemove(clientId, out _);
+            Console.WriteLine($"Сессия игрока {clientId} закрыта; корабль оставлен в игровом мире.");
+        }
+    }
+
+    /// <summary>Один общий шаг ECS-мира и репликация его Transform всем подключённым клиентам.</summary>
+    public void Update(float deltaSeconds)
+    {
+        if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
+            throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
+
+        lock (_simulationLock)
+        {
+            ClientConnection[] connections = _clients.Values.ToArray();
+            if (connections.Length == 0)
+                return;
+
+            foreach (ClientConnection connection in connections)
+            {
+                if (!connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
+                    || controlledShip is null
+                    || !IsOwnedBy(controlledShip, connection.PlayerId)
+                    || !controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                    || control is null)
+                {
+                    continue;
+                }
+
+                if (connection.IsBuilderMode)
+                {
+                    control.SetInput(ShipControlState.Neutral);
+                }
+                else if (connection.TryTakeShipInput(out ShipControlState shipInput))
+                {
+                    control.SetInput(shipInput);
+                }
+            }
+
+            try
+            {
+                // Каждый активный сектор обновляет только собственный ECS-контекст.
+                // Runtime без подключённых игроков остаётся загруженным, но не тикает.
+                foreach (SectorRuntime runtime in _sectorRuntimes.ActiveRuntimes)
+                {
+                    runtime.Systems.Update(runtime.Entities, deltaSeconds);
+                    runtime.Sectors.Update(runtime.Entities);
+                }
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Ошибка ECS-симуляции сектора: {exception}");
+                return;
+            }
+
+            _entityReplicationElapsed += deltaSeconds;
+            if (_entityReplicationElapsed < EntityReplicationIntervalSeconds)
+                return;
+
+            // Не накапливаем устаревшие состояния: каждому клиенту отправляем актуальный delta.
+            _entityReplicationElapsed %= EntityReplicationIntervalSeconds;
+            foreach (ClientConnection connection in connections)
+            {
+                try
+                {
+                    ServerMessage? delta = CreateEntityDelta(connection, connection.Runtime.Sectors);
+                    if (delta is not null && !connection.TryQueueSend(delta))
+                    {
+                        Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
+                        connection.Dispose();
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"Ошибка репликации ECS для клиента: {exception}");
+                    connection.Dispose();
+                }
+            }
+        }
+    }
+
+    private async Task ProcessSectorTransitionAsync(
+        ClientConnection sender,
+        ClientSectorTransition command,
+        CancellationToken cancellationToken)
+    {
+        string? rejection = null;
+        string? persistenceWarning = null;
+        ServerMessage? snapshot = null;
+        SectorRuntime? sourceRuntime = null;
+        SectorRuntime? targetRuntime = null;
+        Entity? transferredShip = null;
+        SectorSnapshot? sourceSectorSnapshot = null;
+        SectorSnapshot? targetSectorSnapshot = null;
+
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+            {
+                rejection = "Переход между секторами недоступен во время строительства.";
+            }
+            else if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                || ship is null
+                || !ship.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+                || transform is null)
+            {
+                rejection = "Управляемый корабль не найден.";
+            }
+            else if (!IsOwnedBy(ship, sender.PlayerId))
+            {
+                rejection = "Переход отклонён: корабль не принадлежит этой учётной записи.";
+            }
+            else if (!sender.Runtime.Sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSectorId)
+                || !_galaxy.TryGet(currentSectorId, out SectorDescriptor? currentSector)
+                || currentSector is null)
+            {
+                rejection = "Текущий SectorId корабля отсутствует в GalaxyRegistry.";
+            }
+            else
+            {
+                var targetCoordinates = new SectorCoordinates(
+                    command.TargetX,
+                    command.TargetY,
+                    command.TargetZ);
+
+                if (!_galaxy.TryGetByCoordinates(targetCoordinates, out SectorDescriptor? targetSector)
+                    || targetSector is null)
+                {
+                    rejection = "Сектор назначения отсутствует в GalaxyRegistry.";
+                }
+                else if (!SectorTransitionRules.CanHyperjump(currentSector.Coordinates, targetSector.Coordinates))
+                {
+                    rejection = "Гиперпрыжок пока ограничен одной соседней позицией на карте галактики.";
+                }
+                else
+                {
+                    sourceRuntime = sender.Runtime;
+                    targetRuntime = _sectorRuntimes.GetOrCreate(targetSector.Id);
+
+                    if (ReferenceEquals(sourceRuntime, targetRuntime)
+                        || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
+                    {
+                        rejection = "Не удалось перенести корабль в ECS-контекст целевого сектора.";
+                    }
+                    else
+                    {
+                        transferredShip = ship;
+                        sourceRuntime.Sectors.RemoveEntity(ship.Id);
+                        targetRuntime.Sectors.Register(ship, targetSector.Id);
+                        _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
+                        sender.Runtime = targetRuntime;
+
+                        // На переходе сохраняем обе стороны переноса. Целевой снимок получает
+                        // время на 1 мс позже исходного и записывается первым: если сервер
+                        // остановится посередине операции, owner lookup выберет новую локацию.
+                        if (_sectorRuntimes.PersistenceEnabled)
+                        {
+                            try
+                            {
+                                DateTimeOffset transferTime = DateTimeOffset.UtcNow;
+                                if (sourceRuntime.LastSavedAtUtc >= transferTime)
+                                    transferTime = sourceRuntime.LastSavedAtUtc;
+                                if (targetRuntime.LastSavedAtUtc >= transferTime)
+                                    transferTime = targetRuntime.LastSavedAtUtc;
+                                transferTime = transferTime.AddMilliseconds(2);
+
+                                sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime) with
+                                {
+                                    SavedAtUtc = transferTime
+                                };
+                                targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime) with
+                                {
+                                    SavedAtUtc = transferTime.AddMilliseconds(1)
+                                };
+                            }
+                            catch (Exception exception)
+                            {
+                                if (!targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, ship.Id))
+                                    throw new InvalidOperationException("Не удалось откатить переход после ошибки создания секторного snapshot.", exception);
+
+                                targetRuntime.Sectors.RemoveEntity(ship.Id);
+                                sourceRuntime.Sectors.Register(ship, sourceRuntime.Id);
+                                _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
+                                sender.Runtime = sourceRuntime;
+                                rejection = "Гиперпрыжок отменён: целевое состояние нельзя безопасно сохранить.";
+                                Console.WriteLine($"Не удалось создать снимки секторов при переходе игрока {sender.PlayerId}: {exception}");
+                            }
+                        }
+
+                        if (rejection is null)
+                        {
+                            // Локальный Transform, скорость, компоненты и EntityId сохраняются.
+                            snapshot = CreateEntitySnapshot(sender, targetRuntime.Sectors);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rejection is not null)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: false,
+                Message: rejection,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        if (targetSectorSnapshot is not null && sourceSectorSnapshot is not null)
+        {
+            try
+            {
+                // Commit destination first. The timestamp ordering lets startup reconciliation
+                // identify it as authoritative if the process stops before source cleanup.
+                await _sectorRuntimes.SaveSnapshotsAsync([targetSectorSnapshot], cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                lock (_simulationLock)
+                {
+                    if (sourceRuntime is null || targetRuntime is null || transferredShip is null
+                        || !targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, transferredShip.Id))
+                    {
+                        throw new InvalidOperationException("Не удалось откатить переход после ошибки сохранения целевого сектора.", exception);
+                    }
+
+                    targetRuntime.Sectors.RemoveEntity(transferredShip.Id);
+                    sourceRuntime.Sectors.Register(transferredShip, sourceRuntime.Id);
+                    _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
+                    sender.Runtime = sourceRuntime;
+                }
+
+                Console.WriteLine($"Переход корабля игрока {sender.PlayerId} не сохранён: {exception}");
+                await sender.SendAsync(new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    RequestId: command.RequestId,
+                    Accepted: false,
+                    Message: "Гиперпрыжок отменён: целевой сектор не удалось надёжно сохранить.",
+                    Revision: sender.Revision), cancellationToken);
+                return;
+            }
+
+            try
+            {
+                await _sectorRuntimes.SaveSnapshotsAsync([sourceSectorSnapshot], cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                // The destination is already durable and has a strictly newer timestamp.
+                // Keep the successful transfer; FindOwnedShip will discard an old source copy.
+                persistenceWarning = " Целевая локация сохранена; очистка старого снимка будет повторена.";
+                Console.WriteLine(
+                    $"Не удалось сразу очистить старую копию корабля игрока {sender.PlayerId} из сектора {sourceSectorSnapshot.SectorId}: {exception}");
+            }
+        }
+
+        await sender.SendAsync(snapshot!, cancellationToken);
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: true,
+            Message: $"Гиперпрыжок завершён: сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).{persistenceWarning}",
+            Revision: sender.Revision), cancellationToken);
+    }
+
+    private async Task ProcessModeChangeAsync(
+        ClientConnection sender,
+        ClientModeChange command,
+        CancellationToken cancellationToken)
+    {
+        bool builderMode = command.Mode == ClientGameMode.Builder;
+        bool deployedShip = false;
+        string? rejection = null;
+        ShipStructureSnapshot? previousGameplayStructure = null;
+        SectorSnapshot? deploymentSnapshot = null;
+
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode == builderMode)
+                return;
+
+            if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                || ship is null
+                || !IsOwnedBy(ship, sender.PlayerId)
+                || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+                || shipStructure is null)
+            {
+                rejection = "Операция отклонена: управляемый корабль не принадлежит этой учётной записи.";
+            }
+            else if (!builderMode && sender.IsBuilderMode)
+            {
+                // Сначала сохраняем исходную gameplay-конструкцию для отката, затем меняем
+                // её содержимое. ShipStructureComponent ссылается на тот же объект.
+                previousGameplayStructure = SectorSnapshotService.CaptureBuilderRoom(sender.GameplayWorld);
+                deployedShip = sender.GameplayWorld.TryReplaceContentsFrom(sender.BuilderWorld);
+                if (!deployedShip)
+                {
+                    rejection = "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.";
+                }
+                else
+                {
+                    if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? initialPhysics)
+                        && initialPhysics is not null
+                        && sender.HasSuspendedMotion)
+                    {
+                        // Снимок публикации должен содержать те скорости, с которыми корабль
+                        // вернётся в Gameplay, а не нулевую скорость режима Builder.
+                        initialPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                        initialPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        try
+                        {
+                            // Снимок хранит прежние скорости, но на время дисковой транзакции
+                            // физика останавливается, чтобы runtime не ушёл вперёд сохранённого состояния.
+                            deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? publicationPhysics)
+                                && publicationPhysics is not null
+                                && sender.HasSuspendedMotion)
+                            {
+                                publicationPhysics.LinearVelocity = Vector3.Zero;
+                                publicationPhysics.AngularVelocity = Vector3.Zero;
+                            }
+                        }
+                        catch (Exception exception)
+                        {
+                            BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
+                                previousGameplayStructure,
+                                content.Blocks,
+                                "Gameplay rollback");
+                            if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
+                                throw new InvalidOperationException("Не удалось откатить публикацию после ошибки создания snapshot.", exception);
+
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? captureRollbackPhysics)
+                                && captureRollbackPhysics is not null)
+                            {
+                                captureRollbackPhysics.LinearVelocity = Vector3.Zero;
+                                captureRollbackPhysics.AngularVelocity = Vector3.Zero;
+                            }
+
+                            deployedShip = false;
+                            rejection = "Публикация отменена: сервер не смог создать проверенный снимок корабля.";
+                            Console.WriteLine($"Не удалось создать snapshot публикации игрока {sender.PlayerId}: {exception}");
+                        }
+                    }
+                    else
+                    {
+                        sender.IsBuilderMode = false;
+                        sender.HasSuspendedMotion = false;
+                    }
+                }
+            }
+
+            if (rejection is null && builderMode)
+            {
+                if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? builderPhysics)
+                    && builderPhysics is not null)
+                {
+                    sender.SuspendedLinearVelocity = builderPhysics.LinearVelocity;
+                    sender.SuspendedAngularVelocity = builderPhysics.AngularVelocity;
+                    sender.HasSuspendedMotion = true;
+                    builderPhysics.LinearVelocity = Vector3.Zero;
+                    builderPhysics.AngularVelocity = Vector3.Zero;
+                }
+
+                sender.IsBuilderMode = true;
+            }
+        }
+
+        if (rejection is not null)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                Accepted: false,
+                Message: rejection,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        if (deploymentSnapshot is not null)
+        {
+            try
+            {
+                await _sectorRuntimes.SaveSnapshotsAsync([deploymentSnapshot], cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                lock (_simulationLock)
+                {
+                    BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
+                        previousGameplayStructure!,
+                        content.Blocks,
+                        "Gameplay rollback");
+                    if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
+                        throw new InvalidOperationException("Не удалось откатить неуспешную публикацию корабля.", exception);
+
+                    if (sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                        && ship is not null
+                        && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? saveRollbackPhysics)
+                        && saveRollbackPhysics is not null)
+                    {
+                        saveRollbackPhysics.LinearVelocity = Vector3.Zero;
+                        saveRollbackPhysics.AngularVelocity = Vector3.Zero;
+                    }
+
+                    sender.IsBuilderMode = true;
+                }
+
+                Console.WriteLine($"Публикация корабля игрока {sender.PlayerId} не сохранена: {exception}");
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    await sender.SendAsync(new ServerMessage(
+                        NetworkMessageTypes.CommandResult,
+                        Accepted: false,
+                        Message: "Публикация отменена: сервер не смог надёжно сохранить корабль.",
+                        Revision: sender.Revision), cancellationToken);
+                    return;
+                }
+
+                throw;
+            }
+        }
+
+        if (deployedShip)
+        {
+            lock (_simulationLock)
+            {
+                if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                    || ship is null
+                    || !IsOwnedBy(ship, sender.PlayerId))
+                {
+                    throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
+                }
+
+                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? completedPublicationPhysics)
+                    && completedPublicationPhysics is not null
+                    && sender.HasSuspendedMotion)
+                {
+                    completedPublicationPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                    completedPublicationPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                }
+
+                sender.HasSuspendedMotion = false;
+                sender.IsBuilderMode = false;
+            }
+        }
+
+        sender.Revision++;
+        await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            Accepted: true,
+            Message: builderMode
+                ? "Открыта личная строительная комната."
+                : deployedShip
+                    ? _sectorRuntimes.PersistenceEnabled
+                        ? "Корабль опубликован и сохранён в игровом мире."
+                        : "Корабль опубликован в текущем игровом мире; постоянное сохранение отключено."
+                    : "Выполнен вход в игровое пространство.",
+            Revision: sender.Revision), cancellationToken);
+
+        if (deployedShip)
+            BroadcastRemoteShipGeometry(sender);
+    }
+
+    private async Task ProcessCommandAsync(
+        ClientConnection sender,
+        ClientCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message = "Команда не выполнена.";
+        try
+        {
+            lock (_simulationLock)
+            {
+                accepted = sender.IsBuilderMode
+                    ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
+                    : TryExecuteCommand(sender, command, out message);
+            }
+        }
+        catch (ArgumentException exception)
+        {
+            // A malformed or numerically unstable client ray must reject that command,
+            // not tear down the entire player's TCP session.
+            accepted = false;
+            message = "Команда отклонена: некорректная точка попадания.";
+            Console.WriteLine($"Команда игрока отклонена из-за некорректных координат: {exception.Message}");
+        }
+
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
+
+        await sender.SendAsync(result, cancellationToken);
+
+        // Реплицируем только владельцу этой песочницы. Общей рассылки здесь намеренно нет.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+        if (accepted && !sender.IsBuilderMode && command.Type == NetworkMessageTypes.DamageBlock)
+            BroadcastRemoteShipGeometryDelta(sender);
+    }
+
+    private async Task ProcessBatchCommandAsync(
+        ClientConnection sender,
+        ClientBlockBatchCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Пакетное редактирование доступно только в строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+        }
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
+
+        await sender.SendAsync(result, cancellationToken);
+
+        // Реплицируем пакетную операцию только владельцу его личной песочницы.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMoveCommandAsync(
+        ClientConnection sender,
+        ClientBlockMoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Перенос доступен только в строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+        }
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        var result = new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision);
+
+        await sender.SendAsync(result, cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteMoveCommand(
+        BlockStructure world,
+        ClientBlockMoveCommand command,
+        out string message)
+    {
+        message = "Некорректная команда переноса.";
+        if (!command.IsValid || command.Sources is null)
+            return false;
+
+        var sources = command.Sources
+            .Select(cell => (cell.X, cell.Y, cell.Z))
+            .ToArray();
+        if (!world.TryMoveBlocks(sources, command.DeltaX, command.DeltaY, command.DeltaZ))
+        {
+            message = "Перенос отклонён: исходные блоки должны существовать, цель — быть свободной, а весь корабль — оставаться связанным с ядром.";
+            return false;
+        }
+
+        message = $"Перемещено блоков: {sources.Length}.";
+        return true;
+    }
+
+    private async Task ProcessRotateCommandAsync(
+        ClientConnection sender,
+        ClientBlockRotateCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Поворот доступен только в строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+        }
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteRotateCommand(
+        BlockStructure world,
+        ClientBlockRotateCommand command,
+        out string message)
+    {
+        message = "Некорректная команда поворота.";
+        if (!command.IsValid || command.Sources is null)
+            return false;
+
+        var sources = command.Sources
+            .Select(cell => (cell.X, cell.Y, cell.Z))
+            .ToArray();
+        var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
+        if (!world.TryRotateBlocks(sources, pivot, command.Axis, command.QuarterTurns))
+        {
+            message = "Поворот отклонён: проверь границы сетки, свободное место и связность корабля с ядром.";
+            return false;
+        }
+
+        message = $"Повернуто блоков: {sources.Length} ({command.Axis}, {command.QuarterTurns * 90}°).";
+        return true;
+    }
+
+    private async Task ProcessBuilderHistoryCommandAsync(
+        ClientConnection sender,
+        ClientBuilderHistoryCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "История доступна только в личном строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (command.IsValid && sender.IsBuilderMode)
+            {
+                accepted = command.Type == NetworkMessageTypes.UndoBuilderEdit
+                    ? sender.BuilderWorld.UndoBuilderEdit()
+                    : sender.BuilderWorld.RedoBuilderEdit();
+                message = accepted
+                    ? command.Type == NetworkMessageTypes.UndoBuilderEdit
+                        ? "Последняя строительная операция отменена."
+                        : "Строительная операция повторена."
+                    : command.Type == NetworkMessageTypes.UndoBuilderEdit
+                        ? "Нет доступных операций для отмены."
+                        : "Нет доступных операций для повтора.";
+            }
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessSpatialPlaceCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockPlaceCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Размещение свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message));
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialPlaceCommand(
+        BlockStructure world,
+        ClientSpatialBlockPlaceCommand command,
+        out string message)
+    {
+        message = "Некорректная команда размещения свободных блоков.";
+        if (!command.IsValid || command.Placements is null)
+            return false;
+
+        var placements = new SpatialBlockPlacement[command.Placements.Length];
+        for (int i = 0; i < command.Placements.Length; i++)
+        {
+            if (!command.Placements[i].TryToPlacement(world.Registry, out placements[i]))
+            {
+                message = "Размещение отклонено: тип блока, размеры или ориентация недопустимы.";
+                return false;
+            }
+        }
+
+        if (!world.TryPlaceSpatialBlocks(placements, out long[] instanceIds))
+        {
+            message = "Размещение отклонено: блоки пересекаются, не соединяются с ядром или превышают лимиты структуры.";
+            return false;
+        }
+
+        message = $"Размещено свободных блоков: {instanceIds.Length}.";
+        return true;
+    }
+
+    private async Task ProcessSpatialResizeCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockResizeCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Изменение размера свободного блока доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message));
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialResizeCommand(
+        BlockStructure world,
+        ClientSpatialBlockResizeCommand command,
+        out string message)
+    {
+        message = "Некорректная команда изменения размера свободного блока.";
+        if (!command.IsValid
+            || !BlockDimensions.TryCreate(
+                new Vector3(command.SizeX, command.SizeY, command.SizeZ),
+                out BlockDimensions dimensions))
+            return false;
+
+        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions))
+        {
+            message = "Изменение размера отклонено: экземпляр не найден, не масштабируется, пересекает другие блоки или теряет связь с ядром.";
+            return false;
+        }
+
+        message = $"Размер свободного блока {command.InstanceId} изменён.";
+        return true;
+    }
+
+    private async Task ProcessSpatialRemoveCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockRemoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Удаление свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message));
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialRemoveCommand(
+        BlockStructure world,
+        ClientSpatialBlockRemoveCommand command,
+        out string message)
+    {
+        message = "Некорректная команда удаления свободных блоков.";
+        if (!command.IsValid || command.InstanceIds is null)
+            return false;
+
+        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
+        if (removed == 0)
+        {
+            message = "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.";
+            return false;
+        }
+
+        message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
+        return true;
+    }
+
+    private async Task ProcessSpatialTransformCommandAsync(
+        ClientConnection sender,
+        ClientSpatialBlockTransformCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Преобразование свободных блоков доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialTransformCommand(sender.BuilderWorld, command, out message));
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteSpatialTransformCommand(
+        BlockStructure world,
+        ClientSpatialBlockTransformCommand command,
+        out string message)
+    {
+        message = "Некорректная команда преобразования свободных блоков.";
+        if (!command.IsValid || command.InstanceIds is null)
+            return false;
+
+        bool accepted;
+        if (command.Operation == SpatialBlockTransformKind.Move)
+        {
+            accepted = world.TryMoveSpatialBlocks(
+                command.InstanceIds,
+                new Vector3(command.X, command.Y, command.Z));
+            message = accepted
+                ? $"Перемещено свободных блоков: {command.InstanceIds.Length}."
+                : "Перенос отклонён: проверь коллизии и контакт группы с остальной конструкцией.";
+            return accepted;
+        }
+
+        accepted = world.TryRotateSpatialBlocks(
+            command.InstanceIds,
+            new Vector3(command.X, command.Y, command.Z),
+            command.Axis,
+            command.QuarterTurns);
+        message = accepted
+            ? $"Повернуто свободных блоков: {command.InstanceIds.Length} ({command.Axis}, {command.QuarterTurns * 90}°)."
+            : "Поворот отклонён: проверь коллизии и связность корабля с ядром.";
+        return accepted;
+    }
+
+    private bool TryExecuteBatchCommand(
+        BlockStructure world,
+        ClientBlockBatchCommand command,
+        out string message)
+    {
+        message = "Неизвестный тип пакетной команды.";
+        if (!command.IsValid || command.Edits is null)
+        {
+            message = "Некорректная пакетная команда редактора.";
+            return false;
+        }
+
+        BlockEdit[] edits = command.Edits;
+        bool remove = edits[0].BlockId == 0;
+        var positions = new List<(int X, int Y, int Z)>(edits.Length);
+        var unique = new HashSet<(int X, int Y, int Z)>();
+
+        foreach (BlockEdit edit in edits)
+        {
+            var position = (edit.X, edit.Y, edit.Z);
+            if (!world.Grid.IsInside(edit.X, edit.Y, edit.Z) || !unique.Add(position))
+            {
+                message = "Пакет содержит координаты вне сетки или повторяющиеся ячейки.";
+                return false;
+            }
+
+            var current = world.Grid.GetBlock(edit.X, edit.Y, edit.Z);
+            if (remove)
+            {
+                if (current.IsAir || world.Registry.Find(current.Id)?.IsCore == true)
+                {
+                    message = "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.";
+                    return false;
+                }
+            }
+            else
+            {
+                var definition = world.Registry.Find(edit.BlockId);
+                if (!current.IsAir || definition is null || !definition.Buildable)
+                {
+                    message = "Вставка отклонена: ячейка занята или тип блока недоступен для стройки.";
+                    return false;
+                }
+            }
+
+            positions.Add(position);
+        }
+
+        if (remove)
+        {
+            int removed = world.RemoveBlocks(positions, notifyDestroyed: false);
+            if (removed != edits.Length)
+            {
+                message = "Удаление отклонено: состояние песочницы изменилось.";
+                return false;
+            }
+
+            BlockConnectivitySystem.DestroyDisconnected(world);
+            message = $"Удалено блоков: {removed}.";
+            return true;
+        }
+
+        BlockConnectivitySystem.DestroyDisconnected(world);
+        var placements = edits
+            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+            .ToArray();
+
+        if (!world.TryPlaceBlocks(placements))
+        {
+            message = "Вставка отклонена: группа должна помещаться в пустые ячейки и соединяться с ядром.";
+            return false;
+        }
+
+        message = $"Вставлено блоков: {placements.Length}.";
+        return true;
+    }
+
+    private bool TryExecuteCommand(ClientConnection sender, ClientCommand command, out string message)
+    {
+        message = "Неизвестный тип команды.";
+        bool isDamage = command.Type == NetworkMessageTypes.DamageBlock;
+        if (isDamage == sender.IsBuilderMode)
+        {
+            message = sender.IsBuilderMode
+                ? "Урон отключён в строительном пространстве."
+                : "Строительные команды доступны только в строительном пространстве.";
+            return false;
+        }
+
+        BlockStructure world = sender.World;
+        if (command.RequestId <= 0)
+        {
+            message = "Некорректный идентификатор команды.";
+            return false;
+        }
+
+        var origin = new Vector3(command.OriginX, command.OriginY, command.OriginZ);
+        var direction = new Vector3(command.DirectionX, command.DirectionY, command.DirectionZ);
+        float directionLength = direction.LengthSquared();
+
+        if (!IsFinite(origin)
+            || !IsFinite(direction)
+            || !float.IsFinite(directionLength)
+            || origin.LengthSquared() > 100_000_000f
+            || directionLength < 1e-8f
+            || directionLength > 1_000_000f)
+        {
+            message = "Команда содержит некорректный луч.";
+            return false;
+        }
+
+        if (command.Type == NetworkMessageTypes.DamageBlock)
+        {
+            DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRay(
+                world, origin, direction, BuildReach, 10f, out _);
+            if (outcome == DamageOutcome.None)
+            {
+                message = "Выстрел не попал в блок.";
+                return false;
+            }
+
+            message = outcome == DamageOutcome.Destroyed
+                ? "Блок разрушен в игровом мире."
+                : "Блок получил урон в игровом мире.";
+            return true;
+        }
+
+        if (command.Type == NetworkMessageTypes.PlaceBlock)
+        {
+            var definition = world.Registry.Find(command.BlockId);
+            if (definition is null || !definition.Buildable)
+            {
+                message = "Сервер отклонил установку: этот тип блока нельзя строить.";
+                return false;
+            }
+
+            if (!BlockConnectivitySystem.TryPlace(
+                world, origin, direction, BuildReach, command.BlockId, out _))
+            {
+                message = "Сервер отклонил установку: нет подходящей свободной ячейки в пределах досягаемости или блок не соединён с ядром.";
+                return false;
+            }
+
+            message = "Блок установлен в личной песочнице.";
+            return true;
+        }
+
+        if (command.Type == NetworkMessageTypes.RemoveBlock)
+        {
+            if (!BlockConnectivitySystem.TryRemove(world, origin, direction, BuildReach, out _))
+            {
+                message = "Сервер отклонил удаление: под прицелом нет доступного блока.";
+                return false;
+            }
+
+            message = "Блок удалён из личной песочницы.";
+            return true;
+        }
+
+        return false;
+    }
+
+    private ServerMessage CreateEntitySnapshot(
+        ClientConnection connection,
+        SectorManager sectors)
+    {
+        var states = new List<EntityTransformState>();
+        SectorId? controlledSectorId = null;
+        SectorCoordinates? controlledSectorCoordinates = null;
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sectorId)
+            && _galaxy.TryGet(sectorId, out SectorDescriptor? sector)
+            && sector is not null)
+        {
+            controlledSectorId = sectorId;
+            controlledSectorCoordinates = sector.Coordinates;
+            foreach (long entityId in sectors.GetEntityIds(sectorId))
+            {
+                if (connection.Entities.TryGet(entityId, out Entity? entity)
+                    && entity is not null
+                    && TryCreateEntityState(entity, out EntityTransformState state))
+                {
+                    states.Add(state);
+                }
+            }
+        }
+
+        connection.LastSentEntityStates.Clear();
+        foreach (EntityTransformState state in states)
+            connection.LastSentEntityStates.Add(state.EntityId, state);
+
+        RemoteShipState[] remoteShips = CreateRemoteShipSnapshots(connection, sectors);
+        connection.LastSentRemoteShipStates.Clear();
+        foreach (RemoteShipState remoteShip in remoteShips)
+            connection.LastSentRemoteShipStates[remoteShip.EntityId] = remoteShip;
+
+        connection.EntityRevision++;
+        return new ServerMessage(
+            NetworkMessageTypes.EntitySnapshot,
+            EntityRevision: connection.EntityRevision,
+            Entities: states.ToArray(),
+            RemovedEntityIds: Array.Empty<long>(),
+            ControlledEntityId: connection.ControlledEntityId,
+            RemoteShips: remoteShips,
+            ControlledSectorId: controlledSectorId,
+            ControlledSectorCoordinates: controlledSectorCoordinates);
+    }
+
+    private ServerMessage? CreateEntityDelta(
+        ClientConnection connection,
+        SectorManager sectors)
+    {
+        var changed = new List<EntityTransformState>();
+        var newlyAddedIds = new HashSet<long>();
+        var activeIds = new HashSet<long>();
+        var geometryDeltas = new List<RemoteShipGeometryDelta>();
+
+        if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sector))
+        {
+            foreach (long entityId in sectors.GetEntityIds(sector))
+            {
+                if (!connection.Entities.TryGet(entityId, out Entity? entity)
+                    || entity is null
+                    || !TryCreateEntityState(entity, out EntityTransformState state))
+                {
+                    continue;
+                }
+
+                activeIds.Add(state.EntityId);
+                if (!connection.LastSentEntityStates.TryGetValue(state.EntityId, out EntityTransformState previous))
+                {
+                    changed.Add(state);
+                    newlyAddedIds.Add(state.EntityId);
+                    connection.LastSentEntityStates[state.EntityId] = state;
+                }
+                else if (previous != state)
+                {
+                    changed.Add(state);
+                    connection.LastSentEntityStates[state.EntityId] = state;
+                }
+
+                if (!newlyAddedIds.Contains(state.EntityId)
+                    && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                    && structure is not null
+                    && connection.LastSentRemoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? previousShip)
+                    && structure.Structure.GeometryRevision != previousShip.GeometryRevision)
+                {
+                    RemoteShipState? currentShip = TryCreateRemoteShipSnapshot(entity);
+                    if (currentShip is not null)
+                    {
+                        RemoteShipGeometryDelta? geometryDelta = CreateRemoteShipGeometryDelta(previousShip, currentShip);
+                        if (geometryDelta is not null)
+                            geometryDeltas.Add(geometryDelta);
+                        connection.LastSentRemoteShipStates[state.EntityId] = currentShip;
+                    }
+                }
+            }
+        }
+
+        var removed = new List<long>();
+        foreach (long entityId in connection.LastSentEntityStates.Keys)
+        {
+            if (!activeIds.Contains(entityId))
+                removed.Add(entityId);
+        }
+
+        foreach (long entityId in removed)
+        {
+            connection.LastSentEntityStates.Remove(entityId);
+            connection.LastSentRemoteShipStates.Remove(entityId);
+        }
+
+        RemoteShipState[] newlyAddedShips =
+            CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors);
+        foreach (RemoteShipState remoteShip in newlyAddedShips)
+            connection.LastSentRemoteShipStates[remoteShip.EntityId] = remoteShip;
+
+        if (changed.Count == 0 && removed.Count == 0
+            && newlyAddedShips.Length == 0 && geometryDeltas.Count == 0)
+            return null;
+
+        connection.EntityRevision++;
+        return new ServerMessage(
+            NetworkMessageTypes.EntityDelta,
+            EntityRevision: connection.EntityRevision,
+            Entities: changed.ToArray(),
+            RemovedEntityIds: removed.ToArray(),
+            RemoteShips: newlyAddedShips,
+            RemoteShipDeltas: geometryDeltas.ToArray());
+    }
+
+    private void BroadcastRemoteShipGeometry(ClientConnection owner)
+    {
+        if (!owner.Entities.TryGet(owner.ControlledEntityId, out Entity? ship) || ship is null)
+            return;
+
+        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
+        if (snapshot is null)
+            return;
+
+        lock (_simulationLock)
+        {
+            SectorRuntime ownerRuntime = owner.Runtime;
+            if (!ownerRuntime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
+                return;
+
+            foreach (ClientConnection recipient in _clients.Values)
+            {
+                if (ReferenceEquals(recipient, owner)
+                    || !ReferenceEquals(recipient.Runtime, ownerRuntime)
+                    || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
+                    || recipientSector != ownerSector)
+                {
+                    continue;
+                }
+
+                recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                recipient.EntityRevision++;
+                var update = new ServerMessage(
+                    NetworkMessageTypes.EntityDelta,
+                    EntityRevision: recipient.EntityRevision,
+                    Entities: Array.Empty<EntityTransformState>(),
+                    RemovedEntityIds: Array.Empty<long>(),
+                    RemoteShips: [snapshot]);
+                if (!recipient.TryQueueSend(update))
+                {
+                    Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
+                    recipient.Dispose();
+                }
+            }
+        }
+    }
+
     private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
+        RemoteShipState previous,
+        RemoteShipState current)
+    {
+        if (previous.EntityId != current.EntityId
+            || previous.SizeX != current.SizeX
+            || previous.SizeY != current.SizeY
+            || previous.SizeZ != current.SizeZ
+            || current.GeometryRevision <= previous.GeometryRevision)
+            return null;
+
+        var previousBlocks = previous.Blocks.ToDictionary(block => (block.X, block.Y, block.Z));
+        var currentBlocks = current.Blocks.ToDictionary(block => (block.X, block.Y, block.Z));
+        var blockChanges = new List<BlockState>();
+        foreach (BlockState block in current.Blocks)
+            if (!previousBlocks.TryGetValue((block.X, block.Y, block.Z), out BlockState old) || old != block)
+                blockChanges.Add(block);
+        foreach (BlockState block in previous.Blocks)
+            if (!currentBlocks.ContainsKey((block.X, block.Y, block.Z)))
+                blockChanges.Add(new BlockState(block.X, block.Y, block.Z, 0, 0));
+
+        var previousSpatial = (previous.SpatialBlocks ?? []).ToDictionary(block => block.InstanceId);
+        var currentSpatial = (current.SpatialBlocks ?? []).ToDictionary(block => block.InstanceId);
+        SpatialBlockState[] spatialChanges = currentSpatial.Values
+            .Where(block => !previousSpatial.TryGetValue(block.InstanceId, out SpatialBlockState old) || old != block)
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+        long[] removedSpatialIds = previousSpatial.Keys
+            .Where(id => !currentSpatial.ContainsKey(id))
+            .Order()
+            .ToArray();
+
+        if (blockChanges.Count == 0 && spatialChanges.Length == 0 && removedSpatialIds.Length == 0)
+            return null;
+
+        return new RemoteShipGeometryDelta(
+            current.EntityId,
+            previous.GeometryRevision,
+            current.GeometryRevision,
+            blockChanges.OrderBy(block => block.Z).ThenBy(block => block.Y).ThenBy(block => block.X).ToArray(),
+            spatialChanges,
+            removedSpatialIds);
+    }
+
+    private void BroadcastRemoteShipGeometryDelta(ClientConnection owner)
+    {
+        if (!owner.Entities.TryGet(owner.ControlledEntityId, out Entity? ship) || ship is null)
+            return;
+
+        RemoteShipState? current = TryCreateRemoteShipSnapshot(ship);
+        if (current is null)
+            return;
+
+        lock (_simulationLock)
+        {
+            if (!owner.Runtime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
+                return;
+
+            foreach (ClientConnection recipient in _clients.Values)
+            {
+                if (ReferenceEquals(recipient, owner)
+                    || !ReferenceEquals(recipient.Runtime, owner.Runtime)
+                    || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
+                    || recipientSector != ownerSector)
+                    continue;
+
+                if (!recipient.LastSentRemoteShipStates.TryGetValue(current.EntityId, out RemoteShipState? previous))
+                {
+                    recipient.LastSentRemoteShipStates[current.EntityId] = current;
+                    recipient.EntityRevision++;
+                    if (!recipient.TryQueueSend(new ServerMessage(
+                        NetworkMessageTypes.EntityDelta,
+                        EntityRevision: recipient.EntityRevision,
+                        Entities: Array.Empty<EntityTransformState>(),
+                        RemovedEntityIds: Array.Empty<long>(),
+                        RemoteShips: [current])))
+                        recipient.Dispose();
+                    continue;
+                }
+
+                RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, current);
+                recipient.LastSentRemoteShipStates[current.EntityId] = current;
+                if (delta is null)
+                    continue;
+
+                recipient.EntityRevision++;
+                if (!recipient.TryQueueSend(new ServerMessage(
+                    NetworkMessageTypes.EntityDelta,
+                    EntityRevision: recipient.EntityRevision,
+                    Entities: Array.Empty<EntityTransformState>(),
+                    RemovedEntityIds: Array.Empty<long>(),
+                    RemoteShipDeltas: [delta])))
+                {
+                    Console.WriteLine("Очередь клиента переполнена при передаче delta геометрии корабля.");
+                    recipient.Dispose();
+                }
+            }
+        }
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshots(
+        ClientConnection currentConnection,
+        SectorManager sectors)
+    {
+        if (!currentConnection.Runtime.Sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
+            return Array.Empty<RemoteShipState>();
+
+        var visibleIds = new HashSet<long>(sectors.GetEntityIds(currentSector));
+        return CreateRemoteShipSnapshotsForIds(visibleIds, currentConnection, sectors);
+    }
+
+    private RemoteShipState[] CreateRemoteShipSnapshotsForIds(
+        HashSet<long> entityIds,
+        ClientConnection currentConnection,
+        SectorManager sectors)
+    {
+        if (entityIds.Count == 0
+            || !currentConnection.Runtime.Sectors.TryGetSector(currentConnection.ControlledEntityId, out SectorId currentSector))
+        {
+            return Array.Empty<RemoteShipState>();
+        }
+
+        var snapshots = new List<RemoteShipState>(entityIds.Count);
+
+        foreach (long entityId in entityIds.Order())
+        {
+            if (!currentConnection.Entities.TryGet(entityId, out Entity? entity)
+                || entity is null
+                || !currentConnection.Runtime.Sectors.TryGetSector(entityId, out SectorId shipSector)
+                || shipSector != currentSector)
+            {
+                continue;
+            }
+
+            RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(entity);
+            if (snapshot is not null)
+                snapshots.Add(snapshot);
+        }
+
+        return snapshots.ToArray();
+    }
+
+    private static RemoteShipState? TryCreateRemoteShipSnapshot(Entity entity)
+    {
+        if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+            || shipStructure is null)
+        {
+            return null;
+        }
+
+        BlockStructure world = shipStructure.Structure;
+        if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
+            return null;
+
+        var blocks = new List<BlockState>(world.Stats.BlockCount);
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            Block block = world.Grid.GetBlock(x, y, z);
+            if (!block.IsAir)
+                blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
+        }
+
+        SpatialBlockState[] spatialBlocks = CaptureSpatialBlocks(world);
+        if (spatialBlocks.Length > BlockStructure.MaximumSpatialBlockCount)
+            return null;
+
+        return new RemoteShipState(
+            entity.Id,
+            world.Grid.SizeX,
+            world.Grid.SizeY,
+            world.Grid.SizeZ,
+            blocks.ToArray(),
+            spatialBlocks,
+            world.GeometryRevision);
+    }
+
+    private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
+    {
+        if (!entity.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+            || transform is null)
+        {
+            state = default;
+            return false;
+        }
+
+        state = new EntityTransformState(
+            entity.Id,
+            entity.PrototypeId,
+            Vector3State.From(transform.Position),
+            QuaternionState.From(transform.Rotation),
+            Vector3State.From(transform.Scale));
+        return state.IsValid;
+    }
+
+    private static ServerMessage CreateWorldSnapshot(ClientConnection connection)
+    {
+        var world = connection.World;
+        var blocks = new List<BlockState>(world.Stats.BlockCount);
+
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            var block = world.Grid.GetBlock(x, y, z);
+            int index = GetBlockIndex(world, x, y, z);
+            connection.LastSentBlocks[index] = block;
+
+            if (!block.IsAir)
+                blocks.Add(new BlockState(x, y, z, block.Id, block.Health));
+        }
+
+        return new ServerMessage(
+            NetworkMessageTypes.WorldSnapshot,
+            Revision: connection.Revision,
+            Blocks: blocks.ToArray(),
+            SpatialBlocks: CaptureSpatialBlocks(world));
+    }
+
+    /// <summary>
+    /// Сравнивает текущее состояние с последним отправленным и передаёт только изменившиеся ячейки.
+    /// Пустой BlockId=0 означает удаление блока. Полный проход по сетке пока оставлен намеренно:
+    /// он прост и надёжен, а объём сетевого сообщения зависит только от реальных изменений.
+    /// </summary>
+    private static ServerMessage CreateWorldDelta(ClientConnection connection)
+    {
+        var world = connection.World;
+        var changes = new List<BlockState>();
+
+        for (int z = 0; z < world.Grid.SizeZ; z++)
+        for (int y = 0; y < world.Grid.SizeY; y++)
+        for (int x = 0; x < world.Grid.SizeX; x++)
+        {
+            int index = GetBlockIndex(world, x, y, z);
+            var current = world.Grid.GetBlock(x, y, z);
+            if (current == connection.LastSentBlocks[index])
+                continue;
+
+            changes.Add(new BlockState(x, y, z, current.Id, current.Health));
+            connection.LastSentBlocks[index] = current;
+        }
+
+        return new ServerMessage(
+            NetworkMessageTypes.WorldDelta,
+            Revision: connection.Revision,
+            Blocks: changes.ToArray(),
+            SpatialBlocks: CaptureSpatialBlocks(world));
+    }
+
+    private static SpatialBlockState[] CaptureSpatialBlocks(BlockStructure world) =>
+        world.SpatialBlocks
+            .Where(block => !world.IsLegacySpatialBlock(block.InstanceId))
+            .Select(SpatialBlockState.From)
+            .ToArray();
+
+    private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
+        x + world.Grid.SizeX * (y + world.Grid.SizeY * z);
+
+    private OwnedShipLocation? FindOwnedShip(Guid ownerPlayerId)
+    {
+        if (ownerPlayerId == Guid.Empty)
+            throw new ArgumentException("PlayerId не может быть пустым.", nameof(ownerPlayerId));
+
+        // В текущей development-галактике число секторов фиксировано и невелико.
+        // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
+        if (_sectorRuntimes.PersistenceEnabled)
+        {
+            foreach (SectorDescriptor descriptor in _galaxy.RegisteredSectors)
+                _sectorRuntimes.GetOrCreate(descriptor.Id);
+        }
+
+        var shipsById = new Dictionary<Guid, OwnedShipLocation>();
+        var staleDuplicates = new List<OwnedShipLocation>();
+        foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
+        foreach (Entity entity in runtime.Entities.All)
+        {
+            if (!entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
+                || ownership is null)
+            {
+                continue;
+            }
+
+            if (ownership.ShipId == Guid.Empty || ownership.OwnerPlayerId == Guid.Empty
+                || !entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                || structure is null
+                || !runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId)
+                || sectorId != runtime.Id)
+            {
+                throw new InvalidDataException("Найден корабль с некорректной идентичностью, структурой или секторным членством.");
+            }
+
+            var candidate = new OwnedShipLocation(runtime, entity);
+            if (!shipsById.TryGetValue(ownership.ShipId, out OwnedShipLocation existing))
+            {
+                shipsById.Add(ownership.ShipId, candidate);
+                continue;
+            }
+
+            ShipOwnershipComponent existingOwnership = existing.Entity.GetComponent<ShipOwnershipComponent>();
+            if (existingOwnership.OwnerPlayerId != ownership.OwnerPlayerId)
+                throw new InvalidDataException("Один ShipId назначен разным владельцам.");
+
+            // Межсекторный перенос пишет новый сектор первым. Если процесс остановился
+            // до очистки старого файла, более свежий snapshot указывает авторитетное место корабля.
+            if (runtime.LastSavedAtUtc > existing.Runtime.LastSavedAtUtc)
+            {
+                staleDuplicates.Add(existing);
+                shipsById[ownership.ShipId] = candidate;
+            }
+            else if (runtime.LastSavedAtUtc < existing.Runtime.LastSavedAtUtc)
+            {
+                staleDuplicates.Add(candidate);
+            }
+            else
+            {
+                throw new InvalidDataException(
+                    $"Найден неоднозначный дубликат ShipId {ownership.ShipId}: снимки имеют одинаковую версию времени.");
+            }
+        }
+
+        foreach (OwnedShipLocation stale in staleDuplicates)
+        {
+            stale.Runtime.Sectors.RemoveEntity(stale.Entity.Id);
+            stale.Runtime.Entities.Remove(stale.Entity.Id);
+            Console.WriteLine(
+                $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
+        }
+
+        OwnedShipLocation[] ownedShips = shipsById.Values
+            .Where(location => location.Entity.GetComponent<ShipOwnershipComponent>().OwnerPlayerId == ownerPlayerId)
+            .ToArray();
+
+        if (ownedShips.Length > 1)
+            throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
+
+        return ownedShips.Length == 0 ? null : ownedShips[0];
+    }
+
+    private static bool IsOwnedBy(Entity entity, Guid playerId) =>
+        entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
+        && ownership is not null
+        && ownership.OwnerPlayerId == playerId;
+
+    private readonly record struct OwnedShipLocation(SectorRuntime Runtime, Entity Entity);
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    public async ValueTask DisposeAsync()
+    {
+        _shutdown.Cancel();
+        _listener.Stop();
+
+        foreach (var connection in _clients.Values)
+            connection.Dispose();
+
+        if (_acceptTask is not null)
+        {
+            try { await _acceptTask; }
+            catch (OperationCanceledException) { }
+        }
+
+        while (!_clientTasks.IsEmpty)
+        {
+            var tasks = _clientTasks.Values.ToArray();
+            if (tasks.Length == 0)
+                break;
+
+            try { await Task.WhenAll(tasks); }
+            catch (OperationCanceledException) { }
+        }
+
+        if (_autosaveTask is not null)
+            await _autosaveTask;
+        if (_builderAutosaveTask is not null)
+            await _builderAutosaveTask;
+
+        try
+        {
+            if (_sectorRuntimes.PersistenceEnabled)
+            {
+                SectorSnapshot[] finalSnapshots;
+                lock (_simulationLock)
+                    finalSnapshots = _sectorRuntimes.CaptureSnapshots();
+                await _sectorRuntimes.SaveSnapshotsAsync(finalSnapshots);
+                Console.WriteLine($"Финальное сохранение: записано {finalSnapshots.Length} секторов.");
+            }
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"ОШИБКА финального сохранения секторов: {exception}");
+            throw;
+        }
+        finally
+        {
+            snapshotStore?.Dispose();
+            _builderRoomStore?.Dispose();
+            _shutdown.Dispose();
+        }
+    }
+
+    private sealed class AuthenticationFailureWindow
+    {
+        private static readonly TimeSpan WindowLength = TimeSpan.FromMinutes(1);
+        private const int MaximumAttempts = 20;
+        private const int MaximumFailures = 5;
+        private readonly object _sync = new();
+        private DateTimeOffset _windowStarted;
+        private int _attempts;
+        private int _failures;
+
+        public bool TryBeginAttempt(DateTimeOffset now)
+        {
+            lock (_sync)
+            {
+                ResetIfExpired(now);
+                if (_attempts >= MaximumAttempts || _failures >= MaximumFailures)
+                    return false;
+
+                _attempts++;
+                return true;
+            }
+        }
+
+        public bool IsExpired(DateTimeOffset now)
+        {
+            lock (_sync)
+                return _windowStarted != default && now - _windowStarted >= WindowLength;
+        }
+
+        public void RecordFailure(DateTimeOffset now)
+        {
+            lock (_sync)
+            {
+                ResetIfExpired(now);
+                _failures++;
+            }
+        }
+
+        private void ResetIfExpired(DateTimeOffset now)
+        {
+            if (_windowStarted == default || now - _windowStarted >= WindowLength)
+            {
+                _windowStarted = now;
+                _attempts = 0;
+                _failures = 0;
+            }
+        }
+    }
+
+    private sealed class ClientConnection : IDisposable
+    {
+        private readonly TcpClient _client;
+        private readonly Stream _transport;
+        private readonly StreamReader _reader;
+        private readonly StreamWriter _writer;
+        private readonly Channel<ServerMessage> _outgoing = Channel.CreateBounded<ServerMessage>(
+            new BoundedChannelOptions(64)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = false
+            });
+        private readonly CancellationTokenSource _sendShutdown = new();
+        private readonly object _shipInputLock = new();
+        private ShipControlState? _pendingShipInput;
+        private long _lastShipInputSequence;
+        private int _disposed;
+
+        public ClientConnection(
+            TcpClient client,
+            Stream transport,
+            StreamReader reader,
+            StreamWriter writer,
+            BlockStructure gameplayWorld,
+            BlockStructure builderWorld,
+            SectorRuntime runtime,
+            long controlledEntityId,
+            Guid playerId)
+        {
+            _client = client;
+            _transport = transport;
+            _reader = reader;
+            _writer = writer;
+            GameplayWorld = gameplayWorld;
+            BuilderWorld = builderWorld;
+            IsBuilderMode = true;
+            Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+            ControlledEntityId = controlledEntityId;
+            PlayerId = playerId == Guid.Empty ? throw new ArgumentException("PlayerId не может быть пустым.", nameof(playerId)) : playerId;
+            LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
+            _ = SendLoopAsync(_sendShutdown.Token);
+        }
+
+        public BlockStructure GameplayWorld { get; }
+        public BlockStructure BuilderWorld { get; }
+        public bool IsBuilderMode { get; set; }
+        public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
+        public SectorRuntime Runtime { get; set; }
+        public EntityManager Entities => Runtime.Entities;
+        public long ControlledEntityId { get; }
+        public Guid PlayerId { get; }
+        public Block[] LastSentBlocks { get; }
+        public long Revision { get; set; }
+        public long EntityRevision { get; set; }
+        public Vector3 SuspendedLinearVelocity { get; set; }
+        public Vector3 SuspendedAngularVelocity { get; set; }
+        public bool HasSuspendedMotion { get; set; }
+        public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
+        public Dictionary<long, RemoteShipState> LastSentRemoteShipStates { get; } = [];
+
+        public bool TryQueueShipInput(ClientShipInput message)
+        {
+            if (!message.IsValid)
+                return false;
+
+            lock (_shipInputLock)
+            {
+                if (message.Sequence <= _lastShipInputSequence)
+                    return false;
+
+                _lastShipInputSequence = message.Sequence;
+                _pendingShipInput = message.Input;
+                return true;
+            }
+        }
+
+        public bool TryTakeShipInput(out ShipControlState input)
+        {
+            lock (_shipInputLock)
+            {
+                if (_pendingShipInput is ShipControlState pending)
+                {
+                    input = pending;
+                    _pendingShipInput = null;
+                    return true;
+                }
+            }
+
+            input = ShipControlState.Neutral;
+            return false;
+        }
+
+        public ValueTask SendAsync(ServerMessage message, CancellationToken cancellationToken) =>
+            _outgoing.Writer.WriteAsync(message, cancellationToken);
+
+        public bool TryQueueSend(ServerMessage message) =>
+            _outgoing.Writer.TryWrite(message);
+
+        private async Task SendLoopAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (ServerMessage message in _outgoing.Reader.ReadAllAsync(cancellationToken))
+                {
+                    string json = JsonSerializer.Serialize(message, JsonOptions);
+                    await _writer.WriteLineAsync(json);
+                    await _writer.FlushAsync(cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Ошибка отправки клиенту: {exception.Message}");
+                Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            _outgoing.Writer.TryComplete();
+            _sendShutdown.Cancel();
+            _writer.Dispose();
+            _reader.Dispose();
+            _transport.Dispose();
+            _client.Dispose();
+        }
+    }
+}
