@@ -94,6 +94,27 @@ public sealed class SectorRuntimeTests
     }
 
     [Fact]
+    public async Task SectorRuntimeManager_CoalescesAsyncLoadsUntilCandidateRegistration()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+
+        Task<SectorRuntime> firstLoad = runtimes.LoadSectorCandidateAsync(GalaxyRegistry.PositiveXSectorId);
+        Task<SectorRuntime> secondLoad = runtimes.LoadSectorCandidateAsync(GalaxyRegistry.PositiveXSectorId);
+        SectorRuntime[] candidates = await Task.WhenAll(firstLoad, secondLoad);
+
+        Assert.Same(candidates[0], candidates[1]);
+        Assert.Equal(0, runtimes.LoadedRuntimeCount);
+
+        SectorRuntime registered = runtimes.RegisterLoadedCandidate(candidates[0]);
+        Assert.Same(candidates[0], registered);
+        Assert.Same(registered, runtimes.RegisterLoadedCandidate(candidates[1]));
+        Assert.Equal(1, runtimes.LoadedRuntimeCount);
+        Assert.Same(registered, await runtimes.GetOrCreateAsync(GalaxyRegistry.PositiveXSectorId));
+    }
+
+    [Fact]
     public void SectorRuntimeManager_RejectsUnknownSectorAndForeignRuntime()
     {
         GameContent content = ContentLoader.Load();
