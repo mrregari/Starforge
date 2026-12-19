@@ -18,7 +18,8 @@ public sealed class ShipBlockComponent : IComponent
         int sortOrder = 100,
         bool canResize = true,
         Vector3? minSize = null,
-        Vector3? maxSize = null)
+        Vector3? maxSize = null,
+        BlockShapeKind shape = BlockShapeKind.Box)
     {
         if (!float.IsFinite(mass) || mass <= 0f)
             throw new ArgumentOutOfRangeException(nameof(mass), "Масса блока должна быть положительным конечным числом.");
@@ -29,6 +30,10 @@ public sealed class ShipBlockComponent : IComponent
         if (!IsUnit(value.X) || !IsUnit(value.Y) || !IsUnit(value.Z))
             throw new ArgumentOutOfRangeException(nameof(color), "Компоненты цвета должны быть числами от 0 до 1.");
 
+        if (!Enum.IsDefined(shape))
+            throw new ArgumentOutOfRangeException(nameof(shape));
+
+        Shape = shape;
         CanResize = canResize;
         if (!canResize)
         {
@@ -84,6 +89,9 @@ public sealed class ShipBlockComponent : IComponent
 
     /// <summary>Разрешено ли менять размеры экземпляров этого прототипа.</summary>
     public bool CanResize { get; }
+
+    /// <summary>Выпуклая форма блока в его нормализованном локальном пространстве.</summary>
+    public BlockShapeKind Shape { get; }
 
     /// <summary>Минимальный размер экземпляра по каждой оси, в метрах.</summary>
     public Vector3 MinimumSize { get; }

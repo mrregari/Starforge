@@ -56,9 +56,10 @@ public static class GameComponentFactories
             : Vector3.One;
         Vector3 minSize = reader.ReadVector3("minSize", defaultMinSize);
         Vector3 maxSize = reader.ReadVector3("maxSize", defaultMaxSize);
+        BlockShapeKind shape = reader.EnumValue("shape", BlockShapeKind.Box);
         reader.ThrowIfUnknown();
         return new ShipBlockComponent(
-            mass, maxHealth, isCore, buildable, color, sortOrder, canResize, minSize, maxSize);
+            mass, maxHealth, isCore, buildable, color, sortOrder, canResize, minSize, maxSize, shape);
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)
@@ -126,6 +127,17 @@ public static class GameComponentFactories
             if (bool.TryParse(value, out bool result))
                 return result;
             throw Invalid(key, "ожидалось true или false");
+        }
+
+        public TEnum EnumValue<TEnum>(string key, TEnum fallback)
+            where TEnum : struct, Enum
+        {
+            if (!TryRead(key, out string value))
+                return fallback;
+            if (Enum.TryParse(value, ignoreCase: true, out TEnum result)
+                && Enum.IsDefined(result))
+                return result;
+            throw Invalid(key, $"ожидалась форма блока: {string.Join(", ", Enum.GetNames<TEnum>())}");
         }
 
         public void ThrowIfUnknown()
