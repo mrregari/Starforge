@@ -22,6 +22,7 @@ public static class NetworkMessageTypes
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
+    public const string TransformMixedBlocks = "transformMixedBlocks";
     public const string UndoBuilderEdit = "undoBuilderEdit";
     public const string RedoBuilderEdit = "redoBuilderEdit";
     public const string WorldSnapshot = "worldSnapshot";
@@ -312,6 +313,47 @@ public sealed record ClientSpatialBlockTransformCommand(
                     : QuarterTurns == 0
                         && MathF.Abs(AngleRadians) > 1e-5f
                         && MathF.Abs(AngleRadians) < MathF.Tau),
+            _ => false
+        });
+}
+
+/// <summary>
+/// Одна атомарная Transform-команда для смешанного выбора legacy-grid и свободных OBB.
+/// Move использует общий целочисленный вектор (метры для OBB); Rotate использует pivot legacy-ячейки
+/// и кратный 90° поворот обеих частей группы вокруг одной локальной оси корабля.
+/// </summary>
+public sealed record ClientMixedBlockTransformCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacySources,
+    long[]? SpatialInstanceIds,
+    SpatialBlockTransformKind Operation,
+    int DeltaX = 0,
+    int DeltaY = 0,
+    int DeltaZ = 0,
+    BlockCell Pivot = default,
+    BlockRotationAxis Axis = BlockRotationAxis.Z,
+    int QuarterTurns = 0)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.TransformMixedBlocks
+        && RequestId > 0
+        && LegacySources is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialInstanceIds is { Length: > 0 and <= BlockStructure.MaximumSpatialBlockCount }
+        && LegacySources.Length + SpatialInstanceIds.Length <= BlockStructure.MaximumBatchPlacementCount
+        && LegacySources.Distinct().Count() == LegacySources.Length
+        && SpatialInstanceIds.All(id => id > 0)
+        && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length
+        && (Operation switch
+        {
+            SpatialBlockTransformKind.Move =>
+                (DeltaX != 0 || DeltaY != 0 || DeltaZ != 0)
+                && QuarterTurns == 0,
+            SpatialBlockTransformKind.Rotate =>
+                DeltaX == 0 && DeltaY == 0 && DeltaZ == 0
+                && LegacySources.Contains(Pivot)
+                && Enum.IsDefined(Axis)
+                && QuarterTurns is >= -3 and <= 3 and not 0,
             _ => false
         });
 }
