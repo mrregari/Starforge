@@ -1681,6 +1681,25 @@ public sealed class ShipBuilderScene
         if (Mode != ClientGameMode.Builder || uiWantsMouse)
             return;
 
+        if (ActiveTool == ShipBuilderTool.Paste
+            && _clipboard is { Length: > 0 }
+            && _spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateMixedClipboardPlacements(
+                out BlockEdit[] mixedEdits,
+                out SpatialBlockPlacement[] mixedPlacements))
+                return;
+
+            foreach (BlockEdit edit in mixedEdits)
+                _ghostPreview.Add((edit.X, edit.Y, edit.Z, edit.BlockId));
+            _spatialGhostPreviews.AddRange(mixedPlacements);
+            var legacyPlacements = mixedEdits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray();
+            _ghostPreviewValid = Ship.CanPlaceMixedBlocks(legacyPlacements, mixedPlacements);
+            return;
+        }
+
         if (ActiveTool == ShipBuilderTool.Paste && _spatialClipboard is { Length: > 0 })
         {
             if (!TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] placements))
