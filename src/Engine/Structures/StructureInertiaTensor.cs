@@ -47,13 +47,36 @@ public readonly record struct StructureInertiaTensor(
         Vector3 y = Vector3.Transform(Vector3.UnitY, orientation);
         Vector3 z = Vector3.Transform(Vector3.UnitZ, orientation);
 
+        double Element(int row, int column)
+        {
+            static double Component(Vector3 vector, int axis) => axis switch
+            {
+                0 => vector.X,
+                1 => vector.Y,
+                _ => vector.Z
+            };
+
+            double xx = Component(x, row) * Component(x, column);
+            double yy = Component(y, row) * Component(y, column);
+            double zz = Component(z, row) * Component(z, column);
+            double xy = Component(x, row) * Component(y, column)
+                + Component(y, row) * Component(x, column);
+            double xz = Component(x, row) * Component(z, column)
+                + Component(z, row) * Component(x, column);
+            double yz = Component(y, row) * Component(z, column)
+                + Component(z, row) * Component(y, column);
+
+            return Ixx * xx + Iyy * yy + Izz * zz
+                + Ixy * xy + Ixz * xz + Iyz * yz;
+        }
+
         return new StructureInertiaTensor(
-            Ixx * x.X * x.X + Iyy * y.X * y.X + Izz * z.X * z.X,
-            Ixx * x.Y * x.Y + Iyy * y.Y * y.Y + Izz * z.Y * z.Y,
-            Ixx * x.Z * x.Z + Iyy * y.Z * y.Z + Izz * z.Z * z.Z,
-            Ixx * x.X * x.Y + Iyy * y.X * y.Y + Izz * z.X * z.Y,
-            Ixx * x.X * x.Z + Iyy * y.X * y.Z + Izz * z.X * z.Z,
-            Ixx * x.Y * x.Z + Iyy * y.Y * y.Z + Izz * z.Y * z.Z);
+            Element(0, 0),
+            Element(1, 1),
+            Element(2, 2),
+            Element(0, 1),
+            Element(0, 2),
+            Element(1, 2));
     }
 
     /// <summary>Добавляет вклад параллельного переноса от центра масс тела к новому центру отсчёта.</summary>
