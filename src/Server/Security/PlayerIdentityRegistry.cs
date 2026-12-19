@@ -49,20 +49,46 @@ public sealed class PlayerIdentityRegistry
     public PlayerAuthenticationChallenge BeginChallenge(ReadOnlySpan<byte> subjectPublicKeyInfo)
     {
         byte[] publicKey = NormalizePublicKey(subjectPublicKeyInfo);
+        bool ownershipTransferred = false;
+        try
+        {
+            lock (_sync)
+            {
+                RemoveExpiredChallenges();
+                if (_pending.Count >= MaximumPendingChallenges)
+                    throw new InvalidOperationException("Слишком много незавершённых запросов аутентификации.");
+
+                Guid challengeId;
+                do challengeId = Guid.NewGuid();
+                while (_pending.ContainsKey(challengeId));
+
+                byte[] nonce = RandomNumberGenerator.GetBytes(32);
+                DateTimeOffset expiresAt = _timeProvider.GetUtcNow() + ChallengeLifetime;
+                _pending.Add(challengeId, new PendingChallenge(publicKey, nonce, expiresAt));
+                ownershipTransferred = true;
+                return new PlayerAuthenticationChallenge(challengeId, Convert.ToBase64String(nonce), expiresAt);
+            }
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+                CryptographicOperations.ZeroMemory(publicKey);
+        }
+    }
+
+    /// <summary>Отменяет challenge при закрытии TCP-соединения до получения доказательства.</summary>
+    public bool CancelChallenge(Guid challengeId)
+    {
+        if (challengeId == Guid.Empty)
+            return false;
+
         lock (_sync)
         {
-            RemoveExpiredChallenges();
-            if (_pending.Count >= MaximumPendingChallenges)
-                throw new InvalidOperationException("Слишком много незавершённых запросов аутентификации.");
+            if (!_pending.Remove(challengeId, out PendingChallenge? pending))
+                return false;
 
-            Guid challengeId;
-            do challengeId = Guid.NewGuid();
-            while (_pending.ContainsKey(challengeId));
-
-            byte[] nonce = RandomNumberGenerator.GetBytes(32);
-            DateTimeOffset expiresAt = _timeProvider.GetUtcNow() + ChallengeLifetime;
-            _pending.Add(challengeId, new PendingChallenge(publicKey, nonce, expiresAt));
-            return new PlayerAuthenticationChallenge(challengeId, Convert.ToBase64String(nonce), expiresAt);
+            Zero(pending);
+            return true;
         }
     }
 
