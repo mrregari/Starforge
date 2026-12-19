@@ -126,7 +126,7 @@ public partial class BlockStructure
                 continue;
 
             int index = Index(x, y, z);
-            gridBlocks.Add(new BuilderGridBlock(x, y, z, block));
+            gridBlocks.Add(new BuilderGridBlock(x, y, z, block, _legacySpatialIdsByCell[index]));
 
             if (_blockParameters.TryGetValue(index, out ParameterSet? set))
                 parameters.Add(new BuilderParameterState(
@@ -203,8 +203,14 @@ public partial class BlockStructure
             return false;
 
         foreach (BuilderGridBlock block in snapshot.GridBlocks)
-            if ((block.X, block.Y, block.Z) != Core)
-                Grid.SetBlock(block.X, block.Y, block.Z, block.Block);
+        {
+            if ((block.X, block.Y, block.Z) == Core)
+                continue;
+
+            Grid.SetBlock(block.X, block.Y, block.Z, block.Block);
+            if (block.SpatialInstanceId > 0)
+                _legacySpatialIdsByCell[Index(block.X, block.Y, block.Z)] = block.SpatialInstanceId;
+        }
 
         foreach (BuilderParameterState state in snapshot.Parameters)
         {
@@ -248,7 +254,8 @@ public partial class BlockStructure
             history.Push(newestFirst[i]);
     }
 
-    private readonly record struct BuilderGridBlock(int X, int Y, int Z, Block Block);
+    private readonly record struct BuilderGridBlock(
+        int X, int Y, int Z, Block Block, long SpatialInstanceId);
     private sealed record BuilderParameterState(
         int X, int Y, int Z, KeyValuePair<string, ParameterValue>[] Values);
     private sealed record BuilderAdaptiveState(int X, int Y, int Z, AdaptiveVoxelBlockSnapshot Snapshot);
