@@ -93,7 +93,7 @@ public sealed class BoundedLineReaderTests
             {
                 _sent = true;
                 byte[] partial = Encoding.UTF8.GetBytes("partial");
-                partial.CopyTo(buffer);
+                partial.AsMemory().CopyTo(buffer);
                 return partial.Length;
             }
 
@@ -128,7 +128,7 @@ public sealed class BoundedLineReaderTests
             await Task.Delay(delay, cancellationToken);
             _sent = true;
             byte[] line = Encoding.UTF8.GetBytes("ready\n");
-            line.CopyTo(buffer);
+            line.AsMemory().CopyTo(buffer);
             return line.Length;
         }
 
