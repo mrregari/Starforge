@@ -167,13 +167,14 @@ public static class TlsServerCertificateStore
     public static X509Certificate2 LoadOrCreate(
         string dataDirectory,
         string? legacyPfxPath = null,
-        string? legacyPfxPassword = null)
+        string? legacyPfxPassword = null,
+        bool allowExpired = false)
     {
         string identityPath = GetIdentityPath(dataDirectory);
         lock (Sync)
         {
             if (File.Exists(identityPath))
-                return Load(identityPath);
+                return Load(identityPath, allowExpired);
 
             if (!string.IsNullOrWhiteSpace(legacyPfxPassword)
                 && string.IsNullOrWhiteSpace(legacyPfxPath))
@@ -206,7 +207,7 @@ public static class TlsServerCertificateStore
                 ? "Существующий TLS PFX перенесён в локальное хранилище идентичности сервера."
                 : "Создан новый самоподписанный TLS-сертификат сервера.");
 
-            return Load(identityPath);
+            return Load(identityPath, allowExpired);
         }
     }
 
