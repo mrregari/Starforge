@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using GameShared.World;
@@ -24,6 +25,8 @@ public sealed class FileSectorSnapshotStore : IDisposable
     private readonly string _rootDirectory;
     private readonly object _keyLock = new();
     private readonly byte[] _key;
+    private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _saveLocks = new();
+    private readonly Dictionary<SectorId, long> _latestSavedAtUtcTicks = [];
     private bool _disposed;
 
     public FileSectorSnapshotStore(string rootDirectory, byte[] encryptionKey)
@@ -58,37 +61,65 @@ public sealed class FileSectorSnapshotStore : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         SectorSnapshotService.Validate(snapshot);
 
-        byte[] plaintext = SectorSnapshotBinaryCodec.Serialize(snapshot);
-        byte[]? encryptedFile = null;
+        SemaphoreSlim saveLock = _saveLocks.GetOrAdd(snapshot.SectorId, static _ => new SemaphoreSlim(1, 1));
+        await saveLock.WaitAsync(cancellationToken);
         try
         {
-            encryptedFile = Encrypt(snapshot.SectorId, plaintext);
-            EnsurePrivateDirectory();
-            string destination = GetPath(snapshot.SectorId);
-            string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            long savedAtTicks = snapshot.SavedAtUtc.UtcDateTime.Ticks;
+            if (!_latestSavedAtUtcTicks.TryGetValue(snapshot.SectorId, out long latestSavedAtTicks))
+            {
+                // На первом сохранении в процессе учитываем файл, оставшийся от предыдущего запуска.
+                SectorSnapshot? persisted = await LoadAsync(snapshot.SectorId, cancellationToken);
+                if (persisted is not null)
+                {
+                    latestSavedAtTicks = persisted.SavedAtUtc.UtcDateTime.Ticks;
+                    _latestSavedAtUtcTicks[snapshot.SectorId] = latestSavedAtTicks;
+                }
+            }
 
+            if (_latestSavedAtUtcTicks.TryGetValue(snapshot.SectorId, out latestSavedAtTicks)
+                && savedAtTicks <= latestSavedAtTicks)
+            {
+                return;
+            }
+
+            byte[] plaintext = SectorSnapshotBinaryCodec.Serialize(snapshot);
+            byte[]? encryptedFile = null;
             try
             {
-                await using (FileStream stream = OpenPrivateTemporaryFile(temporary))
-                {
-                    await stream.WriteAsync(encryptedFile, cancellationToken);
-                    await stream.FlushAsync(cancellationToken);
-                    stream.Flush(flushToDisk: true);
-                }
+                encryptedFile = Encrypt(snapshot.SectorId, plaintext);
+                EnsurePrivateDirectory();
+                string destination = GetPath(snapshot.SectorId);
+                string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
-                File.Move(temporary, destination, overwrite: true);
+                try
+                {
+                    await using (FileStream stream = OpenPrivateTemporaryFile(temporary))
+                    {
+                        await stream.WriteAsync(encryptedFile, cancellationToken);
+                        await stream.FlushAsync(cancellationToken);
+                        stream.Flush(flushToDisk: true);
+                    }
+
+                    File.Move(temporary, destination, overwrite: true);
+                    _latestSavedAtUtcTicks[snapshot.SectorId] = savedAtTicks;
+                }
+                finally
+                {
+                    if (File.Exists(temporary))
+                        File.Delete(temporary);
+                }
             }
             finally
             {
-                if (File.Exists(temporary))
-                    File.Delete(temporary);
+                CryptographicOperations.ZeroMemory(plaintext);
+                if (encryptedFile is not null)
+                    CryptographicOperations.ZeroMemory(encryptedFile);
             }
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(plaintext);
-            if (encryptedFile is not null)
-                CryptographicOperations.ZeroMemory(encryptedFile);
+            saveLock.Release();
         }
     }
 
@@ -142,6 +173,10 @@ public sealed class FileSectorSnapshotStore : IDisposable
                 return;
 
             CryptographicOperations.ZeroMemory(_key);
+            foreach (SemaphoreSlim saveLock in _saveLocks.Values)
+                saveLock.Dispose();
+            _saveLocks.Clear();
+            _latestSavedAtUtcTicks.Clear();
             _disposed = true;
         }
     }
