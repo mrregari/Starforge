@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенный baseline: `master` на commit `a11571b1604b9eadcc238d489873ee9c9c695e1b`. PR #31–#72 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — постоянную идентичность игроков, TLS и ECDSA challenge-response; PR #70 — зашифрованные приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId, сохранение gameplay-кораблей, сохранение при disconnect, reconnect и секторные переходы без создания дубликатов; PR #72 — монотонную версионность sector save timestamp.
+Проверенный baseline: `master` на commit `9be90ce9f8db6d4bdcc7e6f71fe7f6831fec81a7`. PR #31–#73 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — постоянную идентичность игроков, TLS и ECDSA challenge-response; PR #70 — зашифрованные приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId и сохранение gameplay-кораблей; PR #72 — монотонную версионность sector save timestamp; PR #73 — серверные delta-сообщения геометрии кораблей.
 
 ## Уже реализовано
 
@@ -75,7 +75,7 @@ Starforge — многопользовательская космическая 
 | Геометрия | Плоская блочная сетка и адаптивное дерево фрагментов; PR #41 сохраняет базовую сетку в snapshot v3 |
 | Adaptive voxel | Локальное subdivision, общий бюджет, учёт прочности, массы и центра масс |
 | Fracture rendering | Raycast через повреждённую геометрию, объединённый mesh, Vulkan GPU buffers |
-| Проверка | Актуальный CI после PR #72: Release Build успешен, 196 тестов пройдены, 0 ошибок/пропусков; snapshot v6 и монотонная запись секторов в master. Ручная проверка Vulkan-клиента выполняется отдельно. |
+| Проверка | CI PR #73 и merge commit: Release Build успешен, 196 тестов пройдены, 0 ошибок/пропусков; protocol v20 и серверные ship-geometry deltas в master. Ручная проверка Vulkan-клиента выполняется отдельно. |
 
 ## Реализовано частично — важные ограничения
 
