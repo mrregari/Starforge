@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +18,7 @@ public sealed class TcpGameClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly TcpClient _client;
+    private readonly SslStream _transport;
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly CancellationTokenSource _shutdown = new();
@@ -28,9 +32,10 @@ public sealed class TcpGameClient : IDisposable
     private int _disconnectReported;
     private int _disposed;
 
-    private TcpGameClient(TcpClient client, StreamReader reader, StreamWriter writer)
+    private TcpGameClient(TcpClient client, SslStream transport, StreamReader reader, StreamWriter writer)
     {
         _client = client;
+        _transport = transport;
         _reader = reader;
         _writer = writer;
         var token = _shutdown.Token;
@@ -38,18 +43,28 @@ public sealed class TcpGameClient : IDisposable
         _receiveTask = ReceiveLoopAsync(token);
     }
 
-    public static async Task<TcpGameClient> ConnectAsync(string host, int port, string contentHash)
+    public static async Task<TcpGameClient> ConnectAsync(string host, int port, string contentHash, string serverCertificateSha256)
     {
         var client = new TcpClient { NoDelay = true };
         StreamReader? reader = null;
         StreamWriter? writer = null;
+        SslStream? tlsStream = null;
 
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await client.ConnectAsync(host, port, timeout.Token);
 
-            NetworkStream stream = client.GetStream();
+            tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false,
+                (_, certificate, _, errors) => CertificatePin.Validate(certificate, serverCertificateSha256, errors));
+            await tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            }, timeout.Token);
+
+            Stream stream = tlsStream;
             reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
@@ -70,12 +85,13 @@ public sealed class TcpGameClient : IDisposable
                 throw new InvalidOperationException($"Сервер отклонил подключение: {response.Message}");
 
             Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message}");
-            return new TcpGameClient(client, reader, writer);
+            return new TcpGameClient(client, tlsStream, reader, writer);
         }
         catch
         {
             writer?.Dispose();
             reader?.Dispose();
+            tlsStream?.Dispose();
             client.Dispose();
             throw;
         }
@@ -416,6 +432,7 @@ public sealed class TcpGameClient : IDisposable
         _shutdown.Cancel();
         _writer.Dispose();
         _reader.Dispose();
+        _transport.Dispose();
         _client.Dispose();
     }
 }
