@@ -76,19 +76,13 @@ public static class ShipBuilderUi
             ImGui.Text($"HP     {scene.SelectedBlock.MaxHealth}");
             ImGui.Separator();
 
-            ImGui.Text("FREEFORM BLOCKS"u8);
-            bool spatialPlacementEnabled = scene.SpatialPlacementEnabled;
-            if (scene.CanUseSpatialPlacement)
-            {
-                if (ImGui.Checkbox("FREEFORM SIZE PLACEMENT", ref spatialPlacementEnabled))
-                    scene.SetSpatialPlacementEnabled(spatialPlacementEnabled);
-            }
-            else
-            {
-                ImGui.Text("Freeform placement requires a resizable prototype and Builder mode.");
-            }
+            ImGui.Text("GRIDLESS BLOCK GEOMETRY"u8);
+            ImGui.Text("PLACE ON SUPPORT FACE  |  NO FIXED CELL GRID"u8);
+            bool matchSupportSize = scene.MatchSupportSize;
+            if (ImGui.Checkbox("MATCH SUPPORT SIZE", ref matchSupportSize))
+                scene.SetMatchSupportSize(matchSupportSize);
 
-            if (scene.SpatialPlacementEnabled || scene.CanResizeSelectedSpatialBlock)
+            if (scene.CanUseSpatialPlacement && scene.SelectedBlock.CanResize)
             {
                 Vector3 dimensions = scene.SpatialPlacementDimensions;
                 float sizeX = dimensions.X;
@@ -99,30 +93,26 @@ public static class ShipBuilderUi
                     | ImGui.InputFloat("SIZE Z (m)", ref sizeZ);
                 if (dimensionsChanged)
                     scene.TrySetSpatialPlacementDimensions(new Vector3(sizeX, sizeY, sizeZ));
-
-                if (scene.CanResizeSelectedSpatialBlock
-                    && ImGui.Button("RESIZE SELECTED BLOCK"u8))
-                    scene.ResizeSelectedSpatialBlock(scene.SpatialPlacementDimensions);
+            }
+            else
+            {
+                ImGui.Text("BLOCK SIZE  1 x 1 x 1 m (fixed prototype)");
             }
 
-            ImGui.Separator();
-            if (scene.CanUseMoveGizmo)
+            if (scene.CanResizeSelectedSpatialBlock
+                && ImGui.Button("APPLY SIZE TO SELECTED"u8))
+                scene.ResizeSelectedSpatialBlock(scene.SpatialPlacementDimensions);
+
+            if (scene.CanUseMoveGizmo || scene.CanUseSpatialScaleGizmo)
             {
                 ImGui.Separator();
-                ImGui.Text("UNIFIED MOVE GIZMO"u8);
-                if (scene.CanUseLegacyMoveGizmo)
-                {
-                    ImGui.Text("LEGACY GRID SNAP  1 CELL"u8);
-                }
-                else
-                {
-                    float moveSnap = scene.SpatialMoveSnap;
-                    if (ImGui.InputFloat("MOVE SNAP (m)", ref moveSnap))
-                        scene.SetSpatialMoveSnap(moveSnap);
-                }
-                ImGui.Text("DRAG X / Y / Z AXIS HANDLES"u8);
-                ImGui.Text("RELEASE TO COMMIT  |  RED = X, GREEN = Y, BLUE = Z"u8);
-                ImGui.Text("GREEN GHOST = VALID  |  RED = BLOCKED"u8);
+                ImGui.Text("TRANSFORM AXIS SNAP"u8);
+                float moveSnap = scene.SpatialMoveSnap;
+                if (ImGui.InputFloat("MOVE / SIZE SNAP (m)", ref moveSnap))
+                    scene.SetSpatialMoveSnap(moveSnap);
+                ImGui.Text("MOVE  RED / GREEN / BLUE"u8);
+                ImGui.Text("SIZE  GOLD / MAGENTA / CYAN"u8);
+                ImGui.Text("RELEASE TO COMMIT  |  GREEN GHOST = VALID"u8);
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
@@ -158,16 +148,20 @@ public static class ShipBuilderUi
                 scene.SetBuilderTool(ShipBuilderTool.Transform);
             if (scene.ActiveTool == ShipBuilderTool.Transform)
             {
-                if (ImGui.Button($"{(!scene.TransformRotateMode ? "> " : "")}MOVE MODE"))
+                if (ImGui.Button($"{(!scene.TransformRotateMode && !scene.TransformScaleMode ? "> " : "")}MOVE MODE"))
                     scene.SetTransformRotateMode(false);
+                if (ImGui.Button($"{(scene.TransformScaleMode ? "> " : "")}SIZE MODE"))
+                    scene.SetTransformScaleMode(true);
                 if (ImGui.Button($"{(scene.TransformRotateMode ? "> " : "")}ROTATE MODE"))
                     scene.SetTransformRotateMode(true);
             }
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Paste ? "> " : "")}PASTE FROM CLIPBOARD"))
                 scene.BeginPastePreview();
             ImGui.Separator();
+            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformScaleMode)
+                ImGui.Text("UNIFIED SIZE GIZMO  |  GOLD / MAGENTA / CYAN ARROWS"u8);
             if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode)
-                ImGui.Text("UNIFIED ROTATE GIZMO  |  X / Y / Z RINGS"u8);
+                ImGui.Text("UNIFIED ROTATE GIZMO  |  AMBER / PURPLE / CYAN RINGS"u8);
             if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
                 && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
                 scene.SetRotationAxis(BlockRotationAxis.X);
@@ -178,24 +172,19 @@ public static class ShipBuilderUi
                 && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
                 scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
-            ImGui.Text(scene.TransformRotateMode && scene.ActiveTool == ShipBuilderTool.Transform
-                ? "ROTATE: DRAG THE X / Y / Z RINGS"u8
-                : "MOVE: DRAG THE X / Y / Z AXIS HANDLES"u8);
+            ImGui.Text(scene.TransformScaleMode && scene.ActiveTool == ShipBuilderTool.Transform
+                ? "SIZE: DRAG THE COLOURED AXIS ARROWS"u8
+                : scene.TransformRotateMode && scene.ActiveTool == ShipBuilderTool.Transform
+                    ? "ROTATE: DRAG THE X / Y / Z RINGS"u8
+                    : "MOVE: DRAG THE X / Y / Z AXIS HANDLES"u8);
             if (scene.CanUseRotationGizmo)
             {
                 ImGui.Separator();
                 ImGui.Text("ROTATION SNAP"u8);
-                if (scene.CanUseLegacyRotationGizmo)
-                {
-                    ImGui.Text("LEGACY GRID  90°"u8);
-                }
-                else
-                {
-                    float rotationSnap = scene.SpatialRotationSnapDegrees;
-                    if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
-                        scene.SetSpatialRotationSnapDegrees(rotationSnap);
-                    ImGui.Text("OBB GROUPS SUPPORT ARBITRARY ANGLES"u8);
-                }
+                float rotationSnap = scene.SpatialRotationSnapDegrees;
+                if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
+                    scene.SetSpatialRotationSnapDegrees(rotationSnap);
+                ImGui.Text("ARBITRARY SPATIAL ROTATION"u8);
                 ImGui.Text("GREEN GHOST = VALID  |  RED = BLOCKED"u8);
                 ImGui.Text("RELEASE TO SEND ONE SERVER-VALIDATED EDIT"u8);
             }
