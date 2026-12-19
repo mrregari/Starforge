@@ -327,7 +327,8 @@ public sealed class SectorPersistenceTests
             using var store = new FileSectorSnapshotStore(directory, key);
             await store.SaveAsync(snapshot);
             byte[] first = await File.ReadAllBytesAsync(GetSnapshotPath(directory, runtime.Id));
-            await store.SaveAsync(snapshot);
+            SectorSnapshot nextRevision = snapshot with { SavedAtUtc = snapshot.SavedAtUtc.AddMilliseconds(1) };
+            await store.SaveAsync(nextRevision);
             byte[] second = await File.ReadAllBytesAsync(GetSnapshotPath(directory, runtime.Id));
 
             Assert.False(first.AsSpan(28, 12).SequenceEqual(second.AsSpan(28, 12)));
