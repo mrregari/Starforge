@@ -2949,26 +2949,6 @@ public sealed class ShipBuilderScene
         return Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out anchor);
     }
 
-    private bool TryGetLegacySelectionAnchor(
-        out (int X, int Y, int Z) cell,
-        out SpatialBlock anchor)
-    {
-        cell = default;
-        anchor = default;
-        if (_selectedBlocks.Count == 0 || _selectedSpatialBlocks.Count != 0)
-            return false;
-
-        cell = _selectedBlocks.Contains(_selectionAnchor)
-            ? _selectionAnchor
-            : _selectedBlocks
-                .OrderBy(block => block.Z)
-                .ThenBy(block => block.Y)
-                .ThenBy(block => block.X)
-                .First();
-
-        return Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out anchor);
-    }
-
     private bool TryGetSpatialTargetFace(
         out BlockInstanceGeometry targetGeometry,
         out Vector3 hitPoint,
