@@ -186,7 +186,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             strafeMovement.Entities!.Single(entity => entity.EntityId == secondEntityId);
 
         Assert.True(strafedSecondTransform.Position.X > movedSecondTransform.Position.X);
-        Assert.Equal(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
+        // Off-center lateral OBB thrust now creates a real moment around the ship COM.
+        Assert.NotEqual(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
 
         // Space/Ctrl uses the vertically rotated OBB thruster and is also server-authoritative.
         await second.SendAsync(new ClientShipInput(
@@ -205,7 +206,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             liftMovement.Entities!.Single(entity => entity.EntityId == secondEntityId);
 
         Assert.True(liftedSecondTransform.Position.Y > strafedSecondTransform.Position.Y);
-        Assert.Equal(strafedSecondTransform.Rotation, liftedSecondTransform.Rotation);
+        // The vertically oriented OBB thruster also contributes its lever-arm moment.
+        Assert.NotEqual(strafedSecondTransform.Rotation, liftedSecondTransform.Rotation);
 
         // A logical sector transition changes interest membership, not local Transform.
         await second.SendAsync(new ClientSectorTransition(

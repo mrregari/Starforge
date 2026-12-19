@@ -197,7 +197,7 @@ public sealed class ShipPropulsionTests
         var component = new ShipStructureComponent(fixture.Structure);
         ushort engineId = fixture.Structure.Registry.Get("block_engine").Id;
         SpatialBlock engine = Assert.Single(
-            fixture.Structure.SpatialBlocks.Where(block => block.Block.Id == engineId));
+            fixture.Structure.SpatialBlocks, block => block.Block.Id == engineId);
 
         Vector3 expectedForce = -Vector3.UnitZ * 120f;
         Vector3 leverArm = engine.Geometry.Center - fixture.Structure.Stats.CenterOfMass;
@@ -228,7 +228,7 @@ public sealed class ShipPropulsionTests
         var component = new ShipStructureComponent(fixture.Structure);
         ushort engineId = fixture.Structure.Registry.Get("block_engine").Id;
         SpatialBlock engine = Assert.Single(
-            fixture.Structure.SpatialBlocks.Where(block => block.Block.Id == engineId));
+            fixture.Structure.SpatialBlocks, block => block.Block.Id == engineId);
 
         Vector3 expectedForce = -Vector3.UnitZ * 60f;
         Vector3 leverArm = engine.Geometry.Center - fixture.Structure.Stats.CenterOfMass;
@@ -347,7 +347,7 @@ public sealed class ShipPropulsionTests
         var structureComponent = new ShipStructureComponent(fixture.Structure);
         ushort engineId = fixture.Structure.Registry.Get("block_engine").Id;
         SpatialBlock engine = Assert.Single(
-            fixture.Structure.SpatialBlocks.Where(block => block.Block.Id == engineId));
+            fixture.Structure.SpatialBlocks, block => block.Block.Id == engineId);
         Vector3 expectedForce = expectedLocalDirection * 120f;
         Vector3 expectedTorque = Vector3.Cross(
             engine.Geometry.Center - fixture.Structure.Stats.CenterOfMass,
