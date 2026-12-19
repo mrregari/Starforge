@@ -1,6 +1,7 @@
 using System.Numerics;
 using Brutal.GlfwApi;
 using Starforge.Client;
+using GameShared.Debugging;
 using Xunit;
 
 namespace Starforge.Tests;
