@@ -32,7 +32,7 @@ public sealed class TcpGameClient : IDisposable
             SingleWriter = false
         });
     private readonly Channel<ServerMessage> _incoming = Channel.CreateBounded<ServerMessage>(
-        new BoundedChannelOptions(2048)
+        new BoundedChannelOptions(128)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = false,
@@ -558,7 +558,7 @@ public sealed class TcpGameClient : IDisposable
             await foreach (object message in _outgoing.Reader.ReadAllAsync(cancellationToken))
             {
                 string json = JsonSerializer.Serialize(message, message.GetType(), JsonOptions);
-                await _writer.WriteLineAsync(json);
+                await _writer.WriteLineAsync(json.AsMemory(), cancellationToken);
                 await _writer.FlushAsync(cancellationToken);
             }
         }
@@ -607,7 +607,7 @@ public sealed class TcpGameClient : IDisposable
         {
             ReportDisconnected($"Некорректное сообщение сервера: {exception.Message}");
         }
-        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException or InvalidDataException)
         {
             ReportDisconnected($"Соединение потеряно: {exception.Message}");
         }
