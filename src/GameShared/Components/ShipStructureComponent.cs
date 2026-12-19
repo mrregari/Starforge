@@ -69,6 +69,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 {
                     thrusters.Add(new ShipThruster(
                         Vector3.Normalize(direction),
+                        block.Geometry.Center,
                         ToFiniteFloat(definition.MaxThrust * contribution),
                         ToFiniteFloat(definition.PowerDraw * contribution)));
                 }
@@ -97,7 +98,19 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     /// Каждый двигатель создаёт силу только вдоль собственного направления; обратную тягу
     /// дают только модули, физически направленные в противоположную сторону.
     /// </summary>
-    public Vector3 GetAvailableThrust(Vector3 requestedThrust)
+    /// <summary>
+    /// Совместимый helper: возвращает только линейную составляющую тяги.
+    /// Для физической симуляции используйте GetAvailableThrustWrench, чтобы не терять момент силы.
+    /// </summary>
+    public Vector3 GetAvailableThrust(Vector3 requestedThrust) =>
+        GetAvailableThrustWrench(requestedThrust).Force;
+
+    /// <summary>
+    /// Рассчитывает силу и момент от всех активных двигателей в локальных координатах корабля.
+    /// Сила каждого двигателя прикладывается в центре его блока:
+    /// M = (position - centerOfMass) × force.
+    /// </summary>
+    public ShipThrustWrench GetAvailableThrustWrench(Vector3 requestedThrust)
     {
         if (!IsFinite(requestedThrust))
             throw new ArgumentOutOfRangeException(nameof(requestedThrust));
@@ -105,7 +118,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         _ = GetPropulsionStats();
         float inputLengthSquared = requestedThrust.LengthSquared();
         if (!float.IsFinite(inputLengthSquared) || inputLengthSquared <= 1e-12f)
-            return Vector3.Zero;
+            return ShipThrustWrench.Zero;
 
         float inputLength = MathF.Sqrt(inputLengthSquared);
         float inputMagnitude = MathF.Min(inputLength, 1f);
@@ -113,7 +126,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
 
         // Сначала считаем потребление только тех двигателей, которые реально
         // проецируются на текущую команду. Установленный, но не задействованный
-        // боковой/вертикальный двигатель не расходует полную мощность впустую.
+        // боковой/вертикальный двигатель не расходует мощность впустую.
         double activePowerDemand = _cachedNonThrusterPowerDemand;
         foreach (ShipThruster thruster in _cachedThrusters)
         {
@@ -127,6 +140,9 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             : (float)Math.Clamp(_cachedPowerOutput / activePowerDemand, 0d, 1d);
 
         Vector3 totalForce = Vector3.Zero;
+        Vector3 totalTorque = Vector3.Zero;
+        Vector3 centerOfMass = Structure.Stats.CenterOfMass;
+
         foreach (ShipThruster thruster in _cachedThrusters)
         {
             float alignment = Vector3.Dot(thruster.Direction, requestedDirection);
@@ -137,10 +153,18 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 * alignment
                 * inputMagnitude
                 * powerAvailability;
-            totalForce += thruster.Direction * thrust;
+            Vector3 force = thruster.Direction * thrust;
+            totalForce += force;
+
+            // Положение приложения силы относительно центра масс создаёт/снимает вращение.
+            Vector3 leverArm = thruster.Position - centerOfMass;
+            totalTorque += Vector3.Cross(leverArm, force);
         }
 
-        return IsFinite(totalForce) ? totalForce : Vector3.Zero;
+        if (!IsFinite(totalForce) || !IsFinite(totalTorque))
+            return ShipThrustWrench.Zero;
+
+        return new ShipThrustWrench(totalForce, totalTorque);
     }
 
     private static float ToFiniteFloat(double value) =>
@@ -149,7 +173,13 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
-    private readonly record struct ShipThruster(Vector3 Direction, float MaximumThrust, float PowerDraw);
+    private readonly record struct ShipThruster(Vector3 Direction, Vector3 Position, float MaximumThrust, float PowerDraw);
+}
+
+/// <summary>Совокупная сила и момент активных двигателей в локальных осях корпуса.</summary>
+public readonly record struct ShipThrustWrench(Vector3 Force, Vector3 Torque)
+{
+    public static ShipThrustWrench Zero => default;
 }
 
 /// <summary>Сводка силовых модулей всей конструкции корабля.</summary>

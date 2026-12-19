@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Последняя слитая кодовая база master:** `eaaa39bdfcc2fa3081edb13a67553da2d218967e` (PR #101–#105 merged; PR #103 CI: 271/271, PR #104: 275/275, PR #105: 277/277 tests). В разработке — PR #106: направленная 3D-тяга и сетевой vertical input (protocol v26). PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
+**Последняя слитая кодовая база master:** `3327769e542ac6d9e7fb432da804d5dfc450290d` (PR #101–#106 merged; CI PR #106: Release Build и 285/285 тестов). В работе — PR #107: момент от каждого двигателя по плечу `(r - COM) × F`, интеграция в серверное вращение и проверки асимметричной/симметричной компоновки. PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#105 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#106 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
 
 ---
 
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `3e718d33998e0d91dc2952191f5c02019fe3b95f`. PR #31–#102 входят в `master`, включая convex Vulkan rendering и buildable convex hulls в Example-моде. PR #86/#87/#89 завершили смешанный Move/Rotate и общий gizmo; PR #93 завершил смешанный clipboard Copy/Paste с общей атомарной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков.
+Проверенная кодовая база: `master` на commit `3327769e542ac6d9e7fb432da804d5dfc450290d`. PR #31–#106 входят в `master`, включая направленные 3D-двигатели и вертикальную сетевую ось управления (protocol v26). CI PR #106: Release Build, 285/285 тестов, 0 ошибок и 0 пропусков.
 
 ## Уже реализовано
 
@@ -196,7 +196,7 @@ Starforge — многопользовательская космическая 
 - Сетевая интерполяция, предсказание и серверная коррекция движения.
 - Физика обломков — после появления стабильной базовой модели.
 
-**Статус:** PR #103 в master связывает тягу/манёвровый момент и потребление/выработку энергии с установленными engine/reactor-модулями; учитываются объём блоков, целостность и фактическая масса корабля. PR #104 подключил угловое ускорение через полный тензор инерции; PR #105 добавил гироскопический член `ω × (Iω)`. PR #106 (в разработке) переводит тягу в локальные векторы каждого двигателя, учитывает ориентацию OBB и добавляет вертикальную ось управления по сети (protocol v26). Следом остаются момент от разнесённых точек приложения тяги, полноценные коллизии, тепловая модель и передача/сохранение импульса при отрыве модулей.
+**Статус:** PR #103 связал тягу/манёвровый момент и энергетику с установленными engine/reactor-модулями; PR #104 подключил полный тензор инерции; PR #105 добавил гироскопический член `ω × (Iω)`; PR #106 в master добавил направленные 3D-двигатели, OBB-ориентацию и вертикальный ввод (protocol v26). PR #107 добавляет вычисление момента каждой активной тяги относительно центра масс, его включение в уравнение вращения и регрессионные проверки. После него остаются распределение тяги для команд вращения, полноценные коллизии, тепловая модель и передача/сохранение импульса при отрыве модулей.
 
 ## Этап V. Строительство кораблей
 
@@ -372,7 +372,7 @@ Starforge — многопользовательская космическая 
 
 ## Очередь A — закрыть сетевые пробелы и постоянное владение кораблями
 
-Проверенная кодовая база `master` после PR #84 и обновления roadmap: `078761999b77f6f35c32d23af3a86020d4e7e1e7`.
+Проверенная кодовая база `master` после PR #106: `3327769e542ac6d9e7fb432da804d5dfc450290d`.
 
 1. **Выполнено в PR #33 (в master):** тесты запускают настоящий TCP-сервер и два сокет-клиента; CI прошёл (81 тест, Release Build).
 2. **Частично выполнено:** проверены движение по серверному вводу, переходы между секторами и обновление interest set. PR #71 проверяет восстановление принадлежащего корабля после reconnect/full server restart. Общая сессия персонажа/инвентаря пока не реализована; обработка некорректных пакетов и ручная проверка графического клиента ещё нужны.
@@ -503,7 +503,7 @@ Starforge — многопользовательская космическая 
 - A/D — боковая тяга влево/вправо без поворота корпуса.
 - J/L — рыскание; стрелки вверх/вниз — тангаж; Q/E — крен.
 - Одновременная продольная и боковая тяга нормализуется, поэтому диагональное движение не получает дополнительную мощность.
-- Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v22 (PR #78). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
+- Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v26 (PR #106 добавил вертикальную ось). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
 
 **Реализовано в PR #43 (первый проход):**
 - `Mouse Steering` включён по умолчанию: движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос; W/S и A/D сохраняют тягу и боковое перемещение.
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Обновление: convex hulls и модульная физика кораблей
 
-PR #75–#105 завершили первый UI-проход верфи, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview/clipboard, ship analysis, convex shape physics, Vulkan mesh rendering, shape-aware previews и базовую модульную физику кораблей. PR #101 добавил единые выпуклые меши для локальных/удалённых legacy и OBB блоков; PR #102 добавил Wedge/CornerWedge/BeveledBox в Example-мод и ContentLoader integration test. PR #103 подключил engine/reactor YAML properties к авторитетной симуляции (271/271 tests); PR #104 подключил `I⁻¹τ` к вращению корабля (275/275 tests); PR #105 добавил гироскопический член `ω × (Iω)` (277/277 tests). Base-game hull prototypes пока остаются Box. Ручная Vulkan/ImGui проверка drag/clipboard остаётся отдельным обязательным smoke test; convex adaptive fracture и blueprints остаются отдельными этапами.
+PR #75–#106 завершили первый UI-проход верфи, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview/clipboard, ship analysis, convex shape physics, Vulkan mesh rendering, shape-aware previews и базовую модульную физику кораблей. PR #101 добавил единые выпуклые меши для legacy/OBB блоков; PR #102 добавил Wedge/CornerWedge/BeveledBox; PR #103 подключил engine/reactor YAML properties (271/271 tests); PR #104 подключил `I⁻¹τ` (275/275 tests); PR #105 добавил гироскопический член `ω × (Iω)` (277/277 tests); PR #106 добавил направленную 3D-тягу, повёрнутые OBB-двигатели и вертикальное управление по сети (285/285 tests). PR #107 добавляет момент от плеча тяги `(r - COM) × F`. Base-game hull prototypes пока остаются Box. Ручная Vulkan/ImGui проверка drag/clipboard остаётся отдельным обязательным smoke test; convex adaptive fracture и blueprints остаются отдельными этапами.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
