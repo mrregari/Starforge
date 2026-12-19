@@ -14,13 +14,14 @@ public sealed class ShipControlComponent : Engine.Entities.IComponent
     }
 }
 
-/// <summary>Нормализованный ввод: продольная тяга, вращение и боковое перемещение.</summary>
+/// <summary>Нормализованный ввод: продольная, боковая и вертикальная тяга, а также вращение.</summary>
 public readonly record struct ShipControlState(
     float Throttle,
     float Pitch,
     float Yaw,
     float Roll,
-    float Strafe = 0f)
+    float Strafe = 0f,
+    float Vertical = 0f)
 {
     public static ShipControlState Neutral => default;
 
@@ -29,7 +30,8 @@ public readonly record struct ShipControlState(
         && IsAxisValid(Pitch)
         && IsAxisValid(Yaw)
         && IsAxisValid(Roll)
-        && IsAxisValid(Strafe);
+        && IsAxisValid(Strafe)
+        && IsAxisValid(Vertical);
 
     private static bool IsAxisValid(float value) =>
         float.IsFinite(value) && value >= -1f && value <= 1f;
