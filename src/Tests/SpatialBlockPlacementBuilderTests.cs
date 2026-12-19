@@ -84,4 +84,26 @@ public sealed class SpatialBlockPlacementBuilderTests
             1, target, Vector3.Zero, Vector3.Normalize(new Vector3(1f, 1f, 0f)),
             BlockDimensions.Unit, out _));
     }
+    [Fact]
+    public void UnevenSupportFaceCentersEqualSizeSlotsInsteadOfClampingIntoOverlap()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 2f, 2f)),
+            Quaternion.Identity);
+        var dimensions = new BlockDimensions(new Vector3(1f, 0.7f, 0.7f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, 0.95f, 0.95f), Vector3.UnitX,
+            dimensions, out SpatialBlockPlacement positiveCorner));
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, -0.95f, -0.95f), Vector3.UnitX,
+            dimensions, out SpatialBlockPlacement negativeCorner));
+
+        Assert.Equal(new Vector3(1f, 0.35f, 0.35f), positiveCorner.Geometry.Center);
+        Assert.Equal(new Vector3(1f, -0.35f, -0.35f), negativeCorner.Geometry.Center);
+        Assert.Equal(0.7f, Vector3.Distance(
+            positiveCorner.Geometry.Center, negativeCorner.Geometry.Center) / MathF.Sqrt(2f), 5);
+    }
+
 }
