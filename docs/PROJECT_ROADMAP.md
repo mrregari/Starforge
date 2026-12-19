@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `582f93eb115a0a0955ce1d82f37b07403bd08560` (PR #71–#93 merged). PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview; PR #93 — mixed clipboard Copy/Paste одной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
+**Проверенная кодовая база master:** `ed554454b89da01eb6d2629336c2da963b710852` (PR #71–#95 merged). PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview; PR #93 — mixed clipboard Copy/Paste одной Builder-транзакцией и protocol v25; PR #95 — объём, AABB bounds, центр масс и полный inertia tensor с учётом adaptive voxel damage. CI PR #95: Release Build, 238/238 тестов, 0 ошибок/пропусков. PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview; PR #93 — mixed clipboard Copy/Paste одной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed gizmo/ghost preview и mixed clipboard Copy/Paste находятся в master (PR #75–#93). Mixed Paste выполняется одной серверной командой `placeMixedBlocks`, protocol v25; Undo/Redo охватывает обе геометрии. CI PR #93: 232/232. Единственная незавершённая часть текущего Transform-прохода — ручная проверка Vulkan/ImGui UX на реальном клиенте. Следующий технический этап: анализ характеристик корабля, затем треугольные/клиновидные/скошенные формы и система чертежей/шаблонов.
+Первый UI-проход, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed gizmo/ghost preview и mixed clipboard Copy/Paste находятся в master (PR #75–#93). PR #95 добавил расширенный ship analysis: общий объём, AABB bounds, COM и полный симметричный inertia tensor; adaptive-блоки анализируются по сохранившимся voxel-листьям. CI PR #95: 238/238. Ручная Vulkan/ImGui UX-проверка всё ещё не выполнена. Следующий технический этап — универсальная геометрия треугольных/клиновидных/скошенных блоков, затем чертежи и шаблоны.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -553,8 +553,8 @@ PR #73/#74 завершили базовый цикл репликации ship 
 14. [x] Единая точка входа Transform и общие Move/Rotate gizmo для legacy-grid и OBB — PR #82/#84; CI PR #84: 225/225.
 15. [x] Смешанное выделение, общий Move/Rotate gizmo, mixed ghost preview и mixed clipboard Copy/Paste с одной server-authoritative транзакцией — PR #86–#93; protocol v23–v25; CI 232/232.
 16. [ ] Ручной Vulkan/ImGui UX-тест всего строительного прохода.
-17. [ ] Расширенный анализ корабля: габариты, центр масс, инерция, броня/прочность и доступные функциональные характеристики.
-18. [ ] Треугольные, клиновидные и скошенные формы с корректными bounds, picking, collision и persistence.
+17. [x] Расширенный базовый ship analysis — PR #95: объём, AABB bounds, COM, полный inertia tensor (включая продукты инерции), повреждённые adaptive voxel blocks по остаточным листьям; CI 238/238. Thrust/power/energy остаются будущими функциональными метриками.
+18. [ ] Треугольные, клиновидные и скошенные формы с общей моделью геометрии, bounds, picking, SAT collision, face connectivity и persistence.
 19. [ ] Чертежи/шаблоны, версионирование, зеркалирование и проверка применимости blueprint.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
@@ -564,7 +564,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 98% | Все операции включая mixed clipboard и общий Undo/Redo реализованы; остаётся ручная проверка Vulkan/ImGui UX |
 | Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87/#89/#93 — атомарные mixed Move/Rotate/Copy/Paste и ghost preview; CI 232/232. Не выполнен ручной Vulkan UX-тест |
-| Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
+| Продвинутые формы и чертежи | 15% | Базовые физические характеристики корабля (volume/bounds/COM/inertia) готовы в PR #95; triangle/wedge/bevel, blueprints, mirroring и функциональные thrust/power расчёты ещё не реализованы |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
 
@@ -574,11 +574,12 @@ PR #73/#74 завершили базовый цикл репликации ship 
 | 3D Move/Rotate handles для legacy-grid | 100% | PR #84; шаг 1 ячейка и поворот 90° |
 | 3D Move/Rotate handles для OBB | 100% | PR #76–#78/#84; метрический и угловой snap |
 | Preview и серверная атомарная валидация каждого типа отдельно | 100% | Текущие отдельные legacy/OBB транзакции |
-| Смешанное выделение legacy+OBB и общий pivot | 0% | Следующая крупная задача |
-| Одна серверная транзакция, атомарно изменяющая обе геометрии | 0% | Следующая крупная задача |
-| Ручной тест обеих разновидностей gizmo в Vulkan-клиенте | 0% | Не выполнялся |
+| Смешанное выделение legacy+OBB и общий pivot | 100% | PR #86/#87/#89 в master; общий pivot legacy anchor |
+| Одна серверная транзакция для mixed Move/Rotate/Copy/Paste | 100% | PR #86/#87/#93; protocol v23–v25; CI PR #95: 238/238 |
+| Mixed ghost preview и валидация обеих геометрий до commit | 100% | PR #89/#93 |
+| Ручной тест обеих разновидностей gizmo и clipboard в Vulkan-клиенте | 0% | Не выполнялся |
 
-Оценка 75% относится к первому проходу Transform, а не ко всей системе строительства. CI PR #84: Release Build, 225/225 тестов, 0 ошибок, 0 пропусков; сборка также сообщила 9 warnings.
+Оценка 98% относится к первому проходу Transform, а не ко всей системе строительства. CI PR #95: Release Build, 238/238 тестов, 0 ошибок, 0 пропусков.
 
 Подробные границы UI и порядок развития конструктора описаны в `SHIP_BUILDER_UI.md`. Жизненный цикл владения опубликованным кораблём описан в `SHIP_OWNERSHIP.md`.
 
