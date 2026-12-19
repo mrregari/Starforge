@@ -15,7 +15,7 @@ The identity is a server-generated GUID bound to one ECDSA public key. A client 
 5. The server verifies the signature, consumes the challenge exactly once, and only then registers the public key or returns its existing stable `PlayerId`.
 6. The server maps the authenticated `PlayerId` to the connection. The transport's connection ID remains an internal routing key only.
 
-The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user. The private key belongs only on the client and must never be uploaded or logged.
+The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The server limits each IP to 20 authentication attempts and five failed proofs per minute, and bounds the number of pending challenges. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user. The client stores an unencrypted PKCS#8 private key in its per-user data directory (or `STARFORGE_PLAYER_KEY_PATH`); Unix permissions are restricted to the current user and Windows relies on the profile directory ACL. The private key belongs only on the client and must never be uploaded or logged. This protects against other ordinary local accounts, not malware or an attacker running as the same user.
 
 ## TLS deployment configuration
 
@@ -44,27 +44,24 @@ Keep the PFX, private key and password out of the repository and logs. Back up t
 
 ## Current implementation boundary
 
-The current server/client networking layer implements:
-- TLS 1.2/1.3 transport; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
+The merged server/client networking layer implements:
+- TLS 1.2/1.3 before any JSON protocol bytes; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
+- A protocol-v19 two-step handshake: client sends P-256 SubjectPublicKeyInfo, server issues a 256-bit one-time challenge, client signs the domain-separated challenge, and server returns the stable PlayerId only after verification.
+- Client PKCS#8 key persistence via `PlayerKeyPairStore`; the private key is never sent over the network.
+- A per-IP limit of five failed authentication proofs per minute and a global cap on pending challenges.
+- The authenticated PlayerId is stored on the server-side ClientConnection; the temporary TCP client ID remains a routing identifier.
 
-`PlayerIdentityRegistry` implements:
-- ECDSA P-256 public-key validation;
-- challenge generation, expiry and one-time consumption;
-- signature verification using SHA-256 and fixed-width IEEE P1363 signatures;
-- stable server-generated PlayerId assignment;
-- atomic registry persistence and restart recovery.
+`PlayerIdentityRegistry` implements public-key validation, challenge expiry/consumption, SHA-256/P1363 signature verification, stable ID assignment, and atomic persistence/restart recovery.
 
-**This is a security foundation, not yet live network authentication.** The current TCP handshake still accepts unauthenticated connections. Do not enable persistent Builder ownership or describe the server as authenticated until TLS, client key storage, handshake integration, rate limiting and end-to-end integration tests are merged.
+This completes network authentication integration, but not the full account-security lifecycle: private-key recovery/rotation, multi-device identity linking and persistent ownership data remain future work.
 
 ## Required follow-up before production use
 
-- Wrap the accepted TCP stream in `SslStream` before reading any protocol bytes. Require TLS 1.2 or newer and validate certificates on both sides according to deployment policy.
-- Add a client key store with restrictive OS permissions. Never use an unverified self-signed certificate or silent trust-on-first-use; a pinned fingerprint must be supplied out of band.
-- Integrate challenge exchange before creating any player entity or exposing world snapshots.
-- Add bounded connection/registration rate limits and bounded message sizes.
-- Add integration tests for TLS trust rejection, valid registration, reconnect identity, replay, invalid proof, timeout and server restart.
-- Attach the authenticated PlayerId to ClientConnection and use it for all ownership checks. Never accept ownership IDs from client commands.
-- Only then implement encrypted per-player Builder snapshots and enforce owner isolation on load/save/delete.
+- Add automated TLS certificate-pin rejection and handshake timeout tests.
+- Extend authentication integration coverage to replay/invalid-signature/expired-challenge cases and verify identity after a full server restart.
+- Define private-key recovery/rotation and multi-device identity linking before production account rollout.
+- Use the authenticated PlayerId for all future ownership checks. Never accept ownership IDs from client commands.
+- Implement encrypted per-player Builder snapshots and enforce owner isolation on load/save/delete.
 
 ## Operational notes
 

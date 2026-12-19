@@ -10,6 +10,7 @@ using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
+using Starforge.Server.Security;
 using GameShared.World;
 using Starforge.Server.Networking;
 using Xunit;
@@ -453,10 +454,33 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(server.Content.Hash, wrongContent.Handshake.ContentHash);
     }
 
+    [Fact]
+    public async Task PlayerAuthentication_ReusesStableIdentityForTheSameKey()
+    {
+        await using RunningServer server = RunningServer.Start();
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        TestPeer first = await TestPeer.ConnectAsync(server, identityKey);
+        Guid firstPlayerId = first.Handshake.PlayerId;
+        Assert.NotEqual(Guid.Empty, firstPlayerId);
+        await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        await first.DisposeAsync();
+
+        await using TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey);
+        Assert.Equal(firstPlayerId, reconnected.Handshake.PlayerId);
+        await reconnected.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await using TestPeer differentPlayer = await TestPeer.ConnectAsync(server);
+        Assert.NotEqual(firstPlayerId, differentPlayer.Handshake.PlayerId);
+    }
+
     private sealed class RunningServer : IAsyncDisposable
     {
         private readonly TcpGameServer _server;
         private readonly X509Certificate2 _certificate;
+        private readonly string _identityDirectory;
         private readonly CancellationTokenSource _simulationShutdown = new();
         private readonly Task _simulationTask;
 
@@ -465,12 +489,15 @@ public sealed class MultiplayerNetworkIntegrationTests
             Content = content;
             _certificate = CreateServerCertificate();
             CertificateSha256 = CertificatePin.Compute(_certificate);
+            _identityDirectory = Path.Combine(Path.GetTempPath(), "Starforge.AuthTests", Guid.NewGuid().ToString("N"));
+            var identityRegistry = new PlayerIdentityRegistry(Path.Combine(_identityDirectory, "identities.json"));
             _server = new TcpGameServer(
                 IPAddress.Loopback,
                 0,
                 content,
                 () => CreateTestShip(content.Blocks),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
+                identityRegistry,
                 tlsCertificate: _certificate);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
@@ -527,6 +554,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             await _server.DisposeAsync();
             _certificate.Dispose();
             _simulationShutdown.Dispose();
+            if (Directory.Exists(_identityDirectory))
+                Directory.Delete(_identityDirectory, recursive: true);
         }
     }
 
@@ -553,17 +582,19 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         public ServerHandshakeResponse Handshake { get; }
 
-        public static async Task<TestPeer> ConnectAsync(RunningServer server)
+        public static async Task<TestPeer> ConnectAsync(RunningServer server, ECDsa? identityKey = null)
         {
-            TestPeer peer = await OpenAsync(server, NetworkProtocol.Version, server.Content.Hash);
+            TestPeer peer = await OpenAsync(server, NetworkProtocol.Version, server.Content.Hash, identityKey);
             Assert.True(peer.Handshake.Accepted, peer.Handshake.Message);
+            Assert.NotEqual(Guid.Empty, peer.Handshake.PlayerId);
             return peer;
         }
 
         public static async Task<TestPeer> OpenAsync(
             RunningServer server,
             int protocolVersion,
-            string contentHash)
+            string contentHash,
+            ECDsa? identityKey = null)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -586,12 +617,57 @@ public sealed class MultiplayerNetworkIntegrationTests
                     AutoFlush = true
                 };
 
-                var handshake = new ClientHandshake(protocolVersion, contentHash);
+                using ECDsa? generatedKey = identityKey is null
+                    ? ECDsa.Create(ECCurve.NamedCurves.nistP256)
+                    : null;
+                ECDsa signingKey = identityKey ?? generatedKey!;
+                byte[] publicKey = signingKey.ExportSubjectPublicKeyInfo();
+                var handshake = new ClientHandshake(protocolVersion, contentHash, Convert.ToBase64String(publicKey));
+                CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
                 string? line = await reader.ReadLineAsync(timeout.Token);
                 if (line is null)
-                    throw new EndOfStreamException("Сервер закрыл соединение до ответа handshake.");
+                    throw new EndOfStreamException("Сервер закрыл соединение до challenge.");
+
+                using JsonDocument firstMessage = JsonDocument.Parse(line);
+                if (firstMessage.RootElement.TryGetProperty("type", out JsonElement type)
+                    && type.GetString() == NetworkMessageTypes.AuthenticationChallenge)
+                {
+                    ServerAuthenticationChallenge challenge =
+                        JsonSerializer.Deserialize<ServerAuthenticationChallenge>(line, JsonOptions)
+                        ?? throw new InvalidDataException("Сервер прислал пустой challenge.");
+                    byte[] payload = PlayerAuthenticationProtocol.BuildSignedPayload(challenge.ChallengeId, challenge.Nonce);
+                    byte[] signature;
+                    try
+                    {
+                        signature = signingKey.SignData(
+                            payload,
+                            HashAlgorithmName.SHA256,
+                            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(payload);
+                    }
+
+                    try
+                    {
+                        var proof = new ClientAuthenticationProof(
+                            NetworkMessageTypes.AuthenticationProof,
+                            challenge.ChallengeId,
+                            Convert.ToBase64String(signature));
+                        await writer.WriteLineAsync(JsonSerializer.Serialize(proof, JsonOptions));
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(signature);
+                    }
+
+                    line = await reader.ReadLineAsync(timeout.Token);
+                    if (line is null)
+                        throw new EndOfStreamException("Сервер закрыл соединение до ответа аутентификации.");
+                }
 
                 ServerHandshakeResponse response =
                     JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)

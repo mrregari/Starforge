@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Numerics;
 using System.Text;
@@ -17,6 +18,7 @@ using GameShared.Networking;
 using GameShared.Systems;
 using GameShared.World;
 using Starforge.Server.World;
+using Starforge.Server.Security;
 
 namespace Starforge.Server.Networking;
 
@@ -30,6 +32,7 @@ public sealed class TcpGameServer(
     GameContent content,
     Func<BlockStructure> createSandbox,
     GalaxyRegistry galaxyRegistry,
+    PlayerIdentityRegistry identityRegistry,
     FileSectorSnapshotStore? snapshotStore = null,
     X509Certificate2? tlsCertificate = null) : IAsyncDisposable
 {
@@ -45,6 +48,8 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
+    private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
+    private readonly ConcurrentDictionary<string, AuthenticationFailureWindow> _authenticationFailures = new(StringComparer.Ordinal);
     private SectorRuntimeManager _sectorRuntimes = null!;
     private float _entityReplicationElapsed;
     private long _nextClientId;
@@ -80,6 +85,35 @@ public sealed class TcpGameServer(
             Console.WriteLine("ВНИМАНИЕ: STARFORGE_WORLD_SAVE_KEY не задан; persistence секторов отключён.");
         }
         Console.WriteLine($"TCP сервер слушает {_listener.LocalEndpoint}");
+    }
+
+    private bool IsAuthenticationRateLimited(string remoteAddress)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
+        {
+            if (_authenticationFailures.Count >= 4096)
+            {
+                foreach (var pair in _authenticationFailures)
+                {
+                    if (pair.Value.IsExpired(now))
+                        _authenticationFailures.TryRemove(pair.Key, out _);
+                }
+            }
+
+            if (_authenticationFailures.Count >= 4096)
+                return true;
+
+            window = _authenticationFailures.GetOrAdd(remoteAddress, _ => new AuthenticationFailureWindow());
+        }
+
+        return !window.TryBeginAttempt(now);
+    }
+
+    private void RecordAuthenticationFailure(string remoteAddress)
+    {
+        if (_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
+            window.RecordFailure(DateTimeOffset.UtcNow);
     }
 
     private async Task AutosaveLoopAsync(CancellationToken cancellationToken)
@@ -155,6 +189,16 @@ public sealed class TcpGameServer(
 
         try
         {
+            string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
+            string remoteAddress = client.Client.RemoteEndPoint is IPEndPoint remoteEndpoint
+                ? remoteEndpoint.Address.ToString()
+                : remote;
+            if (IsAuthenticationRateLimited(remoteAddress))
+            {
+                Console.WriteLine($"Отклонено подключение {remote}: превышен лимит попыток аутентификации.");
+                return;
+            }
+
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
@@ -188,27 +232,83 @@ public sealed class TcpGameServer(
             bool protocolMatches = request?.ProtocolVersion == NetworkProtocol.Version;
             bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
 
-            string message = !protocolMatches
-                ? "Несовместимая версия сетевого протокола."
-                : !contentMatches
-                    ? "Игровой контент клиента отличается от контента сервера."
-                    : "Соединение установлено.";
-
-            var response = new ServerHandshakeResponse(
-                protocolMatches && contentMatches,
-                NetworkProtocol.Version,
-                content.Hash,
-                message);
-
-            await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
-
-            string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
-            if (!response.Accepted)
+            if (!protocolMatches || !contentMatches || string.IsNullOrWhiteSpace(request?.PublicKey))
             {
-                Console.WriteLine($"Отклонено подключение {remote}: {message}");
+                string rejection = !protocolMatches
+                    ? "Несовместимая версия сетевого протокола."
+                    : !contentMatches
+                        ? "Игровой контент клиента отличается от контента сервера."
+                        : "Клиент не передал публичный ключ.";
+
+                var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                Console.WriteLine($"Отклонено подключение {remote}: {rejection}");
                 return;
             }
 
+            PlayerIdentity identity;
+            try
+            {
+                if (request.PublicKey.Length > 1024)
+                    throw new CryptographicException("Публичный ключ слишком велик.");
+                byte[] publicKey = Convert.FromBase64String(request.PublicKey);
+                try
+                {
+                    if (publicKey.Length > 512)
+                        throw new CryptographicException("Публичный ключ слишком велик.");
+
+                    PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
+                    var challengeMessage = new ServerAuthenticationChallenge(
+                        NetworkMessageTypes.AuthenticationChallenge,
+                        challenge.ChallengeId,
+                        challenge.Nonce);
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(challengeMessage, JsonOptions));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(publicKey);
+                }
+
+                line = await reader.ReadLineAsync(timeout.Token);
+                if (string.IsNullOrWhiteSpace(line) || line.Length > 4096)
+                    throw new CryptographicException("Клиент не прислал корректное доказательство владения ключом.");
+
+                ClientAuthenticationProof? proof = JsonSerializer.Deserialize<ClientAuthenticationProof>(line, JsonOptions);
+                if (proof is null
+                    || proof.Type != NetworkMessageTypes.AuthenticationProof
+                    || proof.ChallengeId == Guid.Empty
+                    || string.IsNullOrWhiteSpace(proof.Signature))
+                    throw new CryptographicException("Формат доказательства владения ключом некорректен.");
+
+                byte[] signature = Convert.FromBase64String(proof.Signature);
+                try
+                {
+                    identity = _identities.CompleteChallenge(proof.ChallengeId, signature);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(signature);
+                }
+            }
+            catch (Exception exception) when (
+                exception is CryptographicException or FormatException or InvalidOperationException or JsonException
+                || (exception is OperationCanceledException && !serverToken.IsCancellationRequested))
+            {
+                RecordAuthenticationFailure(remoteAddress);
+                string rejection = "Аутентификация не пройдена.";
+                var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                Console.WriteLine($"Отклонена аутентификация {remote}: {exception.Message}");
+                return;
+            }
+
+            var response = new ServerHandshakeResponse(
+                true,
+                NetworkProtocol.Version,
+                content.Hash,
+                "Соединение и личность подтверждены.",
+                identity.PlayerId);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
 
             // Строительная комната и блочная модель корабля пока индивидуальны.
@@ -227,7 +327,7 @@ public sealed class TcpGameServer(
                 homeRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
 
                 connection = new ClientConnection(
-                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id);
+                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id, identity.PlayerId);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
@@ -245,7 +345,7 @@ public sealed class TcpGameServer(
 
             Console.WriteLine($"Игрок {clientId}: в общий ECS-мир добавлен корабль {scout.PrototypeId} #{scout.Id}.");
 
-            Console.WriteLine($"Игрок {clientId} подключён ({remote}). Личная песочница открыта.");
+            Console.WriteLine($"Игрок {clientId} ({identity.PlayerId}) подключён ({remote}). Личная песочница открыта.");
 
             while (true)
             {
@@ -1580,6 +1680,55 @@ public sealed class TcpGameServer(
         }
     }
 
+    private sealed class AuthenticationFailureWindow
+    {
+        private static readonly TimeSpan WindowLength = TimeSpan.FromMinutes(1);
+        private const int MaximumAttempts = 20;
+        private const int MaximumFailures = 5;
+        private readonly object _sync = new();
+        private DateTimeOffset _windowStarted;
+        private int _attempts;
+        private int _failures;
+
+        public bool TryBeginAttempt(DateTimeOffset now)
+        {
+            lock (_sync)
+            {
+                ResetIfExpired(now);
+                if (_attempts >= MaximumAttempts || _failures >= MaximumFailures)
+                    return false;
+
+                _attempts++;
+                return true;
+            }
+        }
+
+        public bool IsExpired(DateTimeOffset now)
+        {
+            lock (_sync)
+                return _windowStarted != default && now - _windowStarted >= WindowLength;
+        }
+
+        public void RecordFailure(DateTimeOffset now)
+        {
+            lock (_sync)
+            {
+                ResetIfExpired(now);
+                _failures++;
+            }
+        }
+
+        private void ResetIfExpired(DateTimeOffset now)
+        {
+            if (_windowStarted == default || now - _windowStarted >= WindowLength)
+            {
+                _windowStarted = now;
+                _attempts = 0;
+                _failures = 0;
+            }
+        }
+    }
+
     private sealed class ClientConnection : IDisposable
     {
         private readonly TcpClient _client;
@@ -1607,7 +1756,8 @@ public sealed class TcpGameServer(
             BlockStructure gameplayWorld,
             BlockStructure builderWorld,
             SectorRuntime runtime,
-            long controlledEntityId)
+            long controlledEntityId,
+            Guid playerId)
         {
             _client = client;
             _transport = transport;
@@ -1618,6 +1768,7 @@ public sealed class TcpGameServer(
             IsBuilderMode = true;
             Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             ControlledEntityId = controlledEntityId;
+            PlayerId = playerId == Guid.Empty ? throw new ArgumentException("PlayerId не может быть пустым.", nameof(playerId)) : playerId;
             LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
         }
@@ -1629,6 +1780,7 @@ public sealed class TcpGameServer(
         public SectorRuntime Runtime { get; set; }
         public EntityManager Entities => Runtime.Entities;
         public long ControlledEntityId { get; }
+        public Guid PlayerId { get; }
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }
         public long EntityRevision { get; set; }
