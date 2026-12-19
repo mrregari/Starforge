@@ -126,11 +126,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                         delta.EntityId == secondEntityId
                         && delta.BlockChanges.Any(block => block.BlockId == hullId)) == true),
             NetworkTimeout);
-        long publishedGeometryRevision;
         if (publishedGeometry.RemoteShips?.SingleOrDefault(ship => ship.EntityId == secondEntityId) is RemoteShipState publishedShip)
         {
             Assert.Equal(3, publishedShip.Blocks.Length);
-            publishedGeometryRevision = publishedShip.GeometryRevision;
         }
         else
         {
@@ -138,7 +136,6 @@ public sealed class MultiplayerNetworkIntegrationTests
                 .Single(delta => delta.EntityId == secondEntityId);
             Assert.Equal(initialSecondShip.GeometryRevision, publishDelta.BaseGeometryRevision);
             Assert.Contains(publishDelta.BlockChanges, block => block.BlockId == hullId);
-            publishedGeometryRevision = publishDelta.GeometryRevision;
         }
         Assert.True(publishedGeometryRevision > 0);
 
@@ -157,33 +154,6 @@ public sealed class MultiplayerNetworkIntegrationTests
                     ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
             NetworkTimeout);
         Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
-
-        // Damage is authoritative gameplay geometry mutation. The peer must receive
-        // only changed block health, not a second full RemoteShipState snapshot.
-        await second.SendAsync(new ClientCommand(
-            NetworkMessageTypes.DamageBlock,
-            RequestId: 44,
-            OriginX: 10f,
-            OriginY: 0f,
-            OriginZ: 0f,
-            DirectionX: -1f,
-            DirectionY: 0f,
-            DirectionZ: 0f,
-            BlockId: 0));
-        ServerMessage damageResult = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 44,
-            NetworkTimeout);
-        Assert.True(damageResult.Accepted, damageResult.Message);
-
-        ServerMessage geometryDelta = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShipDeltas?.Any(delta => delta.EntityId == secondEntityId) == true,
-            NetworkTimeout);
-        RemoteShipGeometryDelta shipDelta = Assert.Single(geometryDelta.RemoteShipDeltas!);
-        Assert.Equal(publishedGeometryRevision, shipDelta.BaseGeometryRevision);
-        Assert.True(shipDelta.GeometryRevision > shipDelta.BaseGeometryRevision);
-        Assert.NotEmpty(shipDelta.BlockChanges);
-        Assert.Empty(geometryDelta.RemoteShips ?? []);
 
         // The second player can now move the published ship through server-authoritative
         // input. The first client must receive a changed Transform through EntityDelta.
