@@ -1,0 +1,92 @@
+using System.Numerics;
+
+namespace Engine.Structures;
+
+/// <summary>
+/// Симметричный тензор инерции относительно центра масс, выраженный в локальных осях корабля.
+/// Компоненты XY/XZ/YZ хранят обычные внедиагональные элементы физического тензора (со знаком минус).
+/// Единицы измерения: масса × метр².
+/// </summary>
+public readonly record struct StructureInertiaTensor(
+    double Ixx,
+    double Iyy,
+    double Izz,
+    double Ixy,
+    double Ixz,
+    double Iyz)
+{
+    public static StructureInertiaTensor Zero => default;
+
+    /// <summary>Тензор однородного прямоугольного блока относительно его центра масс.</summary>
+    public static StructureInertiaTensor ForBox(double mass, Vector3 dimensions)
+    {
+        if (!double.IsFinite(mass) || mass < 0d
+            || !IsPositiveFinite(dimensions.X)
+            || !IsPositiveFinite(dimensions.Y)
+            || !IsPositiveFinite(dimensions.Z))
+            throw new ArgumentOutOfRangeException(nameof(mass), "Масса и габариты блока должны быть конечными и неотрицательными.");
+
+        double x2 = (double)dimensions.X * dimensions.X;
+        double y2 = (double)dimensions.Y * dimensions.Y;
+        double z2 = (double)dimensions.Z * dimensions.Z;
+        return new StructureInertiaTensor(
+            mass * (y2 + z2) / 12d,
+            mass * (x2 + z2) / 12d,
+            mass * (x2 + y2) / 12d,
+            0d, 0d, 0d);
+    }
+
+    /// <summary>Поворачивает тензор из локальных осей блока в координаты конструкции: R·I·Rᵀ.</summary>
+    public StructureInertiaTensor Rotated(Quaternion orientation)
+    {
+        if (!IsFinite(orientation) || orientation.LengthSquared() < 1e-12f)
+            throw new ArgumentOutOfRangeException(nameof(orientation));
+        orientation = Quaternion.Normalize(orientation);
+
+        Vector3 x = Vector3.Transform(Vector3.UnitX, orientation);
+        Vector3 y = Vector3.Transform(Vector3.UnitY, orientation);
+        Vector3 z = Vector3.Transform(Vector3.UnitZ, orientation);
+
+        return new StructureInertiaTensor(
+            Ixx * x.X * x.X + Iyy * y.X * y.X + Izz * z.X * z.X,
+            Ixx * x.Y * x.Y + Iyy * y.Y * y.Y + Izz * z.Y * z.Y,
+            Ixx * x.Z * x.Z + Iyy * y.Z * y.Z + Izz * z.Z * z.Z,
+            Ixx * x.X * x.Y + Iyy * y.X * y.Y + Izz * z.X * z.Y,
+            Ixx * x.X * x.Z + Iyy * y.X * y.Z + Izz * z.X * z.Z,
+            Ixx * x.Y * x.Z + Iyy * y.Y * y.Z + Izz * z.Y * z.Z);
+    }
+
+    /// <summary>Добавляет вклад параллельного переноса от центра масс тела к новому центру отсчёта.</summary>
+    public StructureInertiaTensor AddParallelAxis(double mass, Vector3 offset)
+    {
+        if (!double.IsFinite(mass) || mass < 0d
+            || !float.IsFinite(offset.X) || !float.IsFinite(offset.Y) || !float.IsFinite(offset.Z))
+            throw new ArgumentOutOfRangeException(nameof(mass));
+
+        double x = offset.X, y = offset.Y, z = offset.Z;
+        return new StructureInertiaTensor(
+            Ixx + mass * (y * y + z * z),
+            Iyy + mass * (x * x + z * z),
+            Izz + mass * (x * x + y * y),
+            Ixy - mass * x * y,
+            Ixz - mass * x * z,
+            Iyz - mass * y * z);
+    }
+
+    public static StructureInertiaTensor operator +(
+        StructureInertiaTensor left,
+        StructureInertiaTensor right) =>
+        new(
+            left.Ixx + right.Ixx,
+            left.Iyy + right.Iyy,
+            left.Izz + right.Izz,
+            left.Ixy + right.Ixy,
+            left.Ixz + right.Ixz,
+            left.Iyz + right.Iyz);
+
+    private static bool IsPositiveFinite(float value) => float.IsFinite(value) && value > 0f;
+
+    private static bool IsFinite(Quaternion value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y)
+        && float.IsFinite(value.Z) && float.IsFinite(value.W);
+}
