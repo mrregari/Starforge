@@ -77,9 +77,9 @@ public sealed class BoundedLineReader : IDisposable
         if (reachedEnd && line.WrittenCount == 0)
             return null;
 
-        ReadOnlySpan<byte> payload = line.WrittenSpan;
-        if (!payload.IsEmpty && payload[^1] == (byte)'\r')
-            payload = payload[..^1];
+        byte[] payload = line.WrittenMemory.ToArray();
+        if (payload.Length > 0 && payload[^1] == (byte)'\r')
+            Array.Resize(ref payload, payload.Length - 1);
 
         try
         {
