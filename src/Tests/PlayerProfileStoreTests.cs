@@ -28,7 +28,7 @@ public sealed class PlayerProfileStoreTests
 
             Assert.NotEqual(Convert.ToBase64String(firstPublicKey), Convert.ToBase64String(secondPublicKey));
 
-            using var reloaded = new PlayerProfileStore(root, Path.Combine(root, "legacy", "missing.pk8"));
+            var reloaded = new PlayerProfileStore(root, Path.Combine(root, "legacy", "missing.pk8"));
             Assert.Equal(
                 store.GetProfiles().OrderBy(profile => profile.Id),
                 reloaded.GetProfiles().OrderBy(profile => profile.Id));
