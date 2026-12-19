@@ -45,6 +45,18 @@ public sealed class BlockDefinition
     public BlockShapeKind Shape { get; }
     public ConvexBlockShape ShapeGeometry { get; }
 
+    /// <summary>Максимальная прочность экземпляра с учётом фактического объёма его convex-формы.</summary>
+    public ushort GetMaximumHealth(BlockDimensions dimensions)
+    {
+        if (!dimensions.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(dimensions));
+
+        double scaled = Math.Round(
+            MaxHealth * ShapeGeometry.GetVolume(dimensions),
+            MidpointRounding.AwayFromZero);
+        return (ushort)Math.Clamp(scaled, 1d, ushort.MaxValue);
+    }
+
     /// <summary>Проверяет, допустим ли физический размер экземпляра для этого прототипа.</summary>
     public bool AllowsSize(Vector3 size) =>
         BlockDimensions.IsSupported(size)
