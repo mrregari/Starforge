@@ -54,7 +54,8 @@
 - [x] Единая точка входа Transform с режимами Move/Rotate — PR #82.
 - [x] Общие X/Y/Z Move handles и Rotation rings для legacy-grid и OBB-групп — PR #84; CI: Release Build, 225/225 тестов, 0 ошибок/пропусков. Legacy использует шаг 1 ячейка и поворот 90°; OBB — метрический snap и произвольный угловой snap.
 - [x] Смешанный legacy+OBB Move — PR #86 в master: общая BlockStructure-транзакция, protocol v23 и keyboard Move из смешанного выделения; CI 227/227.
-- [~] Смешанный legacy+OBB Rotate — PR #87: общая BlockStructure-транзакция вокруг центра выбранной legacy-ячейки, protocol v24 и keyboard Rotate. CI ещё ожидается. Не готовы mixed gizmo drag/preview, общий clipboard и ручной Vulkan drag-тест.
+- [x] Смешанный legacy+OBB Rotate — PR #87 в master: общая BlockStructure-транзакция вокруг центра выбранной legacy-ячейки, protocol v24 и keyboard Rotate; CI 229/229.
+- [ ] Mixed Move/Rotate gizmo drag и ghost preview; общий clipboard; ручной Vulkan drag-тест.
 - [ ] Треугольные, клиновидные и скошенные формы; чертежи, шаблоны, зеркалирование и анализ корабля.
 
 ### OBB-группы (текущее состояние master)
