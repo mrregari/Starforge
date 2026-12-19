@@ -116,15 +116,31 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        RemoteShipState initialSecondShip = joined.RemoteShips!
+            .Single(ship => ship.EntityId == secondEntityId);
         ServerMessage publishedGeometry = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true,
+                && (message.RemoteShips?.Any(ship =>
+                        ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true
+                    || message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondEntityId
+                        && delta.BlockChanges.Any(block => block.BlockId == hullId)) == true),
             NetworkTimeout);
-        RemoteShipState publishedShip = publishedGeometry.RemoteShips!
-            .Single(ship => ship.EntityId == secondEntityId);
-        Assert.Equal(3, publishedShip.Blocks.Length);
-        Assert.True(publishedShip.GeometryRevision > 0);
+        long publishedGeometryRevision;
+        if (publishedGeometry.RemoteShips?.SingleOrDefault(ship => ship.EntityId == secondEntityId) is RemoteShipState publishedShip)
+        {
+            Assert.Equal(3, publishedShip.Blocks.Length);
+            publishedGeometryRevision = publishedShip.GeometryRevision;
+        }
+        else
+        {
+            RemoteShipGeometryDelta publishDelta = publishedGeometry.RemoteShipDeltas!
+                .Single(delta => delta.EntityId == secondEntityId);
+            Assert.Equal(initialSecondShip.GeometryRevision, publishDelta.BaseGeometryRevision);
+            Assert.Contains(publishDelta.BlockChanges, block => block.BlockId == hullId);
+            publishedGeometryRevision = publishDelta.GeometryRevision;
+        }
+        Assert.True(publishedGeometryRevision > 0);
 
         // Both clients leave their private Builder rooms before a sector transition.
         await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
@@ -164,7 +180,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.RemoteShipDeltas?.Any(delta => delta.EntityId == secondEntityId) == true,
             NetworkTimeout);
         RemoteShipGeometryDelta shipDelta = Assert.Single(geometryDelta.RemoteShipDeltas!);
-        Assert.Equal(publishedShip.GeometryRevision, shipDelta.BaseGeometryRevision);
+        Assert.Equal(publishedGeometryRevision, shipDelta.BaseGeometryRevision);
         Assert.True(shipDelta.GeometryRevision > shipDelta.BaseGeometryRevision);
         Assert.NotEmpty(shipDelta.BlockChanges);
         Assert.Empty(geometryDelta.RemoteShips ?? []);
