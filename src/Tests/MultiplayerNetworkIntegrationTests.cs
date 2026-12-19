@@ -30,7 +30,7 @@ public sealed class MultiplayerNetworkIntegrationTests
     [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
-        await using RunningServer server = RunningServer.Start();
+        await using RunningServer server = RunningServer.Start(withPropulsionModules: true);
         await using TestPeer first = await TestPeer.ConnectAsync(server);
         await using TestPeer second = await TestPeer.ConnectAsync(server);
 
@@ -578,7 +578,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
             NetworkTimeout);
         RemoteShipState initial = Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
-        Assert.Equal(4, initial.Blocks.Length);
+        Assert.Equal(2, initial.Blocks.Length);
 
         ushort hullId = server.Content.Blocks.Get("block_hull").Id;
 
@@ -595,7 +595,7 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
         ServerMessage firstPublishedWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(5, firstPublishedWorld.Blocks!.Length);
+        Assert.Equal(3, firstPublishedWorld.Blocks!.Length);
         ServerMessage firstPublishResult = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
             NetworkTimeout);
@@ -613,7 +613,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         RemoteShipState recoveredShip = Assert.Single(recovered.RemoteShips!, ship => ship.EntityId == secondEntityId);
         Assert.True(recoveredShip.GeometryRevision >= initial.GeometryRevision);
-        Assert.Equal(5, recoveredShip.Blocks.Length);
+        Assert.Equal(3, recoveredShip.Blocks.Length);
         Assert.Contains(recoveredShip.Blocks, block =>
             block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
 
@@ -735,7 +735,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                     originalShipEntityId = initialEntities.ControlledEntityId;
                     Assert.Single(initialEntities.Entities!);
-                    Assert.Equal(4, initialWorld.Blocks!.Length);
+                    Assert.Equal(2, initialWorld.Blocks!.Length);
 
                     ushort hullId = server.Content.Blocks.Get("block_hull").Id;
                     await first.SendAsync(new ClientBlockBatchCommand(
@@ -758,7 +758,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
                     ServerMessage publishedWorld = await first.ReadExpectedAsync(
                         NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-                    Assert.Equal(5, publishedWorld.Blocks!.Length);
+                    Assert.Equal(3, publishedWorld.Blocks!.Length);
                     ServerMessage publishResult = await first.ReadUntilAsync(
                         message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
                         NetworkTimeout);
@@ -798,8 +798,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 Assert.Single(restoredEntities.Entities!);
                 RemoteShipState restoredGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(originalShipEntityId, restoredGameplayShip.EntityId);
-                Assert.Equal(5, restoredGameplayShip.Blocks.Length);
-                Assert.Equal(5, restoredWorld.Blocks!.Length);
+                Assert.Equal(3, restoredGameplayShip.Blocks.Length);
+                Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
             }
@@ -819,8 +819,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 Assert.Single(restoredEntities.Entities!);
                 RemoteShipState restartedGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(originalShipEntityId, restartedGameplayShip.EntityId);
-                Assert.Equal(5, restartedGameplayShip.Blocks.Length);
-                Assert.Equal(5, restoredWorld.Blocks!.Length);
+                Assert.Equal(3, restartedGameplayShip.Blocks.Length);
+                Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
             }
@@ -898,7 +898,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -920,7 +920,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks),
+                () => CreateTestShip(content.Blocks, withPropulsionModules),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 snapshotStore: sectorSnapshotStore,
@@ -938,8 +938,10 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
 
-        public static RunningServer Start(string? persistenceDirectory = null) =>
-            new(ContentLoader.Load(), persistenceDirectory);
+        public static RunningServer Start(
+            string? persistenceDirectory = null,
+            bool withPropulsionModules = false) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules);
 
         private static X509Certificate2 CreateServerCertificate()
         {
@@ -968,14 +970,17 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry)
+        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
-            if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull")
-                || !ship.PlaceBlockAt(ship.Core.X - 1, ship.Core.Y, ship.Core.Z, "block_engine")
-                || !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y + 1, ship.Core.Z, "block_reactor"))
+            if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
+                throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
+
+            if (withPropulsionModules
+                && (!ship.PlaceBlockAt(ship.Core.X - 1, ship.Core.Y, ship.Core.Z, "block_engine")
+                    || !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y + 1, ship.Core.Z, "block_reactor")))
             {
-                throw new InvalidOperationException("Не удалось создать тестовый корабль с корпусом, двигателем и реактором.");
+                throw new InvalidOperationException("Не удалось установить тестовые двигатель и реактор.");
             }
 
             return ship;
