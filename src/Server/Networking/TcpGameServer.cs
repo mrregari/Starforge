@@ -585,6 +585,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.RequestRemoteShipSnapshot)
+                {
+                    ClientRemoteShipSnapshotRequest? snapshotRequest =
+                        JsonSerializer.Deserialize<ClientRemoteShipSnapshotRequest>(line, JsonOptions);
+                    if (snapshotRequest is null || !snapshotRequest.IsValid)
+                        break;
+
+                    ProcessRemoteShipSnapshotRequest(connection, snapshotRequest);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.BatchEditBlocks)
                 {
                     ClientBlockBatchCommand? batch = JsonSerializer.Deserialize<ClientBlockBatchCommand>(line, JsonOptions);
@@ -1918,6 +1929,7 @@ public sealed class TcpGameServer(
         var newlyAddedIds = new HashSet<long>();
         var activeIds = new HashSet<long>();
         var geometryDeltas = new List<RemoteShipGeometryDelta>();
+        var refreshedShips = new List<RemoteShipState>();
 
         if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sector))
         {
@@ -1958,6 +1970,12 @@ public sealed class TcpGameServer(
                             geometryDeltas.Add(geometryDelta);
                             currentShip = currentShip with { GeometryRevision = geometryDelta.GeometryRevision };
                         }
+                        else
+                        {
+                            // Нельзя молча продвинуть серверную базу: клиент не узнает новую геометрию
+                            // (например, после изменения размеров сетки) и следующая delta не совпадёт.
+                            refreshedShips.Add(currentShip);
+                        }
                         connection.LastSentRemoteShipStates[state.EntityId] = currentShip;
                     }
                 }
@@ -1983,7 +2001,7 @@ public sealed class TcpGameServer(
             connection.LastSentRemoteShipStates[remoteShip.EntityId] = remoteShip;
 
         if (changed.Count == 0 && removed.Count == 0
-            && newlyAddedShips.Length == 0 && geometryDeltas.Count == 0)
+            && newlyAddedShips.Length == 0 && geometryDeltas.Count == 0 && refreshedShips.Count == 0)
             return null;
 
         connection.EntityRevision++;
@@ -1992,7 +2010,7 @@ public sealed class TcpGameServer(
             EntityRevision: connection.EntityRevision,
             Entities: changed.ToArray(),
             RemovedEntityIds: removed.ToArray(),
-            RemoteShips: newlyAddedShips,
+            RemoteShips: newlyAddedShips.Concat(refreshedShips).ToArray(),
             RemoteShipDeltas: geometryDeltas.ToArray());
     }
 
@@ -2021,35 +2039,46 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                RemoteShipState recipientSnapshot = snapshot;
                 ServerMessage update;
-                if (recipient.LastSentRemoteShipStates.TryGetValue(snapshot.EntityId, out RemoteShipState? previous))
+                if (recipient.LastSentRemoteShipStates.TryGetValue(recipientSnapshot.EntityId, out RemoteShipState? previous))
                 {
-                    RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, snapshot);
-                    if (delta is null)
+                    RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, recipientSnapshot);
+                    if (delta is not null)
                     {
-                        recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
-                        continue;
+                        recipientSnapshot = recipientSnapshot with { GeometryRevision = delta.GeometryRevision };
+                        recipient.LastSentRemoteShipStates[recipientSnapshot.EntityId] = recipientSnapshot;
+                        update = new ServerMessage(
+                            NetworkMessageTypes.EntityDelta,
+                            EntityRevision: ++recipient.EntityRevision,
+                            Entities: Array.Empty<EntityTransformState>(),
+                            RemovedEntityIds: Array.Empty<long>(),
+                            RemoteShipDeltas: [delta]);
                     }
-
-                    snapshot = snapshot with { GeometryRevision = delta.GeometryRevision };
-                    recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
-                    update = new ServerMessage(
-                        NetworkMessageTypes.EntityDelta,
-                        EntityRevision: ++recipient.EntityRevision,
-                        Entities: Array.Empty<EntityTransformState>(),
-                        RemovedEntityIds: Array.Empty<long>(),
-                        RemoteShipDeltas: [delta]);
+                    else
+                    {
+                        // При невозможности построить delta (например, изменились размеры сетки)
+                        // отправляем цельный snapshot и синхронизируем baseline.
+                        recipient.LastSentRemoteShipStates[recipientSnapshot.EntityId] = recipientSnapshot;
+                        update = new ServerMessage(
+                            NetworkMessageTypes.EntityDelta,
+                            EntityRevision: ++recipient.EntityRevision,
+                            Entities: Array.Empty<EntityTransformState>(),
+                            RemovedEntityIds: Array.Empty<long>(),
+                            RemoteShips: [recipientSnapshot]);
+                    }
                 }
                 else
                 {
-                    recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                    recipient.LastSentRemoteShipStates[recipientSnapshot.EntityId] = recipientSnapshot;
                     update = new ServerMessage(
                         NetworkMessageTypes.EntityDelta,
                         EntityRevision: ++recipient.EntityRevision,
                         Entities: Array.Empty<EntityTransformState>(),
                         RemovedEntityIds: Array.Empty<long>(),
-                        RemoteShips: [snapshot]);
+                        RemoteShips: [recipientSnapshot]);
                 }
+
                 if (!recipient.TryQueueSend(update))
                 {
                     Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
@@ -2057,6 +2086,54 @@ public sealed class TcpGameServer(
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Возвращает полный snapshot только для корабля, который сейчас находится в том же секторе,
+    /// что и запрашивающий клиент. Одновременно перезапускает per-client delta baseline.
+    /// </summary>
+    private void ProcessRemoteShipSnapshotRequest(
+        ClientConnection sender,
+        ClientRemoteShipSnapshotRequest request)
+    {
+        string rejection = "Запрошенный корабль больше не виден в текущем секторе.";
+        bool queued = false;
+
+        lock (_simulationLock)
+        {
+            if (sender.Runtime.Sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSector)
+                && sender.Runtime.Sectors.TryGetSector(request.EntityId, out SectorId requestedSector)
+                && currentSector == requestedSector
+                && sender.Entities.TryGet(request.EntityId, out Entity? entity)
+                && entity is not null)
+            {
+                RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(entity);
+                if (snapshot is not null)
+                {
+                    sender.LastSentRemoteShipStates[request.EntityId] = snapshot;
+                    queued = sender.TryQueueSend(new ServerMessage(
+                        NetworkMessageTypes.RemoteShipSnapshot,
+                        RequestId: request.RequestId,
+                        RemoteShips: [snapshot]));
+                }
+                else
+                {
+                    rejection = "Сервер не смог построить snapshot геометрии этого корабля.";
+                }
+            }
+
+            if (!queued)
+            {
+                queued = sender.TryQueueSend(new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    RequestId: request.RequestId,
+                    Accepted: false,
+                    Message: rejection));
+            }
+        }
+
+        if (!queued)
+            sender.Dispose();
     }
 
     private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
