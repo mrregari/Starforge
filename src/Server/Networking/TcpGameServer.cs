@@ -2093,6 +2093,7 @@ public sealed class TcpGameServer(
         if (current is null)
             return;
 
+        Console.WriteLine($"Geometry delta broadcast owner={owner.PlayerId} entity={current.EntityId} revision={current.GeometryRevision}");
         lock (_simulationLock)
         {
             if (!owner.Runtime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
@@ -2121,6 +2122,7 @@ public sealed class TcpGameServer(
                 }
 
                 RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, current);
+                Console.WriteLine($"Geometry delta recipient={recipient.PlayerId} previous={previous.GeometryRevision} current={current.GeometryRevision} changed={(delta is not null)}");
                 if (delta is null)
                 {
                     recipient.LastSentRemoteShipStates[current.EntityId] = current;
