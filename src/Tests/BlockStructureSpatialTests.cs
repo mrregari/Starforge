@@ -489,7 +489,7 @@ public sealed class BlockStructureSpatialTests
             dimensions,
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(new Vector3(1f, 0.2f, -0.1f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, -0.125f), placement.Geometry.Center);
         Assert.Equal(dimensions, placement.Geometry.Dimensions);
         Assert.Equal(Quaternion.Identity, placement.Geometry.Orientation);
     }
@@ -512,7 +512,10 @@ public sealed class BlockStructureSpatialTests
             dimensions,
             out SpatialBlockPlacement placement));
 
-        Assert.InRange(Vector3.Distance(hitPoint + normal, placement.Geometry.Center), 0f, 1e-5f);
+        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.125f);
+        Vector3 expectedCenter = target.Center
+            + Vector3.Transform(expectedLocalCenter, orientation);
+        Assert.InRange(Vector3.Distance(expectedCenter, placement.Geometry.Center), 0f, 1e-5f);
         Assert.InRange(MathF.Abs(Quaternion.Dot(orientation, placement.Geometry.Orientation)), 0.99999f, 1f);
     }
 
@@ -552,7 +555,7 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
         Assert.Single(ids);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
-        Assert.Equal(new Vector3(1f, 0f, 0f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, 0.125f), placement.Geometry.Center);
         Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
