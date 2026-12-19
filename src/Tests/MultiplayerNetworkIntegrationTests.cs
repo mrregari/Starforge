@@ -126,6 +126,22 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(3, publishedShip.Blocks.Length);
         Assert.True(publishedShip.GeometryRevision > 0);
 
+        // Both clients leave their private Builder rooms before a sector transition.
+        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
+        ServerMessage firstPublishResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage firstGeometryForSecond = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShips?.Any(ship =>
+                    ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
+            NetworkTimeout);
+        Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
+
         // Damage is authoritative gameplay geometry mutation. The peer must receive
         // only changed block health, not a second full RemoteShipState snapshot.
         await second.SendAsync(new ClientCommand(
@@ -189,22 +205,6 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         Assert.True(strafedSecondTransform.Position.X > movedSecondTransform.Position.X);
         Assert.Equal(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
-
-        // Both clients leave their private Builder rooms before a sector transition.
-        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
-        ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
-        ServerMessage firstPublishResult = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
-            NetworkTimeout);
-        Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
-
-        ServerMessage firstGeometryForSecond = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
-            NetworkTimeout);
-        Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
 
         // A logical sector transition changes interest membership, not local Transform.
         await second.SendAsync(new ClientSectorTransition(
