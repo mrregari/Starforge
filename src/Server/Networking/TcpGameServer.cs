@@ -945,11 +945,11 @@ public sealed class TcpGameServer(
                                 transferTime = targetRuntime.LastSavedAtUtc;
                             transferTime = transferTime.AddMilliseconds(2);
 
-                            sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime) with
+                            sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime!) with
                             {
                                 SavedAtUtc = transferTime
                             };
-                            targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime) with
+                            targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime!) with
                             {
                                 SavedAtUtc = transferTime.AddMilliseconds(1)
                             };
