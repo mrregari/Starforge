@@ -468,8 +468,16 @@ public sealed class MultiplayerNetworkIntegrationTests
         RemoteShipState initial = Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
         Assert.Equal(2, initial.Blocks.Length);
 
-        // Explicit recovery must return a complete snapshot and establish a fresh
-        // per-client baseline before subsequent geometry deltas are emitted.
+        // Leave the private Builder room before applying gameplay damage.
+        await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage publishResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        // The publish operation can replace the geometry instance. Request a fresh
+        // baseline after it so the next live damage delta must reference that revision.
         await first.SendAsync(new ClientRemoteShipSnapshotRequest(
             NetworkMessageTypes.RequestRemoteShipSnapshot,
             RequestId: 220,
@@ -479,16 +487,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.RemoteShipSnapshot && message.RequestId == 220,
             NetworkTimeout);
         RemoteShipState recoveredShip = Assert.Single(recovered.RemoteShips!, ship => ship.EntityId == secondEntityId);
-        Assert.Equal(initial.GeometryRevision, recoveredShip.GeometryRevision);
+        Assert.True(recoveredShip.GeometryRevision >= initial.GeometryRevision);
         Assert.Equal(initial.Blocks, recoveredShip.Blocks);
-
-        // Leave the private Builder room before applying gameplay damage.
-        await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
-        await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        ServerMessage publishResult = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
-            NetworkTimeout);
-        Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
 
         ushort hullId = server.Content.Blocks.Get("block_hull").Id;
         ushort initialHealth = server.Content.Blocks.Find(hullId)!.MaxHealth;
