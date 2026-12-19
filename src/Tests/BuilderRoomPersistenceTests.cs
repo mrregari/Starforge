@@ -1,5 +1,7 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using Engine.Parameters;
 using Engine.Structures;
 using GameShared.Content;
 using Starforge.Server.World;
@@ -45,6 +47,71 @@ public sealed class BuilderRoomPersistenceTests
 
             Assert.Equal(2, restored.Stats.BlockCount);
             Assert.Equal(source.Grid.SizeX, restored.Grid.SizeX);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task EncryptedStore_RoundTripsAdaptiveObbAndBlockParameters()
+    {
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        Guid playerId = Guid.NewGuid();
+        GameContent content = ContentLoader.Load();
+        var source = new BlockStructure("Advanced Builder", 21, 13, 31, content.Blocks);
+
+        int hullX = source.Core.X + 1;
+        int hullY = source.Core.Y;
+        int hullZ = source.Core.Z;
+        Assert.True(source.PlaceBlockAt(hullX, hullY, hullZ, "block_hull"));
+        Assert.True(source.TrySubdivideBlockAt(hullX, hullY, hullZ, new Vector3(0.25f)));
+        Assert.True(source.SetBlockParameter(hullX, hullY, hullZ, "owner", ParameterValue.Text("player")));
+        Assert.True(source.SetBlockParameter(hullX, hullY, hullZ, "temperature", ParameterValue.Number(42.5)));
+
+        Quaternion expectedRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        var expectedGeometry = new BlockInstanceGeometry(
+            new Vector3(2.5f, 0f, 0f),
+            new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            expectedRotation);
+        ushort hullId = content.Blocks.Get("block_hull").Id;
+        Assert.True(source.TryPlaceSpatialBlocks(
+            [new SpatialBlockPlacement(hullId, expectedGeometry)],
+            out long[] spatialIds));
+        long expectedSpatialId = Assert.Single(spatialIds);
+        Assert.True(source.TryGetAdaptiveBlock(hullX, hullY, hullZ, out AdaptiveVoxelBlock sourceAdaptive));
+
+        try
+        {
+            using (var store = new FileBuilderRoomStore(directory, key))
+            {
+                BuilderRoomSnapshot snapshot = BuilderRoomSnapshotService.Capture(
+                    playerId, content.Hash, source);
+                await store.SaveAsync(snapshot);
+            }
+
+            using var restartedStore = new FileBuilderRoomStore(directory, key);
+            BuilderRoomSnapshot loaded = (await restartedStore.LoadAsync(playerId))!;
+            BlockStructure restored = BuilderRoomSnapshotService.Restore(
+                loaded, playerId, content.Hash, content.Blocks);
+
+            Assert.True(restored.TryGetAdaptiveBlock(hullX, hullY, hullZ, out AdaptiveVoxelBlock restoredAdaptive));
+            Assert.Equal(sourceAdaptive.NodeCount, restoredAdaptive.NodeCount);
+            Assert.True(restored.TryGetBlockParameters(hullX, hullY, hullZ, out var parameters));
+            Assert.Equal("player", parameters.Get("owner").AsText());
+            Assert.Equal(42.5, parameters.Get("temperature").AsNumber());
+
+            SpatialBlock restoredSpatial = Assert.Single(
+                restored.EnumerateSpatialBlocks().Where(block => block.InstanceId == expectedSpatialId));
+            Assert.Equal(hullId, restoredSpatial.Block.Id);
+            Assert.Equal(new Vector3(1f, 2f, 0.25f), restoredSpatial.Geometry.Dimensions.Value);
+            Assert.Equal(expectedGeometry.Center, restoredSpatial.Geometry.Center);
+            Assert.True(restored.IsSpatialBlockConnected(expectedSpatialId));
+            Assert.Equal(expectedRotation, restoredSpatial.Geometry.Orientation);
+            Assert.Equal(0, restored.Stats.DisconnectedCount);
         }
         finally
         {
