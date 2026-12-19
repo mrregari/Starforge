@@ -139,6 +139,51 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void BlockStructureRejectsWedgeThatOnlyTouchesAnotherWedgeAlongAnEdge()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: wedge
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "wedge"
+            """);
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        var structure = new BlockStructure("wedge-connectivity", 5, 5, 5, registry);
+        ushort wedgeId = registry.Get("wedge").Id;
+
+        var firstWedge = new SpatialBlockPlacement(
+            wedgeId,
+            new BlockInstanceGeometry(
+                new Vector3(1f, 0f, 0f),
+                BlockDimensions.Unit,
+                Quaternion.Identity));
+        Assert.True(structure.TryPlaceSpatialBlocks([firstWedge], out _));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        var edgeOnlyWedge = new SpatialBlockPlacement(
+            wedgeId,
+            new BlockInstanceGeometry(
+                new Vector3(1.5f, 0.5f, 0f),
+                BlockDimensions.Unit,
+                Quaternion.Identity));
+        Assert.False(structure.CanPlaceSpatialBlocks([edgeOnlyWedge]));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
     public void UnknownShipBlockShapeIsRejectedDuringPrototypeValidation()
     {
         var prototypes = new PrototypeManager();
