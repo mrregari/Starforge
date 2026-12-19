@@ -1646,6 +1646,108 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        if (_selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
+        {
+            var legacySources = _selectedBlocks.OrderBy(block => block.Z)
+                .ThenBy(block => block.Y)
+                .ThenBy(block => block.X)
+                .ToArray();
+            long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+            bool rotateMode = ActiveTool == ShipBuilderTool.Rotate
+                || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode;
+
+            if (rotateMode)
+            {
+                if (!TryGetLegacySelectionAnchor(out var pivotCell, out _))
+                    return;
+
+                int quarterTurns = _legacyRotationGizmoDragging
+                    ? _legacyRotationGizmoQuarterTurns
+                    : 1;
+                if (quarterTurns == 0)
+                    return;
+
+                Vector3 pivot = Ship.CellToLocal(pivotCell.X, pivotCell.Y, pivotCell.Z);
+                Vector3 axis = GetRotationAxisVector(_rotationAxis);
+                Quaternion rotation = Quaternion.CreateFromAxisAngle(axis, quarterTurns * (MathF.PI / 2f));
+                foreach (var source in legacySources)
+                {
+                    if (!BlockStructure.TryGetRotatedCell(source, pivotCell, _rotationAxis, quarterTurns, out var destination))
+                        return;
+                    Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+                    if (!block.IsAir)
+                        _ghostPreview.Add((destination.X, destination.Y, destination.Z, block.Id));
+                }
+
+                foreach (long id in spatialIds)
+                {
+                    if (!Ship.TryGetSpatialBlock(id, out SpatialBlock block))
+                        return;
+                    var geometry = new BlockInstanceGeometry(
+                        pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
+                        block.Geometry.Dimensions,
+                        Quaternion.Normalize(rotation * block.Geometry.Orientation));
+                    _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+                }
+
+                _ghostPreviewValid = Ship.CanRotateMixedBlocks(
+                    legacySources, spatialIds, pivotCell, _rotationAxis, quarterTurns);
+                return;
+            }
+
+            Vector3 offset;
+            if (_legacyMoveGizmoDragging)
+            {
+                offset = _legacyMoveGizmoOffset;
+            }
+            else if (TryGetLegacySelectionAnchor(out var anchorCell, out _)
+                && _targetStructure == Ship && !IsSpatialTargetActive
+                && Ship.Grid.IsInside(_target.X, _target.Y, _target.Z)
+                && !Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+            {
+                offset = new Vector3(
+                    _target.X + (int)_target.Normal.X - anchorCell.X,
+                    _target.Y + (int)_target.Normal.Y - anchorCell.Y,
+                    _target.Z + (int)_target.Normal.Z - anchorCell.Z);
+            }
+            else
+            {
+                return;
+            }
+
+            offset = new Vector3(
+                MathF.Round(offset.X),
+                MathF.Round(offset.Y),
+                MathF.Round(offset.Z));
+            if (offset.LengthSquared() < 1e-8f)
+                return;
+
+            foreach (var source in legacySources)
+            {
+                Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+                if (!block.IsAir)
+                    _ghostPreview.Add((
+                        source.X + (int)offset.X,
+                        source.Y + (int)offset.Y,
+                        source.Z + (int)offset.Z,
+                        block.Id));
+            }
+
+            foreach (long id in spatialIds)
+            {
+                if (!Ship.TryGetSpatialBlock(id, out SpatialBlock block))
+                    return;
+                var geometry = new BlockInstanceGeometry(
+                    block.Geometry.Center + offset,
+                    block.Geometry.Dimensions,
+                    block.Geometry.Orientation);
+                _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+            }
+
+            _ghostPreviewValid = Ship.CanMoveMixedBlocks(legacySources, spatialIds, offset);
+            return;
+        }
+
         if ((ActiveTool == ShipBuilderTool.Rotate
                 || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
             && _selectedSpatialBlocks.Count > 0)
