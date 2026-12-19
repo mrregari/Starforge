@@ -2377,12 +2377,19 @@ public partial class BlockStructure : SceneObject
                 continue;
 
             BlockInstanceGeometry geometry = spatialBlock.Geometry;
-            double volume = geometry.Dimensions.Volume;
-            double mass = definition.Mass * volume;
-            Vector3 localCenter = geometry.Center;
-            StructureInertiaTensor localInertia =
-                StructureInertiaTensor.ForBox(mass, geometry.Dimensions.Value)
-                    .Rotated(geometry.Orientation);
+            ConvexShapeMassProperties shapeProperties =
+                definition.ShapeGeometry.CalculateMassProperties(geometry.Dimensions, definition.Mass);
+            double volume = shapeProperties.Volume;
+            double mass = shapeProperties.Mass;
+            Vector3 localCenter = geometry.Center
+                + Vector3.Transform(shapeProperties.CenterOffset, geometry.Orientation);
+            StructureInertiaTensor localInertia = new StructureInertiaTensor(
+                shapeProperties.Ixx,
+                shapeProperties.Iyy,
+                shapeProperties.Izz,
+                shapeProperties.Ixy,
+                shapeProperties.Ixz,
+                shapeProperties.Iyz).Rotated(geometry.Orientation);
 
             if (_legacyCellBySpatialId.TryGetValue(spatialBlock.InstanceId, out int cellIndex)
                 && _adaptiveBlocks.TryGetValue(cellIndex, out AdaptiveVoxelBlock? adaptive))
@@ -2411,7 +2418,7 @@ public partial class BlockStructure : SceneObject
             }
             else
             {
-                (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+                (Vector3 min, Vector3 max) = definition.ShapeGeometry.GetAxisAlignedBounds(geometry);
                 IncludeBounds(min, max);
             }
 
@@ -2699,12 +2706,7 @@ public partial class BlockStructure : SceneObject
         return connected;
     }
 
-    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry)
-    {
-        double scaled = Math.Round(
-            definition.MaxHealth * geometry.Dimensions.Volume,
-            MidpointRounding.AwayFromZero);
-        return (ushort)Math.Clamp(scaled, 1d, ushort.MaxValue);
-    }
+    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry) =>
+        definition.GetMaximumHealth(geometry.Dimensions);
 
 }
