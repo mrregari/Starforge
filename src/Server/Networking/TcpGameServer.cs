@@ -670,6 +670,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.TransformMixedBlocks)
+                {
+                    ClientMixedBlockTransformCommand? mixedTransform =
+                        JsonSerializer.Deserialize<ClientMixedBlockTransformCommand>(line, JsonOptions);
+                    if (mixedTransform is null)
+                        break;
+
+                    await ProcessMixedTransformCommandAsync(connection, mixedTransform, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.UndoBuilderEdit || messageType == NetworkMessageTypes.RedoBuilderEdit)
                 {
                     ClientBuilderHistoryCommand? history =
@@ -1680,6 +1691,77 @@ public sealed class TcpGameServer(
 
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMixedTransformCommandAsync(
+        ClientConnection sender,
+        ClientMixedBlockTransformCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Смешанное преобразование доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = TryExecuteMixedTransformCommand(sender.BuilderWorld, command, out message);
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteMixedTransformCommand(
+        BlockStructure world,
+        ClientMixedBlockTransformCommand command,
+        out string message)
+    {
+        message = "Некорректная команда смешанного преобразования.";
+        if (!command.IsValid || command.LegacySources is null || command.SpatialInstanceIds is null)
+            return false;
+
+        var legacySources = command.LegacySources
+            .Select(cell => (cell.X, cell.Y, cell.Z))
+            .ToArray();
+
+        bool accepted;
+        if (command.Operation == SpatialBlockTransformKind.Move)
+        {
+            accepted = world.TryMoveMixedBlocks(
+                legacySources,
+                command.SpatialInstanceIds,
+                command.DeltaX,
+                command.DeltaY,
+                command.DeltaZ);
+            message = accepted
+                ? $"Смешанная группа перемещена: {legacySources.Length} grid-блок(ов) и {command.SpatialInstanceIds.Length} OBB."
+                : "Смешанный перенос отклонён: итоговая геометрия должна помещаться, не пересекаться и оставаться связанной с ядром.";
+            return accepted;
+        }
+
+        var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
+        accepted = world.TryRotateMixedBlocks(
+            legacySources,
+            command.SpatialInstanceIds,
+            pivot,
+            command.Axis,
+            command.QuarterTurns);
+        message = accepted
+            ? $"Смешанная группа повернута: {legacySources.Length} grid-блок(ов) и {command.SpatialInstanceIds.Length} OBB ({command.Axis}, {command.QuarterTurns * 90}°)."
+            : "Смешанный поворот отклонён: итоговая геометрия должна помещаться, не пересекаться и оставаться связанной с ядром.";
+        return accepted;
     }
 
     private static bool TryExecuteSpatialTransformCommand(
