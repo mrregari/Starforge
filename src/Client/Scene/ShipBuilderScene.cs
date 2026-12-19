@@ -191,8 +191,8 @@ public sealed class ShipBuilderScene
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
-        Console.WriteLine("Move: выдели legacy/OBB-группу и перетаскивай оси X/Y/Z; legacy snap — 1 ячейка, OBB snap — в метрах.");
-        Console.WriteLine("Rotate: перетаскивай кольца X/Y/Z; legacy snap — 90°, OBB — настраиваемый угловой шаг.");
+        Console.WriteLine("Transform: выбери режим Move или Rotate; перетаскивай X/Y/Z gizmo для legacy-grid и OBB-групп.");
+        Console.WriteLine("Legacy-grid использует шаг перемещения 1 ячейка и поворот 90°; OBB — метрический и угловой snap.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
