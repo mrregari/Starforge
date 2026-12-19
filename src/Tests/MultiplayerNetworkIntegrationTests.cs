@@ -13,6 +13,7 @@ using GameShared.Networking;
 using Starforge.Server.Security;
 using GameShared.World;
 using Starforge.Server.Networking;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
