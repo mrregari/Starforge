@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -10,6 +11,7 @@ using System.Threading.Channels;
 using Engine.Structures;
 using GameShared.Components;
 using GameShared.Networking;
+using GameShared.Security;
 
 namespace Starforge.Client.Networking;
 
@@ -71,20 +73,64 @@ public sealed class TcpGameClient : IDisposable
                 AutoFlush = true
             };
 
-            var request = new ClientHandshake(NetworkProtocol.Version, contentHash);
+            using ECDsa playerKey = PlayerKeyPairStore.LoadOrCreate();
+            byte[] publicKey = playerKey.ExportSubjectPublicKeyInfo();
+            var request = new ClientHandshake(
+                NetworkProtocol.Version,
+                contentHash,
+                Convert.ToBase64String(publicKey));
+            CryptographicOperations.ZeroMemory(publicKey);
             await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 
             string? line = await reader.ReadLineAsync(timeout.Token);
             if (string.IsNullOrWhiteSpace(line))
-                throw new IOException("Сервер закрыл соединение до ответа handshake.");
+                throw new IOException("Сервер закрыл соединение до challenge аутентификации.");
+
+            var challenge = JsonSerializer.Deserialize<ServerAuthenticationChallenge>(line, JsonOptions)
+                ?? throw new IOException("Сервер прислал некорректный challenge.");
+            if (challenge.Type != NetworkMessageTypes.AuthenticationChallenge)
+                throw new IOException("Сервер не запросил подтверждение личности.");
+
+            byte[] payload = PlayerAuthenticationProtocol.BuildSignedPayload(challenge.ChallengeId, challenge.Nonce);
+            byte[] signature;
+            try
+            {
+                signature = playerKey.SignData(
+                    payload,
+                    HashAlgorithmName.SHA256,
+                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+
+            try
+            {
+                var proof = new ClientAuthenticationProof(
+                    NetworkMessageTypes.AuthenticationProof,
+                    challenge.ChallengeId,
+                    Convert.ToBase64String(signature));
+                await writer.WriteLineAsync(JsonSerializer.Serialize(proof, JsonOptions));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(signature);
+            }
+
+            line = await reader.ReadLineAsync(timeout.Token);
+            if (string.IsNullOrWhiteSpace(line))
+                throw new IOException("Сервер закрыл соединение до завершения аутентификации.");
 
             var response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
                 ?? throw new IOException("Сервер прислал пустой ответ handshake.");
 
             if (!response.Accepted)
                 throw new InvalidOperationException($"Сервер отклонил подключение: {response.Message}");
+            if (response.PlayerId == Guid.Empty)
+                throw new IOException("Сервер принял соединение без подтверждённого PlayerId.");
 
-            Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message}");
+            Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message} PlayerId={response.PlayerId}");
             return new TcpGameClient(client, tlsStream, reader, writer);
         }
         catch
