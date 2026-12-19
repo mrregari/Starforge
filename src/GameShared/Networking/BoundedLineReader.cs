@@ -13,7 +13,7 @@ public sealed class BoundedLineReader : IDisposable
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly Stream _stream;
-    private readonly byte[] _buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+    private readonly byte[] _buffer = new byte[BufferSize];
     private int _offset;
     private int _count;
     private bool _disposed;
@@ -97,6 +97,7 @@ public sealed class BoundedLineReader : IDisposable
             return;
 
         _disposed = true;
-        ArrayPool<byte>.Shared.Return(_buffer, clearArray: true);
+        // The small buffer is owned by this reader and will be reclaimed with it.
+        // Do not return it to a pool while an in-flight asynchronous read may still use it.
     }
 }
