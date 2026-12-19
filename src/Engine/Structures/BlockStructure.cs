@@ -1099,8 +1099,8 @@ public partial class BlockStructure : SceneObject
         Recalculate();
         if (_connectedSpatialIds.Count == _spatialWorld.Count)
         {
-            foreach ((long _, int cellIndex, Block _) in promotedMappings)
-                _blockParameters.Remove(cellIndex);
+            // Параметры прежней ячейки оставляем в истории/снимке; при повторном
+            // размещении в освободившейся ячейке PlaceBlockAt сбросит их как устаревшие.
             return true;
         }
 
