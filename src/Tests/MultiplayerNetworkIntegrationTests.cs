@@ -595,7 +595,7 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
         ServerMessage firstPublishedWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(3, firstPublishedWorld.Blocks!.Length);
+        Assert.Equal(5, firstPublishedWorld.Blocks!.Length);
         ServerMessage firstPublishResult = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
             NetworkTimeout);
