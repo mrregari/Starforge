@@ -65,7 +65,7 @@ JSON-сериализация снимка явно включает публи�
 - конкурентные записи и защиту от перезаписи более нового снимка;
 - некорректные identity/version поля.
 
-Интеграционный сценарий `BuilderRoom_PersistsAcrossReconnectAndFullServerRestart` использует реальный TCP/TLS сервер и сокет-клиент: размещает блок, публикует конструкцию, проверяет сохранение gameplay-корабля и его прежнего EntityId после reconnect и полного server restart, а также восстанавливает личный Builder. Дополнительно `BuilderRoom_TamperedSaveRejectsLoginWithoutOverwritingFile` проверяет, что повреждённый файл Builder отклоняется без перезаписи, а тест авторизации отклоняет вторую одновременную сессию того же PlayerId. Дополнительно `BuilderRoom_TamperedSaveRejectsLoginWithoutOverwritingFile` проверяет, что повреждённый файл отклоняется без перезаписи, а тест авторизации отклоняет вторую одновременную сессию того же PlayerId.
+Интеграционный сценарий `BuilderRoom_PersistsAcrossReconnectAndFullServerRestart` использует реальный TCP/TLS сервер и сокет-клиент: размещает блок, публикует конструкцию, проверяет сохранение gameplay-корабля и его прежнего EntityId после reconnect и полного server restart, а также восстанавливает личный Builder. Дополнительно `BuilderRoom_TamperedSaveRejectsLoginWithoutOverwritingFile` проверяет, что повреждённый файл Builder отклоняется без перезаписи, а тест авторизации отклоняет вторую одновременную сессию того же PlayerId.
 
 PR #70 прошёл Release Build и полный CI после merge: 194 теста пройдены, 0 ошибок, 0 пропусков.
 
