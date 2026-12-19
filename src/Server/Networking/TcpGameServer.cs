@@ -2049,8 +2049,8 @@ public sealed class TcpGameServer(
                 _sectorRuntimes.GetOrCreate(descriptor.Id);
         }
 
-        var ownedShips = new List<OwnedShipLocation>();
-        var shipIds = new HashSet<Guid>();
+        var shipsById = new Dictionary<Guid, OwnedShipLocation>();
+        var staleDuplicates = new List<OwnedShipLocation>();
         foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
         foreach (Entity entity in runtime.Entities.All)
         {
@@ -2060,31 +2060,60 @@ public sealed class TcpGameServer(
                 continue;
             }
 
-            if (ownership.ShipId == Guid.Empty
-                || ownership.OwnerPlayerId == Guid.Empty
-                || !shipIds.Add(ownership.ShipId))
-            {
-                throw new InvalidDataException("В галактике найдена повторная или некорректная идентичность корабля.");
-            }
-
-            if (ownership.OwnerPlayerId != ownerPlayerId)
-                continue;
-
-            if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+            if (ownership.ShipId == Guid.Empty || ownership.OwnerPlayerId == Guid.Empty
+                || !entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
                 || structure is null
                 || !runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId)
                 || sectorId != runtime.Id)
             {
-                throw new InvalidDataException("Сохранённый корабль владельца не имеет корректной структуры или членства в секторе.");
+                throw new InvalidDataException("Найден корабль с некорректной идентичностью, структурой или секторным членством.");
             }
 
-            ownedShips.Add(new OwnedShipLocation(runtime, entity));
+            var candidate = new OwnedShipLocation(runtime, entity);
+            if (!shipsById.TryGetValue(ownership.ShipId, out OwnedShipLocation existing))
+            {
+                shipsById.Add(ownership.ShipId, candidate);
+                continue;
+            }
+
+            ShipOwnershipComponent existingOwnership = existing.Entity.GetComponent<ShipOwnershipComponent>();
+            if (existingOwnership.OwnerPlayerId != ownership.OwnerPlayerId)
+                throw new InvalidDataException("Один ShipId назначен разным владельцам.");
+
+            // Межсекторный перенос пишет новый сектор первым. Если процесс остановился
+            // до очистки старого файла, более свежий snapshot указывает авторитетное место корабля.
+            if (runtime.LastSavedAtUtc > existing.Runtime.LastSavedAtUtc)
+            {
+                staleDuplicates.Add(existing);
+                shipsById[ownership.ShipId] = candidate;
+            }
+            else if (runtime.LastSavedAtUtc < existing.Runtime.LastSavedAtUtc)
+            {
+                staleDuplicates.Add(candidate);
+            }
+            else
+            {
+                throw new InvalidDataException(
+                    $"Найден неоднозначный дубликат ShipId {ownership.ShipId}: снимки имеют одинаковую версию времени.");
+            }
         }
 
-        if (ownedShips.Count > 1)
+        foreach (OwnedShipLocation stale in staleDuplicates)
+        {
+            stale.Runtime.Sectors.RemoveEntity(stale.Entity.Id);
+            stale.Runtime.Entities.Remove(stale.Entity.Id);
+            Console.WriteLine(
+                $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
+        }
+
+        OwnedShipLocation[] ownedShips = shipsById.Values
+            .Where(location => location.Entity.GetComponent<ShipOwnershipComponent>().OwnerPlayerId == ownerPlayerId)
+            .ToArray();
+
+        if (ownedShips.Length > 1)
             throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
 
-        return ownedShips.Count == 0 ? null : ownedShips[0];
+        return ownedShips.Length == 0 ? null : ownedShips[0];
     }
 
     private static bool IsOwnedBy(Entity entity, Guid playerId) =>
