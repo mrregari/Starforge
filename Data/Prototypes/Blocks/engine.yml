@@ -8,3 +8,6 @@ components:
       maxHealth: "20"
       color: "0.95,0.55,0.15"
       sortOrder: "20"
+      maxThrust: "120"
+      maneuveringTorque: "30"
+      powerDraw: "20"
