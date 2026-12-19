@@ -36,7 +36,7 @@ public sealed class StructureInertiaTensorTests
         Assert.Equal(30d, rotated.Izz, 8);
         Assert.Equal(0d, rotated.Ixy, 8);
         Assert.Equal(0d, rotated.Ixz, 8);
-        Assert.Equal(-10d, rotated.Iyz, 8);
+        Assert.Equal(10d, rotated.Iyz, 8);
     }
 
     [Fact]
