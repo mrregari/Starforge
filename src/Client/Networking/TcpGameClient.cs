@@ -389,6 +389,26 @@ public sealed class TcpGameClient : IDisposable
         return _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Запрашивает полный снимок видимого корабля после пропуска или рассинхронизации геометрической дельты.</summary>
+    public bool SendRemoteShipSnapshotRequest(long entityId, long knownGeometryRevision, out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || entityId <= 0 || knownGeometryRevision < 0)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var request = new ClientRemoteShipSnapshotRequest(
+            NetworkMessageTypes.RequestRemoteShipSnapshot,
+            requestId,
+            entityId,
+            knownGeometryRevision);
+        if (request.IsValid && _outgoing.Writer.TryWrite(request))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     public bool TryDequeueMessage(out ServerMessage message) =>
         _incoming.TryDequeue(out message!);
 
