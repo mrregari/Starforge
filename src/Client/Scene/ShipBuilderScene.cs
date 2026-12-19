@@ -1569,7 +1569,6 @@ public sealed class ShipBuilderScene
                 .Where(block => block.BlockId != 0)
                 .ToArray();
 
-            Quaternion inverseAnchor = Quaternion.Inverse(mixedAnchor.Geometry.Orientation);
             var spatialClipboard = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
             foreach (long instanceId in _selectedSpatialBlocks.Order())
             {
@@ -1583,9 +1582,9 @@ public sealed class ShipBuilderScene
 
                 spatialClipboard.Add(new SpatialClipboardBlock(
                     block.Block.Id,
-                    Vector3.Transform(block.Geometry.Center - mixedAnchor.Geometry.Center, inverseAnchor),
+                    block.Geometry.Center - mixedAnchor.Geometry.Center,
                     block.Geometry.Dimensions,
-                    Quaternion.Normalize(inverseAnchor * block.Geometry.Orientation)));
+                    block.Geometry.Orientation));
             }
 
             if (legacyClipboard.Length == 0 || spatialClipboard.Count == 0)
