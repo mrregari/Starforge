@@ -313,6 +313,24 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Отправляет одну серверную транзакцию вставки смешанной legacy/OBB-группы.</summary>
+    public bool SendPlaceMixedBlocks(
+        IReadOnlyList<BlockEdit> legacyEdits,
+        IReadOnlyList<SpatialBlockPlacement> spatialPlacements)
+    {
+        if (_shutdown.IsCancellationRequested || legacyEdits is null || spatialPlacements is null
+            || legacyEdits.Count == 0 || spatialPlacements.Count == 0
+            || legacyEdits.Count + spatialPlacements.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            legacyEdits.ToArray(),
+            spatialPlacements.Select(SpatialBlockPlacementData.From).ToArray());
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Отправляет запрос на изменение размера одного свободного экземпляра.</summary>
     public bool SendResizeSpatialBlock(long instanceId, Vector3 dimensions)
     {
