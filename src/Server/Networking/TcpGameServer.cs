@@ -2005,6 +2005,7 @@ public sealed class TcpGameServer(
         if (snapshot is null)
             return;
 
+        Console.WriteLine($"REMOTE_GEOMETRY_BROADCAST entity={snapshot.EntityId} rev={snapshot.GeometryRevision}");
         lock (_simulationLock)
         {
             SectorRuntime ownerRuntime = owner.Runtime;
@@ -2025,6 +2026,7 @@ public sealed class TcpGameServer(
                 if (recipient.LastSentRemoteShipStates.TryGetValue(snapshot.EntityId, out RemoteShipState? previous))
                 {
                     RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, snapshot);
+                    Console.WriteLine($"REMOTE_GEOMETRY_COMPARE recipient={recipient.PlayerId} base={previous.GeometryRevision} current={snapshot.GeometryRevision} changes={(delta?.BlockChanges.Length ?? -1)}");
                     if (delta is null)
                     {
                         recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
