@@ -1461,7 +1461,12 @@ public sealed class ShipBuilderScene
                 _target = hit;
             }
 
-            if (structure.RaycastSpatial(_interactionRayOrigin, _interactionRayDirection, Reach, out var spatialHit)
+            if (structure.RaycastSpatial(
+                    _interactionRayOrigin,
+                    _interactionRayDirection,
+                    Reach,
+                    out var spatialHit,
+                    includeLegacy: Mode == ClientGameMode.Builder)
                 && (_spatialTargetStructure is null || spatialHit.Distance < _spatialTarget.Distance))
             {
                 _spatialTargetStructure = structure;
@@ -1651,9 +1656,7 @@ public sealed class ShipBuilderScene
             var spatialClipboard = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
             foreach (long instanceId in _selectedSpatialBlocks.Order())
             {
-                if (Ship.IsLegacySpatialBlock(instanceId)
-                    || !Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
-                    || !RegistryCanResize(block.Block.Id))
+                if (!Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block))
                 {
                     Console.WriteLine("Смешанный буфер поддерживает только свободные OBB-блоки с разрешённым размером.");
                     return;
@@ -1691,8 +1694,7 @@ public sealed class ShipBuilderScene
             long rootId = _selectedSpatialBlocks.Contains(_spatialSelectionAnchor)
                 ? _spatialSelectionAnchor
                 : _selectedSpatialBlocks.Min();
-            if (!Ship.TryGetSpatialBlock(rootId, out SpatialBlock root)
-                || Ship.IsLegacySpatialBlock(rootId))
+            if (!Ship.TryGetSpatialBlock(rootId, out SpatialBlock root))
             {
                 Console.WriteLine("Не удалось определить опорный OBB-блок для копирования.");
                 return;
@@ -1703,9 +1705,7 @@ public sealed class ShipBuilderScene
             var copied = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
             foreach (long instanceId in orderedIds)
             {
-                if (Ship.IsLegacySpatialBlock(instanceId)
-                    || !Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
-                    || !RegistryCanResize(block.Block.Id))
+                if (!Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block))
                 {
                     Console.WriteLine("Буфер OBB поддерживает только выбранные свободные блоки с произвольной геометрией.");
                     return;
