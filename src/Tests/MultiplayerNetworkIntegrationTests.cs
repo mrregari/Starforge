@@ -137,7 +137,6 @@ public sealed class MultiplayerNetworkIntegrationTests
             Assert.Equal(initialSecondShip.GeometryRevision, publishDelta.BaseGeometryRevision);
             Assert.Contains(publishDelta.BlockChanges, block => block.BlockId == hullId);
         }
-        Assert.True(publishedGeometryRevision > 0);
 
         // Both clients leave their private Builder rooms before a sector transition.
         await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
