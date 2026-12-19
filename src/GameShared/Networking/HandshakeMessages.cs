@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 18;
+    public const int Version = 19;
 }
 
 public static class NetworkMessageTypes
@@ -73,14 +73,21 @@ public sealed record ClientBuilderHistoryCommand(string Type, long RequestId)
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
-public sealed record ClientHandshake(int ProtocolVersion, string ContentHash);
+public sealed record ClientHandshake(int ProtocolVersion, string ContentHash, string PublicKey);
 
-/// <summary>Ответ сервера на согласование версии протокола и игрового контента.</summary>
+/// <summary>Одноразовый запрос сервера доказать владение закрытым ключом.</summary>
+public sealed record ServerAuthenticationChallenge(string Type, Guid ChallengeId, string Nonce);
+
+/// <summary>Подпись клиентом одноразового challenge.</summary>
+public sealed record ClientAuthenticationProof(string Type, Guid ChallengeId, string Signature);
+
+/// <summary>Ответ после проверки протокола, контента и криптографической личности.</summary>
 public sealed record ServerHandshakeResponse(
     bool Accepted,
     int ProtocolVersion,
     string ContentHash,
-    string Message);
+    string Message,
+    Guid PlayerId = default);
 
 /// <summary>Команда изменения мира. Сервер самостоятельно проверяет луч и применяет правила стройки.</summary>
 public sealed record ClientCommand(
