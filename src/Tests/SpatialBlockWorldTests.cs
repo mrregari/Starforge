@@ -91,7 +91,11 @@ public sealed class SpatialBlockWorldTests
             blockId == 2 ? wedge : box);
 
         SpatialBlock fixedBox = CreateBlock(1, Vector3.Zero, Vector3.One);
-        SpatialBlock wedgeBlock = CreateBlock(2, new Vector3(0.5f, 0.5f, 0f), Vector3.One) with
+        SpatialBlock wedgeBlock = CreateBlock(
+            2,
+            new Vector3(0.5f, 0.5f, 0f),
+            Vector3.One,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI)) with
         {
             Block = new Block(2, 100)
         };
