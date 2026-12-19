@@ -104,6 +104,64 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipActuatorComponent_ValidatesAndNormalizesRoleSpecificCapabilities()
+    {
+        var vectoring = new ShipActuatorComponent(
+            ShipActuatorRole.VectoringEngine,
+            maxThrust: 80f,
+            thrustDirection: new Vector3(3f, 0f, 0f),
+            maxGimbalAngleDegrees: 15f,
+            powerDraw: 12f,
+            heatOutput: 4f,
+            responseTimeSeconds: 0.1f,
+            priority: 5);
+        Assert.Equal(Vector3.UnitX, vectoring.ThrustDirection);
+        Assert.Equal(15f, vectoring.MaxGimbalAngleDegrees);
+        Assert.Equal(5, vectoring.Priority);
+        Assert.False(vectoring.SupportsDirectTranslation);
+
+        var wheel = new ShipActuatorComponent(
+            ShipActuatorRole.ReactionWheel,
+            maxTorque: 24f,
+            torqueDirection: new Vector3(0f, 0f, 4f),
+            maxAngularMomentum: 120f,
+            powerDraw: 6f);
+        Assert.Equal(Vector3.UnitZ, wheel.TorqueDirection);
+        Assert.Equal(24f, wheel.MaxTorque);
+        Assert.Equal(120f, wheel.MaxAngularMomentum);
+
+        Assert.Throws<ArgumentException>(() => new ShipActuatorComponent(
+            ShipActuatorRole.ReactionWheel,
+            maxThrust: 1f,
+            maxTorque: 1f,
+            maxAngularMomentum: 1f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShipActuatorComponent(
+            ShipActuatorRole.BrakeThruster,
+            maxThrust: 0f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShipActuatorComponent(
+            ShipActuatorRole.VectoringEngine,
+            maxThrust: 20f,
+            maxGimbalAngleDegrees: 95f));
+        Assert.Throws<ArgumentException>(() => new ShipActuatorComponent(
+            ShipActuatorRole.MainEngine,
+            maxThrust: 20f,
+            maxTorque: 3f));
+    }
+
+    [Fact]
+    public void BlockRegistry_AdaptsLegacyEnginePropertiesToMainEngineActuator()
+    {
+        Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
+        BlockDefinition engine = fixture.Structure.Registry.Get("block_engine");
+
+        Assert.NotNull(engine.Actuator);
+        Assert.Equal(ShipActuatorRole.MainEngine, engine.Actuator!.Role);
+        Assert.Equal(120f, engine.Actuator.MaxThrust);
+        Assert.Equal(20f, engine.Actuator.PowerDraw);
+        Assert.Equal(-Vector3.UnitZ, engine.Actuator.ThrustDirection);
+    }
+
+    [Fact]
     public void PropulsionStats_AggregateModulesAndScaleWithReactorIntegrity()
     {
         Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
@@ -188,6 +246,142 @@ public sealed class ShipPropulsionTests
         Assert.Equal(fixture.Structure.Stats.TotalMass, physics.Mass, 4);
         Assert.True(physics.LinearVelocity.Z < 0f);
         Assert.True(physics.LinearVelocity.Length() > 0f);
+    }
+
+    [Fact]
+    public void ShipStructureComponent_EnumeratesAllConfiguredActuatorRoles()
+    {
+        const string attitudePrototype = """
+            id: block_attitude_thruster
+            name: Двигатель ориентации
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "1"
+                  maxHealth: "12"
+              - type: shipActuator
+                properties:
+                  role: "AttitudeThruster"
+                  maxThrust: "18"
+                  powerDraw: "5"
+            """;
+        const string vectoringPrototype = """
+            id: block_vectoring_engine
+            name: Векторный двигатель
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "18"
+              - type: shipActuator
+                properties:
+                  role: "VectoringEngine"
+                  maxThrust: "90"
+                  maxGimbalAngleDegrees: "18"
+                  powerDraw: "16"
+            """;
+        const string brakePrototype = """
+            id: block_brake_thruster
+            name: Тормозной двигатель
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "1.5"
+                  maxHealth: "14"
+              - type: shipActuator
+                properties:
+                  role: "BrakeThruster"
+                  maxThrust: "60"
+                  powerDraw: "9"
+            """;
+        const string wheelPrototype = """
+            id: block_reaction_wheel
+            name: Маховик
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "20"
+              - type: shipActuator
+                properties:
+                  role: "ReactionWheel"
+                  maxTorque: "25"
+                  torqueDirection: "0,1,0"
+                  maxAngularMomentum: "140"
+                  powerDraw: "7"
+            """;
+        const string maneuveringPrototype = """
+            id: block_maneuvering_thruster
+            name: Маневровый двигатель
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "1.5"
+                  maxHealth: "14"
+              - type: shipActuator
+                properties:
+                  role: "ManeuveringThruster"
+                  maxThrust: "36"
+                  powerDraw: "8"
+            """;
+
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml(CorePrototype);
+        prototypes.LoadYaml(EnginePrototype);
+        prototypes.LoadYaml(ReactorPrototype);
+        prototypes.LoadYaml(BaseShipPrototype);
+        prototypes.LoadYaml(ScoutPrototype);
+        prototypes.LoadYaml(attitudePrototype);
+        prototypes.LoadYaml(vectoringPrototype);
+        prototypes.LoadYaml(brakePrototype);
+        prototypes.LoadYaml(wheelPrototype);
+        prototypes.LoadYaml(maneuveringPrototype);
+
+        var factories = GameComponentFactories.CreateDefault();
+        factories.ValidateAll(prototypes);
+        var registry = BlockRegistry.Build(prototypes, factories);
+        var structure = new BlockStructure("actuator-inventory-test", 7, 7, 7, registry);
+
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X - 1, structure.Core.Y, structure.Core.Z, "block_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_maneuvering_thruster"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y - 1, structure.Core.Z, "block_attitude_thruster"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z, "block_vectoring_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y, structure.Core.Z - 1, "block_brake_thruster"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y, structure.Core.Z + 1, "block_reaction_wheel"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X - 2, structure.Core.Y, structure.Core.Z, "block_reactor"));
+
+        var component = new ShipStructureComponent(structure);
+        IReadOnlyList<ShipActuatorInstance> actuators = component.GetActuators();
+
+        Assert.Equal(6, actuators.Count);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.MainEngine);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.ManeuveringThruster);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.AttitudeThruster);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.VectoringEngine);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.BrakeThruster);
+        Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.ReactionWheel);
+
+        ShipActuatorInstance vectoring = Assert.Single(
+            actuators, actuator => actuator.Role == ShipActuatorRole.VectoringEngine);
+        Assert.Equal(18f, vectoring.MaximumGimbalAngleDegrees);
+        ShipActuatorInstance wheel = Assert.Single(
+            actuators, actuator => actuator.Role == ShipActuatorRole.ReactionWheel);
+        Assert.Equal(25f, wheel.MaximumTorque);
+        Assert.Equal(140f, wheel.MaximumAngularMomentum);
+        Assert.True(wheel.ProducesDirectTorque);
+        Assert.False(wheel.SupportsDirectTranslation);
+
+        // На текущем прямом канале перемещения включаются только основные и RCS-двигатели.
+        // Ролевые тормозные/ориентационные модули попадут в последующий 6DOF allocator.
+        Vector3 forwardThrust = component.GetAvailableThrust(-Vector3.UnitZ);
+        Assert.Equal(-156f, forwardThrust.Z, 3);
     }
 
     [Fact]

@@ -12,8 +12,16 @@ namespace Engine.Structures;
 /// </summary>
 public sealed class BlockDefinition
 {
-    internal BlockDefinition(ushort id, string prototypeId, string name, ShipBlockComponent data)
+    internal BlockDefinition(
+        ushort id,
+        string prototypeId,
+        string name,
+        ShipBlockComponent data,
+        ShipActuatorComponent? actuator)
     {
+        if (actuator is not null && (data.MaxThrust > 0f || data.PowerDraw > 0f))
+            throw new InvalidDataException(
+                $"Прототип «{prototypeId}» одновременно задаёт тягу/потребление в shipBlock и shipActuator. Перенесите эти свойства в shipActuator.");
         Id = id;
         PrototypeId = prototypeId;
         Name = name;
@@ -28,11 +36,21 @@ public sealed class BlockDefinition
         MaximumSize = data.MaximumSize;
         Shape = data.Shape;
         ShapeGeometry = ConvexBlockShapeLibrary.Get(data.Shape);
-        MaxThrust = data.MaxThrust;
+
+        // Старые прототипы с maxThrust автоматически получают MainEngine-профиль.
+        // Это позволяет мигрировать определения постепенно, без поломки сохранённых кораблей и модов.
+        Actuator = actuator ?? (data.MaxThrust > 0f
+            ? new ShipActuatorComponent(
+                ShipActuatorRole.MainEngine,
+                maxThrust: data.MaxThrust,
+                thrustDirection: data.ThrustDirection,
+                powerDraw: data.PowerDraw)
+            : null);
+        MaxThrust = Actuator?.MaxThrust ?? data.MaxThrust;
         ManeuveringTorque = data.ManeuveringTorque;
-        PowerDraw = data.PowerDraw;
+        PowerDraw = Actuator?.PowerDraw ?? data.PowerDraw;
         PowerOutput = data.PowerOutput;
-        ThrustDirection = data.ThrustDirection;
+        ThrustDirection = Actuator?.ThrustDirection ?? data.ThrustDirection;
     }
 
     public ushort Id { get; }
@@ -49,6 +67,8 @@ public sealed class BlockDefinition
     public Vector3 MaximumSize { get; }
     public BlockShapeKind Shape { get; }
     public ConvexBlockShape ShapeGeometry { get; }
+    /// <summary>Нормализованный профиль исполнительного модуля; null для обычных блоков и реакторов.</summary>
+    public ShipActuatorComponent? Actuator { get; }
     public float MaxThrust { get; }
     public float ManeuveringTorque { get; }
     public float PowerDraw { get; }
@@ -117,7 +137,7 @@ public sealed class BlockRegistry
         ArgumentNullException.ThrowIfNull(prototypes);
         ArgumentNullException.ThrowIfNull(components);
 
-        var found = new List<(string Id, string Name, ShipBlockComponent Data)>();
+        var found = new List<(string Id, string Name, ShipBlockComponent Data, ShipActuatorComponent? Actuator)>();
         foreach (string id in prototypes.Ids.Order(StringComparer.Ordinal))
         {
             var prototype = prototypes.Get(id);
@@ -125,11 +145,20 @@ public sealed class BlockRegistry
                 continue;
 
             var definition = prototype.Components.FirstOrDefault(component => component.Type == "shipBlock");
+            var actuatorDefinition = prototype.Components.FirstOrDefault(component => component.Type == "shipActuator");
             if (definition is null)
+            {
+                if (actuatorDefinition is not null)
+                    throw new InvalidDataException(
+                        $"Прототип «{prototype.Id}» задаёт shipActuator без обязательного shipBlock.");
                 continue;
+            }
 
             var data = (ShipBlockComponent)components.Create(definition);
-            found.Add((prototype.Id, prototype.Name ?? prototype.Id, data));
+            var actuator = actuatorDefinition is null
+                ? null
+                : (ShipActuatorComponent)components.Create(actuatorDefinition);
+            found.Add((prototype.Id, prototype.Name ?? prototype.Id, data, actuator));
         }
 
         if (found.Count == 0)
@@ -141,8 +170,8 @@ public sealed class BlockRegistry
         var byPrototype = new Dictionary<string, BlockDefinition>(StringComparer.Ordinal);
         for (int i = 0; i < found.Count; i++)
         {
-            var (id, name, data) = found[i];
-            var definition = new BlockDefinition((ushort)(i + 1), id, name, data);
+            var (id, name, data, actuator) = found[i];
+            var definition = new BlockDefinition((ushort)(i + 1), id, name, data, actuator);
             byId[i + 1] = definition;
             byPrototype.Add(id, definition);
         }

@@ -10,11 +10,22 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private long _cachedGeometryRevision = long.MinValue;
     private ShipPropulsionStats _cachedPropulsionStats;
     private ShipThruster[] _cachedThrusters = [];
+    private ShipActuatorInstance[] _cachedActuators = [];
     private float _cachedPowerOutput;
     private float _cachedNonThrusterPowerDemand;
 
     public BlockStructure Structure { get; } =
         structure ?? throw new ArgumentNullException(nameof(structure));
+
+    /// <summary>
+    /// Возвращает установленные исполнительные модули в локальных координатах корабля.
+    /// Направления уже повёрнуты ориентацией конкретных OBB-экземпляров.
+    /// </summary>
+    public IReadOnlyList<ShipActuatorInstance> GetActuators()
+    {
+        _ = GetPropulsionStats();
+        return Array.AsReadOnly(_cachedActuators);
+    }
 
     /// <summary>
     /// Возвращает агрегированные характеристики установленных модулей.
@@ -32,6 +43,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         double powerOutput = 0d;
         double nonThrusterPowerDemand = 0d;
         var thrusters = new List<ShipThruster>();
+        var actuators = new List<ShipActuatorInstance>();
 
         foreach (var block in Structure.EnumerateSpatialBlocks())
         {
@@ -59,24 +71,55 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             powerDraw += definition.PowerDraw * contribution;
             powerOutput += definition.PowerOutput * contribution;
 
-            if (definition.MaxThrust > 0f)
+            if (definition.Actuator is { } actuator)
             {
-                // Сначала локальное направление прототипа поворачивается ориентацией конкретного блока.
-                Vector3 direction = Vector3.Transform(
-                    definition.ThrustDirection, block.Geometry.Orientation);
-                float directionLengthSquared = direction.LengthSquared();
-                if (float.IsFinite(directionLengthSquared) && directionLengthSquared > 1e-12f)
+                Vector3 direction = Vector3.Transform(actuator.ThrustDirection, block.Geometry.Orientation);
+                Vector3 torqueAxis = Vector3.Transform(actuator.TorqueDirection, block.Geometry.Orientation);
+                if (actuator.MaxThrust > 0f)
+                {
+                    float directionLengthSquared = direction.LengthSquared();
+                    if (!float.IsFinite(directionLengthSquared) || directionLengthSquared <= 1e-12f)
+                        continue;
+                    direction = Vector3.Normalize(direction);
+                }
+                if (actuator.MaxTorque > 0f)
+                {
+                    float torqueLengthSquared = torqueAxis.LengthSquared();
+                    if (!float.IsFinite(torqueLengthSquared) || torqueLengthSquared <= 1e-12f)
+                        continue;
+                    torqueAxis = Vector3.Normalize(torqueAxis);
+                }
+
+                actuators.Add(new ShipActuatorInstance(
+                    block.InstanceId,
+                    actuator.Role,
+                    block.Geometry.Center,
+                    direction,
+                    ToFiniteFloat(actuator.MaxThrust * contribution),
+                    torqueAxis,
+                    ToFiniteFloat(actuator.MaxTorque * contribution),
+                    ToFiniteFloat(actuator.PowerDraw * contribution),
+                    ToFiniteFloat(actuator.HeatOutput * contribution),
+                    actuator.ResponseTimeSeconds,
+                    actuator.MaxGimbalAngleDegrees,
+                    ToFiniteFloat(actuator.MaxAngularMomentum * contribution),
+                    actuator.Priority));
+
+                // Прямое распределение команды перемещения на этом этапе поддерживает
+                // основные и маневровые двигатели. Остальные роли уже доступны в общем
+                // инвентаре и подключаются к отдельным allocator-командам следующим этапом.
+                if (actuator.SupportsDirectTranslation && actuator.MaxThrust > 0f)
                 {
                     thrusters.Add(new ShipThruster(
-                        Vector3.Normalize(direction),
+                        direction,
                         block.Geometry.Center,
-                        ToFiniteFloat(definition.MaxThrust * contribution),
-                        ToFiniteFloat(definition.PowerDraw * contribution)));
+                        ToFiniteFloat(actuator.MaxThrust * contribution),
+                        ToFiniteFloat(actuator.PowerDraw * contribution)));
                 }
             }
-            else
+            else if (definition.PowerDraw > 0f)
             {
-                // Не-двигательные потребители остаются базовой нагрузкой корабля.
+                // Старые не-исполнительные потребители остаются базовой нагрузкой корабля.
                 nonThrusterPowerDemand += definition.PowerDraw * contribution;
             }
         }
@@ -89,6 +132,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         _cachedPowerOutput = _cachedPropulsionStats.PowerOutput;
         _cachedNonThrusterPowerDemand = ToFiniteFloat(nonThrusterPowerDemand);
         _cachedThrusters = thrusters.ToArray();
+        _cachedActuators = actuators.ToArray();
         _cachedGeometryRevision = revision;
         return _cachedPropulsionStats;
     }
@@ -169,6 +213,28 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     private readonly record struct ShipThruster(Vector3 Direction, Vector3 Position, float MaximumThrust, float PowerDraw);
+}
+
+/// <summary>Состояние исполнительного модуля, установленного на конкретный экземпляр блока.</summary>
+public readonly record struct ShipActuatorInstance(
+    long InstanceId,
+    ShipActuatorRole Role,
+    Vector3 Position,
+    Vector3 ThrustDirection,
+    float MaximumThrust,
+    Vector3 TorqueAxis,
+    float MaximumTorque,
+    float PowerDraw,
+    float HeatOutput,
+    float ResponseTimeSeconds,
+    float MaximumGimbalAngleDegrees,
+    float MaximumAngularMomentum,
+    int Priority)
+{
+    public bool SupportsDirectTranslation =>
+        Role is ShipActuatorRole.MainEngine or ShipActuatorRole.ManeuveringThruster;
+
+    public bool ProducesDirectTorque => MaximumTorque > 0f;
 }
 
 /// <summary>Совокупная сила и момент активных двигателей в локальных осях корпуса.</summary>
