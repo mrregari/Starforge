@@ -962,6 +962,10 @@ public partial class BlockStructure : SceneObject
             }
         }
 
+        int untouchedLegacyCount = _legacySpatialIds.Count - promotedLegacyIds.Count;
+        if (replacements.Count > MaximumSpatialBlockCount - untouchedLegacyCount)
+            return false;
+
         int legacyIdCollisions = _legacySpatialIds.Count(id =>
             incomingIds.Contains(id) && !promotedLegacyIds.Contains(id));
         long nextLegacyId = Math.Max(_nextSpatialInstanceId, incomingIds.Count > 0 ? incomingIds.Max() : 0L);
@@ -1006,7 +1010,8 @@ public partial class BlockStructure : SceneObject
         {
             BlockDefinition? definition = Registry.Find(replacement.Block.Id);
             if (replacement.InstanceId <= 0
-                || _legacySpatialIds.Contains(replacement.InstanceId)
+                || (_legacySpatialIds.Contains(replacement.InstanceId)
+                    && !promotedLegacyIds.Contains(replacement.InstanceId))
                 || !uniqueIds.Add(replacement.InstanceId)
                 || definition is null || definition.IsCore || !definition.CanResize
                 || !replacement.Geometry.IsValid
@@ -1066,7 +1071,11 @@ public partial class BlockStructure : SceneObject
 
         Recalculate();
         if (_connectedSpatialIds.Count == _spatialWorld.Count)
+        {
+            foreach ((long _, int cellIndex, Block _) in promotedMappings)
+                _blockParameters.Remove(cellIndex);
             return true;
+        }
 
         foreach (long addedId in added)
             _spatialWorld.TryRemove(addedId, out _);
@@ -2751,6 +2760,9 @@ public partial class BlockStructure : SceneObject
         foreach (SpatialBlock replacement in replacements)
             if (!replacementIds.Add(replacement.InstanceId))
                 return false;
+        int untouchedCount = _spatialWorld.Count - replacementIds.Count;
+        if (replacements.Count > MaximumSpatialBlockCount - untouchedCount)
+            return false;
 
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock existing in _spatialWorld.Enumerate())
