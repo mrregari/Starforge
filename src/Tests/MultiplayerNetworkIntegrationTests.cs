@@ -166,7 +166,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             movement.Entities!.Single(entity => entity.EntityId == secondEntityId);
         Assert.True(movedSecondTransform.Position.Z < initialSecondTransform.Position.Z);
 
-        // A/D sends lateral thrust through the same authoritative TCP path.
+        // A/D sends lateral thrust through a rotated OBB thruster over the same authoritative TCP path.
         await second.SendAsync(new ClientShipInput(
             NetworkMessageTypes.ShipInput,
             Sequence: 2,
@@ -183,6 +183,25 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         Assert.True(strafedSecondTransform.Position.X > movedSecondTransform.Position.X);
         Assert.Equal(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
+
+        // Space/Ctrl uses the vertically rotated OBB thruster and is also server-authoritative.
+        await second.SendAsync(new ClientShipInput(
+            NetworkMessageTypes.ShipInput,
+            Sequence: 3,
+            new ShipControlState(
+                Throttle: 0f, Pitch: 0f, Yaw: 0f, Roll: 0f, Vertical: 1f)));
+
+        ServerMessage liftMovement = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity =>
+                    entity.EntityId == secondEntityId
+                    && entity.Position.Y > strafedSecondTransform.Position.Y + 0.001f) == true,
+            NetworkTimeout);
+        EntityTransformState liftedSecondTransform =
+            liftMovement.Entities!.Single(entity => entity.EntityId == secondEntityId);
+
+        Assert.True(liftedSecondTransform.Position.Y > strafedSecondTransform.Position.Y);
+        Assert.Equal(strafedSecondTransform.Rotation, liftedSecondTransform.Rotation);
 
         // A logical sector transition changes interest membership, not local Transform.
         await second.SendAsync(new ClientSectorTransition(
@@ -976,11 +995,31 @@ public sealed class MultiplayerNetworkIntegrationTests
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
                 throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
 
-            if (withPropulsionModules
-                && (!ship.PlaceBlockAt(ship.Core.X - 1, ship.Core.Y, ship.Core.Z, "block_engine")
-                    || !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y + 1, ship.Core.Z, "block_reactor")))
+            if (withPropulsionModules)
             {
-                throw new InvalidOperationException("Не удалось установить тестовые двигатель и реактор.");
+                if (!ship.PlaceBlockAt(ship.Core.X - 1, ship.Core.Y, ship.Core.Z, "block_engine")
+                    || !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y + 1, ship.Core.Z, "block_reactor"))
+                {
+                    throw new InvalidOperationException("Не удалось установить продольный двигатель и реактор.");
+                }
+
+                Quaternion sideRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2f);
+                Quaternion liftRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+                var sideThruster = new SpatialBlockPlacement(
+                    registry.Get("block_engine").Id,
+                    new BlockInstanceGeometry(
+                        ship.CellToLocal(ship.Core.X, ship.Core.Y, ship.Core.Z + 1),
+                        BlockDimensions.Unit,
+                        sideRotation));
+                var liftThruster = new SpatialBlockPlacement(
+                    registry.Get("block_engine").Id,
+                    new BlockInstanceGeometry(
+                        ship.CellToLocal(ship.Core.X, ship.Core.Y - 1, ship.Core.Z),
+                        BlockDimensions.Unit,
+                        liftRotation));
+
+                if (!ship.TryPlaceSpatialBlocks([sideThruster, liftThruster], out _))
+                    throw new InvalidOperationException("Не удалось установить боковой и вертикальный OBB-двигатели.");
             }
 
             return ship;
