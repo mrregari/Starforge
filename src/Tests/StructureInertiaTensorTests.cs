@@ -42,6 +42,28 @@ public sealed class StructureInertiaTensorTests
     }
 
     [Fact]
+    public void RotatedTensorTransformsExistingOffDiagonalComponents()
+    {
+        var local = new StructureInertiaTensor(
+            Ixx: 2d,
+            Iyy: 3d,
+            Izz: 4d,
+            Ixy: 0.5d,
+            Ixz: 0.25d,
+            Iyz: -0.75d);
+
+        StructureInertiaTensor rotated = local.Rotated(
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f));
+
+        Assert.Equal(3d, rotated.Ixx, 5);
+        Assert.Equal(2d, rotated.Iyy, 5);
+        Assert.Equal(4d, rotated.Izz, 5);
+        Assert.Equal(-0.5d, rotated.Ixy, 5);
+        Assert.Equal(0.75d, rotated.Ixz, 5);
+        Assert.Equal(-0.25d, rotated.Iyz, 5);
+    }
+
+    [Fact]
     public void ParallelAxisTheoremAddsDiagonalAndOffDiagonalTerms()
     {
         StructureInertiaTensor shifted = StructureInertiaTensor.Zero
