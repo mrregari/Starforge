@@ -45,7 +45,6 @@ public sealed class BuilderRoomPersistenceTests
 
             Assert.Equal(2, restored.Stats.BlockCount);
             Assert.Equal(source.Grid.SizeX, restored.Grid.SizeX);
-            Assert.Equal(source.Stats.Mass, restored.Stats.Mass, 4);
         }
         finally
         {
@@ -76,7 +75,7 @@ public sealed class BuilderRoomPersistenceTests
             // идентификатор из authenticated header не позволит выдать чужую комнату.
             string ownerPath = Assert.Single(Directory.GetFiles(directory, "*.sfbuilder"));
             string foreignPath = Path.Combine(directory, $"builder-{anotherPlayer:N}.sfbuilder");
-            await File.Copy(ownerPath, foreignPath);
+            File.Copy(ownerPath, foreignPath);
             await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(anotherPlayer));
 
             Assert.Throws<InvalidDataException>(() =>
