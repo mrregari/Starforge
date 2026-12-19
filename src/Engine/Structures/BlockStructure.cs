@@ -149,13 +149,23 @@ public partial class BlockStructure : SceneObject
         return instanceId != 0 && _spatialWorld.TryGet(instanceId, out block);
     }
 
-    /// <summary>Находит ближайший свободный OBB-блок; legacy-ячейки исключаются, чтобы не дублировать DDA/adaptive raycast.</summary>
-    public bool RaycastSpatial(Vector3 worldOrigin, Vector3 worldDirection, float reach, out SpatialBlockRaycastHit hit)
+    /// <summary>
+    /// Находит ближайший spatial-блок. Игровые/legacy-потребители по умолчанию исключают grid projection,
+    /// а gridless Builder может включить их, чтобы старые блоки выбирались тем же лучом, что и OBB.
+    /// </summary>
+    public bool RaycastSpatial(
+        Vector3 worldOrigin,
+        Vector3 worldDirection,
+        float reach,
+        out SpatialBlockRaycastHit hit,
+        bool includeLegacy = false)
     {
         hit = default;
         if (!float.IsFinite(reach) || reach < 0f
             || !TryToStructureRay(worldOrigin, worldDirection, out Vector3 origin, out Vector3 direction)
-            || !_spatialWorld.TryRaycast(origin, direction, reach, out hit, _legacySpatialIds))
+            || !_spatialWorld.TryRaycast(
+                origin, direction, reach, out hit,
+                includeLegacy ? null : _legacySpatialIds))
             return false;
 
         Vector3 worldPoint = Vector3.Transform(hit.Position, WorldMatrix);
@@ -175,7 +185,8 @@ public partial class BlockStructure : SceneObject
     public IReadOnlyList<long> GetSpatialConnectedGroup(long rootInstanceId, int maximumCount = MaximumBatchPlacementCount)
     {
         if (maximumCount < 1 || maximumCount > MaximumBatchPlacementCount
-            || !_spatialWorld.TryGet(rootInstanceId, out SpatialBlock root))
+            || !_spatialWorld.TryGet(rootInstanceId, out SpatialBlock root)
+            || IsAdaptiveLegacySpatialBlock(rootInstanceId))
             return [];
 
         var visited = new HashSet<long> { rootInstanceId };
@@ -187,7 +198,7 @@ public partial class BlockStructure : SceneObject
             foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(current.Geometry, SpatialContactTolerance))
             {
                 if (candidate.Block.Id != root.Block.Id
-                    || _legacySpatialIds.Contains(candidate.InstanceId)
+                    || IsAdaptiveLegacySpatialBlock(candidate.InstanceId)
                     || visited.Contains(candidate.InstanceId)
                     || !_spatialWorld.TouchesFace(current, candidate, SpatialContactTolerance))
                     continue;
@@ -1353,6 +1364,10 @@ public partial class BlockStructure : SceneObject
 
         return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
+
+    private bool IsAdaptiveLegacySpatialBlock(long instanceId) =>
+        _legacyCellBySpatialId.TryGetValue(instanceId, out int cellIndex)
+        && _adaptiveBlocks.ContainsKey(cellIndex);
 
     /// <summary>Атомарно добавляет connected-набор spatial-блоков и возвращает присвоенные стабильные ID.</summary>
     public bool TryPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements, out long[] instanceIds)
