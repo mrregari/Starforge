@@ -50,10 +50,10 @@ public sealed class ShipControlSystem : IEntitySystem
 
             ShipControlState input = control.Input;
 
-            // W/S запрашивают продольную силу, A/D — боковую.
+            // W/S запрашивают продольную силу, A/D — боковую, Space/Ctrl — вертикальную.
             // Корабль получает только ту проекцию, которую реально способны создать
             // установленные двигатели с учётом их направления и доступной энергии.
-            Vector3 requestedLocalThrust = new(input.Strafe, 0f, -input.Throttle);
+            Vector3 requestedLocalThrust = new(input.Strafe, input.Vertical, -input.Throttle);
             float inputLengthSquared = requestedLocalThrust.LengthSquared();
             if (inputLengthSquared > 1f)
                 requestedLocalThrust /= MathF.Sqrt(inputLengthSquared);
