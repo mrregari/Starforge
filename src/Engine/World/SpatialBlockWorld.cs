@@ -120,8 +120,14 @@ public sealed class SpatialBlockWorld
     {
         if (block.IsAir || block.Health == 0 || !_blocks.TryGetValue(instanceId, out SpatialBlock current))
             return false;
+        if (!TryGetCellRange(current.Geometry, out CellRange range))
+            throw new InvalidOperationException("Существующая геометрия блока перестала соответствовать spatial index.");
 
-        _blocks[instanceId] = current with { Block = block };
+        SpatialBlock updated = current with { Block = block };
+        if (FindOverlaps(updated, range).Count != 0)
+            return false;
+
+        _blocks[instanceId] = updated;
         return true;
     }
 
@@ -217,6 +223,28 @@ public sealed class SpatialBlockWorld
             _shapeResolver(first.Block.Id), first.Geometry,
             _shapeResolver(second.Block.Id), second.Geometry,
             tolerance);
+
+    /// <summary>Ищет пересечения кандидатов с query-block, используя форму самого запроса.</summary>
+    public IReadOnlyList<SpatialBlock> QueryIntersecting(SpatialBlock query)
+    {
+        if (!IsValidBlock(query))
+            return [];
+
+        (Vector3 min, Vector3 max) = query.Geometry.GetAxisAlignedBounds();
+        if (!IsFinite(min) || !IsFinite(max))
+            return [];
+
+        HashSet<long> candidates = CollectCandidates(min, max);
+        ConvexBlockShape queryShape = _shapeResolver(query.Block.Id);
+        return candidates
+            .Where(id => id != query.InstanceId)
+            .Select(id => _blocks[id])
+            .Where(block => ConvexBlockCollision.Overlaps(
+                queryShape, query.Geometry,
+                _shapeResolver(block.Block.Id), block.Geometry))
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+    }
 
     /// <summary>
     /// Ищет ближайшее пересечение луча с ориентированными блоками. Origin/direction заданы
@@ -428,89 +456,6 @@ public sealed class SpatialBlockWorld
         && !block.Block.IsAir
         && block.Block.Health > 0
         && block.Geometry.IsValid;
-
-    private static bool TryIntersectRay(
-        BlockInstanceGeometry geometry,
-        Vector3 origin,
-        Vector3 direction,
-        float maximumDistance,
-        out float distance,
-        out Vector3 worldNormal)
-    {
-        distance = 0f;
-        worldNormal = Vector3.Zero;
-
-        Vector3 localOrigin = geometry.ToBlockPoint(origin);
-        Vector3 localDirection = Vector3.Transform(
-            direction,
-            Quaternion.Inverse(geometry.Orientation));
-        Vector3 half = geometry.Dimensions.Value * 0.5f;
-
-        bool originInside =
-            MathF.Abs(localOrigin.X) <= half.X
-            && MathF.Abs(localOrigin.Y) <= half.Y
-            && MathF.Abs(localOrigin.Z) <= half.Z;
-        if (originInside)
-            return true;
-
-        float nearDistance = 0f;
-        float farDistance = maximumDistance;
-        Vector3 nearNormal = Vector3.Zero;
-
-        for (int axis = 0; axis < 3; axis++)
-        {
-            float o = GetComponent(localOrigin, axis);
-            float d = GetComponent(localDirection, axis);
-            float h = GetComponent(half, axis);
-
-            if (MathF.Abs(d) < DirectionEpsilon)
-            {
-                if (o < -h || o > h)
-                    return false;
-                continue;
-            }
-
-            float first = (-h - o) / d;
-            float second = (h - o) / d;
-            Vector3 firstNormal = AxisVector(axis, -1f);
-            if (first > second)
-            {
-                (first, second) = (second, first);
-                firstNormal = AxisVector(axis, 1f);
-            }
-
-            if (first > nearDistance)
-            {
-                nearDistance = first;
-                nearNormal = firstNormal;
-            }
-
-            farDistance = MathF.Min(farDistance, second);
-            if (nearDistance > farDistance)
-                return false;
-        }
-
-        if (farDistance < 0f || nearDistance > maximumDistance)
-            return false;
-
-        distance = nearDistance;
-        worldNormal = Vector3.Normalize(Vector3.Transform(nearNormal, geometry.Orientation));
-        return true;
-    }
-
-    private static float GetComponent(Vector3 value, int axis) => axis switch
-    {
-        0 => value.X,
-        1 => value.Y,
-        _ => value.Z
-    };
-
-    private static Vector3 AxisVector(int axis, float sign) => axis switch
-    {
-        0 => new Vector3(sign, 0f, 0f),
-        1 => new Vector3(0f, sign, 0f),
-        _ => new Vector3(0f, 0f, sign)
-    };
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
