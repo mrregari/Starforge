@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Engine;
 using GameShared.Content;
 using Starforge.Server.Networking;
@@ -8,6 +9,24 @@ using GameShared.World;
 
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
+
+string? certificatePath = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH");
+string? certificatePassword = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD");
+X509Certificate2? tlsCertificate = null;
+if (!string.IsNullOrWhiteSpace(certificatePath))
+{
+    tlsCertificate = X509CertificateLoader.LoadPkcs12FromFile(
+        certificatePath,
+        certificatePassword,
+        X509KeyStorageFlags.EphemeralKeySet);
+    if (!tlsCertificate.HasPrivateKey)
+        throw new InvalidOperationException("TLS PFX не содержит закрытый ключ.");
+    Console.WriteLine($"TLS включён. SHA-256 сертификата: {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tlsCertificate.RawData))}");
+}
+else
+{
+    Console.WriteLine("ВНИМАНИЕ: STARFORGE_TLS_CERT_PATH не задан; входящие подключения будут отклоняться.");
+}
 
 FileSectorSnapshotStore? snapshotStore = null;
 if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SectorSaveKey.EnvironmentVariableName)))
@@ -29,7 +48,8 @@ await using var networkServer = new TcpGameServer(
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
-    snapshotStore);
+    snapshotStore,
+    tlsCertificate);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
@@ -59,3 +79,4 @@ while (running)
 }
 
 Console.WriteLine("Сервер остановлен.");
+tlsCertificate?.Dispose();
