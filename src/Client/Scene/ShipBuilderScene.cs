@@ -1451,6 +1451,9 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
         {
+            if (Mode == ClientGameMode.Builder && structure != Ship)
+                continue;
+
             // В верфи все блоки выбираются через единую точную spatial-геометрию.
             // Legacy grid raycast остаётся только для игровых систем старых сохранений.
             if (Mode != ClientGameMode.Builder
