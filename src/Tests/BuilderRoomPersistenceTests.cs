@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Engine.Parameters;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Content;
 using Starforge.Server.World;
 using Xunit;
