@@ -66,6 +66,16 @@ public static class PlayerKeyPairStore
         return Load(path);
     }
 
+    /// <summary>Загружает существующий профильный ключ и никогда не создаёт замену при его потере.</summary>
+    public static ECDsa LoadExisting(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        string fullPath = Path.GetFullPath(path);
+        if (!File.Exists(fullPath))
+            throw new FileNotFoundException("Закрытый ключ профиля отсутствует.", fullPath);
+        return Load(fullPath);
+    }
+
     private static ECDsa Load(string path)
     {
         var info = new FileInfo(path);
