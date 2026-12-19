@@ -2093,18 +2093,15 @@ public sealed class TcpGameServer(
         if (current is null)
             return;
 
-        Console.WriteLine($"Geometry delta broadcast owner={owner.PlayerId} entity={current.EntityId} revision={current.GeometryRevision}");
         lock (_simulationLock)
         {
-            if (!owner.Runtime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
-                return;
-
             foreach (ClientConnection recipient in _clients.Values)
             {
+                // A client is in this ship's interest set only while the entity exists
+                // in its active sector ECS context. This also handles reconnect/runtime
+                // reassignment without relying on ClientConnection.Runtime reference identity.
                 if (ReferenceEquals(recipient, owner)
-                    || !ReferenceEquals(recipient.Runtime, owner.Runtime)
-                    || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
-                    || recipientSector != ownerSector)
+                    || !recipient.Entities.TryGet(current.EntityId, out _))
                     continue;
 
                 if (!recipient.LastSentRemoteShipStates.TryGetValue(current.EntityId, out RemoteShipState? previous))
@@ -2122,7 +2119,6 @@ public sealed class TcpGameServer(
                 }
 
                 RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, current);
-                Console.WriteLine($"Geometry delta recipient={recipient.PlayerId} previous={previous.GeometryRevision} current={current.GeometryRevision} changed={(delta is not null)}");
                 if (delta is null)
                 {
                     recipient.LastSentRemoteShipStates[current.EntityId] = current;
