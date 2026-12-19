@@ -49,20 +49,30 @@ public sealed class PlayerIdentityRegistry
     public PlayerAuthenticationChallenge BeginChallenge(ReadOnlySpan<byte> subjectPublicKeyInfo)
     {
         byte[] publicKey = NormalizePublicKey(subjectPublicKeyInfo);
-        lock (_sync)
+        bool ownershipTransferred = false;
+        try
         {
-            RemoveExpiredChallenges();
-            if (_pending.Count >= MaximumPendingChallenges)
-                throw new InvalidOperationException("Слишком много незавершённых запросов аутентификации.");
+            lock (_sync)
+            {
+                RemoveExpiredChallenges();
+                if (_pending.Count >= MaximumPendingChallenges)
+                    throw new InvalidOperationException("Слишком много незавершённых запросов аутентификации.");
 
-            Guid challengeId;
-            do challengeId = Guid.NewGuid();
-            while (_pending.ContainsKey(challengeId));
+                Guid challengeId;
+                do challengeId = Guid.NewGuid();
+                while (_pending.ContainsKey(challengeId));
 
-            byte[] nonce = RandomNumberGenerator.GetBytes(32);
-            DateTimeOffset expiresAt = _timeProvider.GetUtcNow() + ChallengeLifetime;
-            _pending.Add(challengeId, new PendingChallenge(publicKey, nonce, expiresAt));
-            return new PlayerAuthenticationChallenge(challengeId, Convert.ToBase64String(nonce), expiresAt);
+                byte[] nonce = RandomNumberGenerator.GetBytes(32);
+                DateTimeOffset expiresAt = _timeProvider.GetUtcNow() + ChallengeLifetime;
+                _pending.Add(challengeId, new PendingChallenge(publicKey, nonce, expiresAt));
+                ownershipTransferred = true;
+                return new PlayerAuthenticationChallenge(challengeId, Convert.ToBase64String(nonce), expiresAt);
+            }
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+                CryptographicOperations.ZeroMemory(publicKey);
         }
     }
 
@@ -70,6 +80,22 @@ public sealed class PlayerIdentityRegistry
     /// Проверяет подпись challenge и только после успеха создаёт/возвращает постоянный PlayerId.
     /// Challenge сгорает при первой попытке завершения, в том числе при неверной подписи.
     /// </summary>
+    /// <summary>Отменяет challenge при закрытии TCP-соединения до получения доказательства.</summary>
+    public bool CancelChallenge(Guid challengeId)
+    {
+        if (challengeId == Guid.Empty)
+            return false;
+
+        lock (_sync)
+        {
+            if (!_pending.Remove(challengeId, out PendingChallenge? pending))
+                return false;
+
+            Zero(pending);
+            return true;
+        }
+    }
+
     public PlayerIdentity CompleteChallenge(Guid challengeId, ReadOnlySpan<byte> signature)
     {
         PendingChallenge pending;
