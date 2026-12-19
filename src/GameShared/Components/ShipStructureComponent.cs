@@ -229,7 +229,13 @@ public readonly record struct ShipActuatorInstance(
     float ResponseTimeSeconds,
     float MaximumGimbalAngleDegrees,
     float MaximumAngularMomentum,
-    int Priority);
+    int Priority)
+{
+    public bool SupportsDirectTranslation =>
+        Role is ShipActuatorRole.MainEngine or ShipActuatorRole.ManeuveringThruster;
+
+    public bool ProducesDirectTorque => MaximumTorque > 0f;
+}
 
 /// <summary>Совокупная сила и момент активных двигателей в локальных осях корпуса.</summary>
 public readonly record struct ShipThrustWrench(Vector3 Force, Vector3 Torque)
