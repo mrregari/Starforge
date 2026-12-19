@@ -1,0 +1,19 @@
+id: block_brake_thruster
+parent: base_ship_block
+name: Тормозной двигатель
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "14"
+      color: "0.28,0.76,0.78"
+      sortOrder: "25"
+  - type: shipActuator
+    properties:
+      role: "BrakeThruster"
+      maxThrust: "60"
+      powerDraw: "9"
+      thrustDirection: "0,0,1"
+      heatOutput: "2.5"
+      responseTimeSeconds: "0.08"
+      priority: "5"

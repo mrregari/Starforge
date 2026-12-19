@@ -1,0 +1,20 @@
+id: block_reaction_wheel
+parent: base_ship_block
+name: Маховик ориентации
+components:
+  - type: shipBlock
+    properties:
+      mass: "2"
+      maxHealth: "18"
+      color: "0.56,0.76,0.92"
+      sortOrder: "26"
+  - type: shipActuator
+    properties:
+      role: "ReactionWheel"
+      maxTorque: "25"
+      torqueDirection: "0,1,0"
+      maxAngularMomentum: "140"
+      powerDraw: "7"
+      heatOutput: "1.5"
+      responseTimeSeconds: "0.04"
+      priority: "15"

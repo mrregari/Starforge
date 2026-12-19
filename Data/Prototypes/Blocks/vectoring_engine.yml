@@ -1,0 +1,20 @@
+id: block_vectoring_engine
+parent: base_ship_block
+name: Векторный двигатель
+components:
+  - type: shipBlock
+    properties:
+      mass: "2.4"
+      maxHealth: "22"
+      color: "0.92,0.62,0.25"
+      sortOrder: "24"
+  - type: shipActuator
+    properties:
+      role: "VectoringEngine"
+      maxThrust: "90"
+      powerDraw: "18"
+      thrustDirection: "0,0,-1"
+      maxGimbalAngleDegrees: "18"
+      heatOutput: "4.5"
+      responseTimeSeconds: "0.16"
+      priority: "40"

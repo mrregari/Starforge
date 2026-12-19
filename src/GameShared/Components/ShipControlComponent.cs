@@ -21,7 +21,8 @@ public readonly record struct ShipControlState(
     float Yaw,
     float Roll,
     float Strafe = 0f,
-    float Vertical = 0f)
+    float Vertical = 0f,
+    float Brake = 0f)
 {
     public static ShipControlState Neutral => default;
 
@@ -31,7 +32,10 @@ public readonly record struct ShipControlState(
         && IsAxisValid(Yaw)
         && IsAxisValid(Roll)
         && IsAxisValid(Strafe)
-        && IsAxisValid(Vertical);
+        && IsAxisValid(Vertical)
+        && float.IsFinite(Brake)
+        && Brake >= 0f
+        && Brake <= 1f;
 
     private static bool IsAxisValid(float value) =>
         float.IsFinite(value) && value >= -1f && value <= 1f;
