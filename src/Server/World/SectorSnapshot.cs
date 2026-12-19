@@ -86,6 +86,30 @@ public static class SectorSnapshotService
     public const int FourthVersion = 4;
     public const int CurrentVersion = 5;
 
+    /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
+    public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
+        CaptureStructure(structure ?? throw new ArgumentNullException(nameof(structure)));
+
+    /// <summary>Проверяет структуру Builder-снимка без привязки к конкретному реестру блоков.</summary>
+    public static void ValidateBuilderRoomStructure(ShipStructureSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ValidateStructure(snapshot, 0, CurrentVersion);
+    }
+
+    /// <summary>Проверяет прототипы и восстанавливает Builder-структуру из полного снимка.</summary>
+    public static BlockStructure RestoreBuilderRoom(
+        ShipStructureSnapshot snapshot,
+        BlockRegistry registry,
+        string name)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ValidateStructureAgainstRegistry(snapshot, registry, CurrentVersion);
+        return RestoreStructure(snapshot, registry, name);
+    }
+
     public static SectorSnapshot Capture(SectorRuntime runtime)
     {
         ArgumentNullException.ThrowIfNull(runtime);
