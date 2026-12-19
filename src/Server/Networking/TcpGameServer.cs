@@ -1304,7 +1304,7 @@ public sealed class TcpGameServer(
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
         if (accepted && !sender.IsBuilderMode && command.Type == NetworkMessageTypes.DamageBlock)
-            BroadcastRemoteShipGeometryDelta(sender);
+            BroadcastRemoteShipGeometry(sender);
     }
 
     private async Task ProcessBatchCommandAsync(
@@ -2021,14 +2021,35 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
-                recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
-                recipient.EntityRevision++;
-                var update = new ServerMessage(
-                    NetworkMessageTypes.EntityDelta,
-                    EntityRevision: recipient.EntityRevision,
-                    Entities: Array.Empty<EntityTransformState>(),
-                    RemovedEntityIds: Array.Empty<long>(),
-                    RemoteShips: [snapshot]);
+                ServerMessage update;
+                if (recipient.LastSentRemoteShipStates.TryGetValue(snapshot.EntityId, out RemoteShipState? previous))
+                {
+                    RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, snapshot);
+                    if (delta is null)
+                    {
+                        recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                        continue;
+                    }
+
+                    snapshot = snapshot with { GeometryRevision = delta.GeometryRevision };
+                    recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                    update = new ServerMessage(
+                        NetworkMessageTypes.EntityDelta,
+                        EntityRevision: ++recipient.EntityRevision,
+                        Entities: Array.Empty<EntityTransformState>(),
+                        RemovedEntityIds: Array.Empty<long>(),
+                        RemoteShipDeltas: [delta]);
+                }
+                else
+                {
+                    recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                    update = new ServerMessage(
+                        NetworkMessageTypes.EntityDelta,
+                        EntityRevision: ++recipient.EntityRevision,
+                        Entities: Array.Empty<EntityTransformState>(),
+                        RemovedEntityIds: Array.Empty<long>(),
+                        RemoteShips: [snapshot]);
+                }
                 if (!recipient.TryQueueSend(update))
                 {
                     Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
@@ -2082,64 +2103,6 @@ public sealed class TcpGameServer(
             blockChanges.OrderBy(block => block.Z).ThenBy(block => block.Y).ThenBy(block => block.X).ToArray(),
             spatialChanges,
             removedSpatialIds);
-    }
-
-    private void BroadcastRemoteShipGeometryDelta(ClientConnection owner)
-    {
-        if (!owner.Entities.TryGet(owner.ControlledEntityId, out Entity? ship) || ship is null)
-            return;
-
-        RemoteShipState? current = TryCreateRemoteShipSnapshot(ship);
-        if (current is null)
-            return;
-
-        lock (_simulationLock)
-        {
-            foreach (ClientConnection recipient in _clients.Values)
-            {
-                // A client is in this ship's interest set only while the entity exists
-                // in its active sector ECS context. This also handles reconnect/runtime
-                // reassignment without relying on ClientConnection.Runtime reference identity.
-                if (ReferenceEquals(recipient, owner)
-                    || !recipient.Entities.TryGet(current.EntityId, out _))
-                    continue;
-
-                if (!recipient.LastSentRemoteShipStates.TryGetValue(current.EntityId, out RemoteShipState? previous))
-                {
-                    recipient.LastSentRemoteShipStates[current.EntityId] = current;
-                    recipient.EntityRevision++;
-                    if (!recipient.TryQueueSend(new ServerMessage(
-                        NetworkMessageTypes.EntityDelta,
-                        EntityRevision: recipient.EntityRevision,
-                        Entities: Array.Empty<EntityTransformState>(),
-                        RemovedEntityIds: Array.Empty<long>(),
-                        RemoteShips: [current])))
-                        recipient.Dispose();
-                    continue;
-                }
-
-                RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, current);
-                if (delta is null)
-                {
-                    recipient.LastSentRemoteShipStates[current.EntityId] = current;
-                    continue;
-                }
-
-                current = current with { GeometryRevision = delta.GeometryRevision };
-                recipient.LastSentRemoteShipStates[current.EntityId] = current;
-                recipient.EntityRevision++;
-                if (!recipient.TryQueueSend(new ServerMessage(
-                    NetworkMessageTypes.EntityDelta,
-                    EntityRevision: recipient.EntityRevision,
-                    Entities: Array.Empty<EntityTransformState>(),
-                    RemovedEntityIds: Array.Empty<long>(),
-                    RemoteShipDeltas: [delta])))
-                {
-                    Console.WriteLine("Очередь клиента переполнена при передаче delta геометрии корабля.");
-                    recipient.Dispose();
-                }
-            }
-        }
     }
 
     private RemoteShipState[] CreateRemoteShipSnapshots(
