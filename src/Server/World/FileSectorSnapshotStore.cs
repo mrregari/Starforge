@@ -26,7 +26,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
     private readonly object _keyLock = new();
     private readonly byte[] _key;
     private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _saveLocks = new();
-    private readonly ConcurrentDictionary<SectorId, long> _latestSavedAtUtcTicks = new();
+    private readonly ConcurrentDictionary<SectorId, long> _latestSavedAtUtcMilliseconds = new();
     private bool _disposed;
 
     public FileSectorSnapshotStore(string rootDirectory, byte[] encryptionKey)
@@ -65,20 +65,20 @@ public sealed class FileSectorSnapshotStore : IDisposable
         await saveLock.WaitAsync(cancellationToken);
         try
         {
-            long savedAtTicks = snapshot.SavedAtUtc.UtcDateTime.Ticks;
-            if (!_latestSavedAtUtcTicks.TryGetValue(snapshot.SectorId, out long latestSavedAtTicks))
+            long savedAtMilliseconds = snapshot.SavedAtUtc.ToUnixTimeMilliseconds();
+            if (!_latestSavedAtUtcMilliseconds.TryGetValue(snapshot.SectorId, out long latestSavedAtMilliseconds))
             {
                 // На первом сохранении в процессе учитываем файл, оставшийся от предыдущего запуска.
                 SectorSnapshot? persisted = await LoadAsync(snapshot.SectorId, cancellationToken);
                 if (persisted is not null)
                 {
-                    latestSavedAtTicks = persisted.SavedAtUtc.UtcDateTime.Ticks;
-                    _latestSavedAtUtcTicks[snapshot.SectorId] = latestSavedAtTicks;
+                    latestSavedAtMilliseconds = persisted.SavedAtUtc.ToUnixTimeMilliseconds();
+                    _latestSavedAtUtcMilliseconds[snapshot.SectorId] = latestSavedAtMilliseconds;
                 }
             }
 
-            if (_latestSavedAtUtcTicks.TryGetValue(snapshot.SectorId, out latestSavedAtTicks)
-                && savedAtTicks < latestSavedAtTicks)
+            if (_latestSavedAtUtcMilliseconds.TryGetValue(snapshot.SectorId, out latestSavedAtMilliseconds)
+                && savedAtMilliseconds < latestSavedAtMilliseconds)
             {
                 return;
             }
@@ -102,7 +102,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
                     }
 
                     File.Move(temporary, destination, overwrite: true);
-                    _latestSavedAtUtcTicks[snapshot.SectorId] = savedAtTicks;
+                    _latestSavedAtUtcMilliseconds[snapshot.SectorId] = savedAtMilliseconds;
                 }
                 finally
                 {
@@ -167,7 +167,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
             if (existed)
                 File.Delete(path);
 
-            _latestSavedAtUtcTicks.TryRemove(sectorId, out _);
+            _latestSavedAtUtcMilliseconds.TryRemove(sectorId, out _);
             return existed;
         }
         finally
@@ -187,7 +187,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
             foreach (SemaphoreSlim saveLock in _saveLocks.Values)
                 saveLock.Dispose();
             _saveLocks.Clear();
-            _latestSavedAtUtcTicks.Clear();
+            _latestSavedAtUtcMilliseconds.Clear();
             _disposed = true;
         }
     }
