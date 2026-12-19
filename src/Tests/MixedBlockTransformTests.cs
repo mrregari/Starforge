@@ -1,131 +1,154 @@
 using System.Numerics;
+using Engine.Prototypes;
 using Engine.Structures;
 using GameShared.Content;
+using GameShared.Systems;
 using Xunit;
 
 namespace Starforge.Tests;
 
 public sealed class MixedBlockTransformTests
 {
-    private static readonly (int X, int Y, int Z) LegacyCell = (9, 6, 15);
+    private static readonly (int X, int Y, int Z) LegacyCell = (1, 2, 2);
 
-    private static BlockStructure CreateShip(out long[] spatialIds, bool addMoveObstacle = false)
+    private static BlockStructure CreateStructure(out long selectedSpatialId, bool addMoveObstacle = false)
     {
-        BlockRegistry registry = ContentLoader.Load().Blocks;
-        BlockStructure ship = StarterShipFactory.Create(registry);
-        ushort hullId = registry.Get("block_hull").Id;
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+                  canResize: "false"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            name: Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  canResize: "true"
+            """);
+
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        var structure = new BlockStructure("mixed-transform-test", 5, 5, 5, registry);
+        ushort hullId = registry.Get("hull").Id;
+
+        // Core (2,2,2) -> support (2,3,2) -> moved legacy cell (1,2,2).
+        Assert.True(structure.TryPlaceBlocks(
+        [
+            (1, 2, 2, hullId),
+            (2, 3, 2, hullId)
+        ]));
 
         var placements = new List<SpatialBlockPlacement>
         {
             new(
                 hullId,
                 new BlockInstanceGeometry(
-                    new Vector3(-1f, 1f, 0f),
+                    new Vector3(-1f, 0f, 1f),
                     new BlockDimensions(Vector3.One),
                     Quaternion.Identity))
         };
 
         if (addMoveObstacle)
         {
-            // Touches the selected OBB, remains connected through it, but occupies
-            // the selected OBB's destination after a one-cell move along -X.
+            // The blocker touches the selected OBB, so it remains connected. It is
+            // exactly where that selected OBB would land after the shared +Y move.
             placements.Add(new SpatialBlockPlacement(
                 hullId,
                 new BlockInstanceGeometry(
-                    new Vector3(-2f, 1f, 0f),
+                    new Vector3(-1f, 1f, 1f),
                     new BlockDimensions(Vector3.One),
                     Quaternion.Identity)));
         }
 
-        Assert.True(ship.TryPlaceSpatialBlocks(placements, out spatialIds));
-        return ship;
+        Assert.True(structure.TryPlaceSpatialBlocks(placements, out long[] ids));
+        selectedSpatialId = ids[0];
+        return structure;
     }
 
     [Fact]
     public void MixedMove_UpdatesGridAndObbInOneUndoableTransaction()
     {
-        BlockStructure ship = CreateShip(out long[] spatialIds);
-        long selectedSpatialId = Assert.Single(spatialIds);
+        BlockStructure structure = CreateStructure(out long spatialId);
 
-        Assert.True(ship.CanMoveMixedBlocks(
-            [LegacyCell], [selectedSpatialId], -1, 0, 0));
-        Assert.True(ship.TryMoveMixedBlocks(
-            [LegacyCell], [selectedSpatialId], -1, 0, 0));
+        Assert.True(structure.CanMoveMixedBlocks([LegacyCell], [spatialId], 0, 1, 0));
+        Assert.True(structure.TryMoveMixedBlocks([LegacyCell], [spatialId], 0, 1, 0));
 
-        Assert.True(ship.Grid.GetBlock(9, 6, 15).IsAir);
-        Assert.False(ship.Grid.GetBlock(8, 6, 15).IsAir);
-        Assert.True(ship.TryGetLegacySpatialBlock(8, 6, 15, out SpatialBlock movedLegacy));
-        Assert.Equal(new Vector3(-2f, 0f, 0f), movedLegacy.Geometry.Center);
+        Assert.True(structure.Grid.GetBlock(1, 2, 2).IsAir);
+        Assert.False(structure.Grid.GetBlock(1, 3, 2).IsAir);
+        Assert.True(structure.TryGetLegacySpatialBlock(1, 3, 2, out SpatialBlock movedLegacy));
+        Assert.Equal(new Vector3(-1f, 1f, 0f), movedLegacy.Geometry.Center);
 
-        SpatialBlock movedSpatial = Assert.Single(ship.SpatialBlocks);
-        Assert.Equal(selectedSpatialId, movedSpatial.InstanceId);
-        Assert.Equal(new Vector3(-2f, 1f, 0f), movedSpatial.Geometry.Center);
-        Assert.Equal(0, ship.Stats.DisconnectedCount);
+        SpatialBlock movedSpatial = Assert.Single(
+            structure.SpatialBlocks, block => block.InstanceId == spatialId);
+        Assert.Equal(new Vector3(-1f, 1f, 1f), movedSpatial.Geometry.Center);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
 
         // A single Undo must restore both geometries, not just one half of the group.
-        Assert.True(ship.UndoBuilderEdit());
-        Assert.False(ship.Grid.GetBlock(9, 6, 15).IsAir);
-        Assert.True(ship.Grid.GetBlock(8, 6, 15).IsAir);
-        SpatialBlock restoredSpatial = Assert.Single(ship.SpatialBlocks);
-        Assert.Equal(selectedSpatialId, restoredSpatial.InstanceId);
-        Assert.Equal(new Vector3(-1f, 1f, 0f), restoredSpatial.Geometry.Center);
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(1, 2, 2).IsAir);
+        Assert.True(structure.Grid.GetBlock(1, 3, 2).IsAir);
+        SpatialBlock restored = Assert.Single(
+            structure.SpatialBlocks, block => block.InstanceId == spatialId);
+        Assert.Equal(new Vector3(-1f, 0f, 1f), restored.Geometry.Center);
     }
 
     [Fact]
     public void MixedMove_RejectsObbCollisionAndRollsBackGridHalf()
     {
-        BlockStructure ship = CreateShip(out long[] spatialIds, addMoveObstacle: true);
-        long selectedSpatialId = spatialIds[0];
+        BlockStructure structure = CreateStructure(out long spatialId, addMoveObstacle: true);
 
-        // The legacy destination is valid by itself and the OBB movement is valid
-        // by itself, but the moved OBB would overlap the stationary OBB. The mixed
-        // validator must reject the final state without committing the grid move.
-        Assert.False(ship.CanMoveMixedBlocks(
-            [LegacyCell], [selectedSpatialId], -1, 0, 0));
-        Assert.False(ship.TryMoveMixedBlocks(
-            [LegacyCell], [selectedSpatialId], -1, 0, 0));
+        Assert.False(structure.CanMoveMixedBlocks([LegacyCell], [spatialId], 0, 1, 0));
+        Assert.False(structure.TryMoveMixedBlocks([LegacyCell], [spatialId], 0, 1, 0));
 
-        Assert.False(ship.Grid.GetBlock(9, 6, 15).IsAir);
-        Assert.True(ship.Grid.GetBlock(8, 6, 15).IsAir);
+        Assert.False(structure.Grid.GetBlock(1, 2, 2).IsAir);
+        Assert.True(structure.Grid.GetBlock(1, 3, 2).IsAir);
         Assert.Equal(
-            new Vector3(-1f, 1f, 0f),
-            ship.SpatialBlocks.Single(block => block.InstanceId == selectedSpatialId).Geometry.Center);
-        Assert.Equal(2, ship.SpatialBlocks.Count);
-        Assert.Equal(0, ship.Stats.DisconnectedCount);
+            new Vector3(-1f, 0f, 1f),
+            structure.SpatialBlocks.Single(block => block.InstanceId == spatialId).Geometry.Center);
+        Assert.Equal(2, structure.SpatialBlocks.Count);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
     }
 
     [Fact]
-    public void MixedRotation_UsesLegacyPivotAndRotatesObbAroundSameWorldPoint()
+    public void MixedRotation_UsesLegacyPivotAndRotatesObbAroundSameLocalPoint()
     {
-        BlockStructure ship = CreateShip(out long[] spatialIds);
-        long selectedSpatialId = Assert.Single(spatialIds);
+        BlockStructure structure = CreateStructure(out long spatialId);
 
-        Assert.True(ship.CanRotateMixedBlocks(
-            [LegacyCell], [selectedSpatialId], LegacyCell, BlockRotationAxis.Z, 1));
-        Assert.True(ship.TryRotateMixedBlocks(
-            [LegacyCell], [selectedSpatialId], LegacyCell, BlockRotationAxis.Z, 1));
+        Assert.True(structure.CanRotateMixedBlocks(
+            [LegacyCell], [spatialId], LegacyCell, BlockRotationAxis.X, 1));
+        Assert.True(structure.TryRotateMixedBlocks(
+            [LegacyCell], [spatialId], LegacyCell, BlockRotationAxis.X, 1));
 
-        Assert.False(ship.Grid.GetBlock(9, 6, 15).IsAir);
-        SpatialBlock rotated = Assert.Single(ship.SpatialBlocks);
-        Assert.Equal(selectedSpatialId, rotated.InstanceId);
-        Assert.Equal(new Vector3(-2f, 0f, 0f), rotated.Geometry.Center);
-        Assert.Equal(0, ship.Stats.DisconnectedCount);
+        Assert.False(structure.Grid.GetBlock(1, 2, 2).IsAir);
+        SpatialBlock rotated = Assert.Single(
+            structure.SpatialBlocks, block => block.InstanceId == spatialId);
+        Assert.Equal(new Vector3(-1f, -1f, 0f), rotated.Geometry.Center);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
 
-        Assert.True(ship.UndoBuilderEdit());
-        SpatialBlock restored = Assert.Single(ship.SpatialBlocks);
-        Assert.Equal(new Vector3(-1f, 1f, 0f), restored.Geometry.Center);
+        Assert.True(structure.UndoBuilderEdit());
+        SpatialBlock restored = Assert.Single(
+            structure.SpatialBlocks, block => block.InstanceId == spatialId);
+        Assert.Equal(new Vector3(-1f, 0f, 1f), restored.Geometry.Center);
     }
 
     [Fact]
     public void MixedTransforms_RejectIncompleteOrDuplicateSelections()
     {
-        BlockStructure ship = CreateShip(out long[] spatialIds);
-        long selectedSpatialId = Assert.Single(spatialIds);
+        BlockStructure structure = CreateStructure(out long spatialId);
 
-        Assert.False(ship.TryMoveMixedBlocks([LegacyCell], [], -1, 0, 0));
-        Assert.False(ship.TryMoveMixedBlocks([LegacyCell, LegacyCell], [selectedSpatialId], -1, 0, 0));
-        Assert.False(ship.TryMoveMixedBlocks([LegacyCell], [selectedSpatialId, selectedSpatialId], -1, 0, 0));
-        Assert.False(ship.TryRotateMixedBlocks(
-            [LegacyCell], [selectedSpatialId], (8, 6, 15), BlockRotationAxis.Z, 1));
+        Assert.False(structure.TryMoveMixedBlocks([LegacyCell], [], 0, 1, 0));
+        Assert.False(structure.TryMoveMixedBlocks([LegacyCell, LegacyCell], [spatialId], 0, 1, 0));
+        Assert.False(structure.TryMoveMixedBlocks([LegacyCell], [spatialId, spatialId], 0, 1, 0));
+        Assert.False(structure.TryRotateMixedBlocks(
+            [LegacyCell], [spatialId], (0, 2, 2), BlockRotationAxis.X, 1));
     }
 }
