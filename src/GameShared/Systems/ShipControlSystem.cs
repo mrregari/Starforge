@@ -86,16 +86,31 @@ public sealed class ShipControlSystem : IEntitySystem
             Vector3 localAngularAcceleration;
             if (shipStructure is not null)
             {
-                if (!shipStructure.Structure.Stats.InertiaTensor.TrySolve(
-                    localTorque,
-                    out localAngularAcceleration))
+                // Inertia tensor хранится в локальных осях корпуса, а PhysicsComponent
+                // хранит угловую скорость в мировых. Возвращаем omega в body space.
+                Vector3 localAngularVelocity = Vector3.Transform(
+                    physics.AngularVelocity,
+                    Quaternion.Inverse(transform.Rotation));
+                var inertia = shipStructure.Structure.Stats.InertiaTensor;
+
+                if (inertia.TryMultiply(localAngularVelocity, out Vector3 angularMomentum))
                 {
-                    // Нулевой/вырожденный тензор не должен создавать бесконечное ускорение.
+                    // Уравнение Эйлера твёрдого тела:
+                    // torque = I * alpha + omega x (I * omega).
+                    Vector3 gyroscopicTorque = Vector3.Cross(localAngularVelocity, angularMomentum);
+                    Vector3 effectiveTorque = localTorque - gyroscopicTorque;
+                    if (!inertia.TrySolve(effectiveTorque, out localAngularAcceleration))
+                        localAngularAcceleration = Vector3.Zero;
+                }
+                else
+                {
+                    // Некорректные mass properties не должны разгонять корабль.
                     localAngularAcceleration = Vector3.Zero;
                 }
             }
             else
             {
+                // Старый scalar fallback для ECS-сущностей без физической блочной структуры.
                 localAngularAcceleration = localTorque / physics.Mass;
             }
 
