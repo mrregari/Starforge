@@ -659,11 +659,17 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.RemoteShipSnapshot)
             {
-                ApplyRemoteShipSnapshots(message.RemoteShips);
                 if (message.RemoteShips is not null)
                 {
                     foreach (RemoteShipState snapshot in message.RemoteShips)
+                    {
+                        // A recovery response can arrive after this entity left the interest set.
+                        // Do not resurrect geometry for an entity that is no longer tracked.
+                        if (_networkEntities.ContainsKey(snapshot.EntityId))
+                            ApplyRemoteShipSnapshots([snapshot]);
+
                         _remoteShipSnapshotRequests.Remove(snapshot.EntityId);
+                    }
                 }
                 continue;
             }
