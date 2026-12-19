@@ -44,8 +44,10 @@ Keep the PFX, private key and password out of the repository and logs. Back up t
 
 ## Current implementation boundary
 
-`PlayerIdentityRegistry` currently implements:
-- TLS 1.2/1.3 transport on the server and client; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
+The current server/client networking layer implements:
+- TLS 1.2/1.3 transport; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
+
+`PlayerIdentityRegistry` implements:
 - ECDSA P-256 public-key validation;
 - challenge generation, expiry and one-time consumption;
 - signature verification using SHA-256 and fixed-width IEEE P1363 signatures;
