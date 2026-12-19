@@ -1,3 +1,21 @@
 bin/
 obj/
 *.patch
+
+# Локальные данные и криптографические материалы Starforge никогда не коммитятся.
+/data/
+/**/data/
+/secrets/
+/**/secrets/
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pk8
+*.pem
+*.key
+*.sfsave
+*.sfbuilder
+server-identity.bin
+server-pins.json

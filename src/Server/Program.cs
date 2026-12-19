@@ -1,61 +1,75 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Engine;
 using GameShared.Content;
-using Starforge.Server.Networking;
-using Starforge.Server.World;
-using Starforge.Server.Security;
+using GameShared.Networking;
 using GameShared.World;
+using Starforge.Server.Networking;
+using Starforge.Server.Security;
+using Starforge.Server.World;
 
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
 
-string? certificatePath = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH");
-string? certificatePassword = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD");
-X509Certificate2? tlsCertificate = null;
-if (!string.IsNullOrWhiteSpace(certificatePath))
-{
-    tlsCertificate = X509CertificateLoader.LoadPkcs12FromFile(
-        certificatePath,
-        certificatePassword,
-        X509KeyStorageFlags.EphemeralKeySet);
-    if (!tlsCertificate.HasPrivateKey)
-        throw new InvalidOperationException("TLS PFX не содержит закрытый ключ.");
-    Console.WriteLine($"TLS включён. SHA-256 сертификата: {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tlsCertificate.RawData))}");
-}
-else
-{
-    Console.WriteLine("ВНИМАНИЕ: STARFORGE_TLS_CERT_PATH не задан; входящие подключения будут отклоняться.");
-}
+string? configuredDataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR");
+string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
+    ? GetDefaultDataDirectory()
+    : Path.GetFullPath(configuredDataDirectory);
+Directory.CreateDirectory(dataDirectory);
+Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-string dataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR")
-    ?? Path.Combine(AppContext.BaseDirectory, "data");
+// Старый PFX можно перенести без смены сертификата. После первого запуска эти две
+// переменные больше не требуются: сертификат и закрытый ключ сохраняются локально.
+string? legacyCertificatePath = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH");
+string? legacyCertificatePassword = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD");
+using X509Certificate2 tlsCertificate = TlsServerCertificateStore.LoadOrCreate(
+    dataDirectory,
+    legacyCertificatePath,
+    legacyCertificatePassword);
+string tlsFingerprint = CertificatePin.Compute(tlsCertificate);
+Console.WriteLine($"TLS включён автоматически. SHA-256 отпечаток для первого доверия: {tlsFingerprint}");
+
 string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
     ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
 var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
 Console.WriteLine($"Реестр PlayerId: {identityRegistryPath}");
 
-FileSectorSnapshotStore? snapshotStore = null;
-if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SectorSaveKey.EnvironmentVariableName)))
+// Ключи независимы. Старые переменные окружения при первом запуске переносятся
+// в закрытый каталог keys; если сохранения существуют без ключа, запуск прекращается.
+var secretStore = new ServerSecretStore(dataDirectory);
+string sectorDirectory = Path.Combine(dataDirectory, "sectors");
+string builderDirectory = Path.Combine(dataDirectory, "builders");
+
+byte[] worldSaveKey = secretStore.LoadOrCreateKey(
+    "world-save.key",
+    SectorSaveKey.EnvironmentVariableName,
+    "секторов",
+    ServerSecretStore.HasEncryptedFiles(sectorDirectory, "*.sfsave"));
+FileSectorSnapshotStore snapshotStore;
+try
 {
-    snapshotStore = FileSectorSnapshotStore.FromEnvironment(
-        Path.Combine(dataDirectory, "sectors"));
+    snapshotStore = new FileSectorSnapshotStore(sectorDirectory, worldSaveKey);
 }
-else
+finally
 {
-    Console.WriteLine($"Для persistence задайте {SectorSaveKey.EnvironmentVariableName} (32 байта в Base64).");
+    CryptographicOperations.ZeroMemory(worldSaveKey);
 }
 
-FileBuilderRoomStore? builderRoomStore = null;
-if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(FileBuilderRoomStore.EnvironmentVariableName)))
+byte[] builderSaveKey = secretStore.LoadOrCreateKey(
+    "builder-save.key",
+    FileBuilderRoomStore.EnvironmentVariableName,
+    "личных Builder-комнат",
+    ServerSecretStore.HasEncryptedFiles(builderDirectory, "*.sfbuilder"));
+FileBuilderRoomStore builderRoomStore;
+try
 {
-    builderRoomStore = FileBuilderRoomStore.FromEnvironment(
-        Path.Combine(dataDirectory, "builders"));
+    builderRoomStore = new FileBuilderRoomStore(builderDirectory, builderSaveKey);
 }
-else
+finally
 {
-    Console.WriteLine($"Для приватных Builder-сохранений задайте {FileBuilderRoomStore.EnvironmentVariableName} (32 байта в Base64).");
+    CryptographicOperations.ZeroMemory(builderSaveKey);
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
@@ -99,4 +113,48 @@ while (running)
 
 Console.WriteLine("Сервер остановлен.");
 await networkServer.DisposeAsync();
-tlsCertificate?.Dispose();
+snapshotStore.Dispose();
+builderRoomStore.Dispose();
+
+static string GetDefaultDataDirectory()
+{
+    string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    if (string.IsNullOrWhiteSpace(localData))
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(profile))
+            throw new InvalidOperationException("Не удалось определить пользовательский каталог для данных Starforge.");
+        localData = Path.Combine(profile, ".local", "share");
+    }
+
+    string target = Path.Combine(localData, "Starforge", "Server");
+    string legacy = Path.Combine(AppContext.BaseDirectory, "data");
+
+    // Старые версии сохраняли мир в data рядом с исполняемым файлом.
+    // Переносим этот каталог целиком, не перезаписывая данные и ключи.
+    if (Directory.Exists(legacy) && !string.Equals(
+        Path.GetFullPath(legacy), Path.GetFullPath(target), StringComparison.Ordinal))
+    {
+        bool legacyHasData = Directory.EnumerateFileSystemEntries(legacy).Any();
+        bool targetExists = Directory.Exists(target);
+        bool targetHasData = targetExists && Directory.EnumerateFileSystemEntries(target).Any();
+
+        if (legacyHasData && !targetHasData)
+        {
+            if (targetExists)
+                Directory.Delete(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            Directory.Move(legacy, target);
+            Console.WriteLine($"Старый каталог данных перенесён: {legacy} -> {target}");
+        }
+        else if (legacyHasData && targetHasData)
+        {
+            throw new InvalidOperationException(
+                $"Найдены два непустых каталога данных Starforge: «{legacy}» и «{target}». " +
+                "Сервер остановлен, чтобы не выбрать один мир/набор ключей автоматически. " +
+                "Укажите нужный каталог через STARFORGE_DATA_DIR или объедините данные вручную.");
+        }
+    }
+
+    return target;
+}
