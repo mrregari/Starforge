@@ -627,6 +627,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.RotateMixedBlocks)
+                {
+                    ClientMixedBlockRotateCommand? mixedRotate =
+                        JsonSerializer.Deserialize<ClientMixedBlockRotateCommand>(line, JsonOptions);
+                    if (mixedRotate is null)
+                        break;
+
+                    await ProcessMixedRotateCommandAsync(connection, mixedRotate, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.RotateBlocks)
                 {
                     ClientBlockRotateCommand? rotate = JsonSerializer.Deserialize<ClientBlockRotateCommand>(line, JsonOptions);
@@ -1465,6 +1476,50 @@ public sealed class TcpGameServer(
             if (sender.IsBuilderMode)
                 accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
         }
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMixedRotateCommandAsync(
+        ClientConnection sender,
+        ClientMixedBlockRotateCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Смешанный поворот доступен только в строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode && command.IsValid
+                && command.LegacySources is not null
+                && command.SpatialInstanceIds is not null)
+            {
+                var legacySources = command.LegacySources
+                    .Select(cell => (cell.X, cell.Y, cell.Z))
+                    .ToArray();
+                var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
+                accepted = sender.BuilderWorld.TryRotateMixedBlocks(
+                    legacySources,
+                    command.SpatialInstanceIds,
+                    pivot,
+                    command.Axis,
+                    command.QuarterTurns);
+                message = accepted
+                    ? $"Смешанно повернуто блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
+                    : "Смешанный поворот отклонён: проверь pivot, коллизии и связность всей конструкции.";
+            }
+        }
+
         if (accepted)
             sender.Revision++;
         if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))

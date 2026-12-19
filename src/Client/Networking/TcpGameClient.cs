@@ -238,6 +238,31 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Отправляет одну серверную транзакцию quarter-turn поворота смешанной группы.</summary>
+    public bool SendRotateMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        if (_shutdown.IsCancellationRequested || legacySources is null || spatialInstanceIds is null
+            || legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        long requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientMixedBlockRotateCommand(
+            NetworkMessageTypes.RotateMixedBlocks,
+            requestId,
+            legacySources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            new BlockCell(pivot.X, pivot.Y, pivot.Z),
+            axis,
+            quarterTurns);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Отправляет атомарный поворот группы и возвращает ID для локальной синхронизации.</summary>
     public bool SendRotateBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,

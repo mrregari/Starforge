@@ -555,6 +555,65 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void MixedLegacyAndSpatialRotationIsOneUndoableTransaction()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement support = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f),
+            new Vector3(4f, 1f, 1f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support], out long[] spatialIds));
+        var legacyPivot = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyPivot.X, legacyPivot.Y, legacyPivot.Z, "hull"));
+
+        Assert.True(structure.TryRotateMixedBlocks(
+            [legacyPivot],
+            spatialIds,
+            legacyPivot,
+            BlockRotationAxis.Y,
+            1));
+
+        Assert.False(structure.Grid.GetBlock(legacyPivot.X, legacyPivot.Y, legacyPivot.Z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock rotated));
+        Assert.Equal(new Vector3(0f, 1f, 0f), rotated.Geometry.Center);
+        Assert.NotEqual(Quaternion.Identity, rotated.Geometry.Orientation);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock restored));
+        Assert.Equal(Quaternion.Identity, restored.Geometry.Orientation);
+        Assert.True(structure.Grid.GetBlock(legacyPivot.X, legacyPivot.Y, legacyPivot.Z).IsAir == false);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock redone));
+        Assert.NotEqual(Quaternion.Identity, redone.Geometry.Orientation);
+    }
+
+    [Fact]
+    public void RejectedMixedRotationDoesNotLeaveLegacyGridPartiallyRotated()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement support = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f),
+            new Vector3(4f, 1f, 1f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support], out _));
+        var legacyPivot = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyPivot.X, legacyPivot.Y, legacyPivot.Z, "hull"));
+
+        Assert.False(structure.TryRotateMixedBlocks(
+            [legacyPivot],
+            [long.MaxValue],
+            legacyPivot,
+            BlockRotationAxis.Y,
+            1));
+
+        Assert.False(structure.Grid.GetBlock(legacyPivot.X, legacyPivot.Y, legacyPivot.Z).IsAir);
+        Assert.True(structure.Grid.GetBlock(legacyPivot.X, legacyPivot.Y, legacyPivot.Z + 1).IsAir);
+        Assert.False(structure.CanUndoBuilderEdit);
+    }
+
+    [Fact]
     public void SpatialGroupMovePreservesGeometryAndRejectsOverlapOrDisconnection()
     {
         var structure = CreateStructure();

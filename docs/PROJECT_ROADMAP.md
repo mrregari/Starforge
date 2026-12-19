@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `9b768fcf75d403a2bbc58fa51d907e5f35c052c7` (PR #71–#84 merged). PR #86 открыт: mixed legacy+OBB move transaction, protocol v23; engine-only revision passed 227/227 tests, full network/UI revision is pending CI. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
+**Проверенная кодовая база master:** `c15037c82e2965706721c4690f0b76388919c542` (PR #71–#86 merged). PR #86 добавил mixed legacy+OBB Move, одну транзакцию Undo/Redo и сетевую команду protocol v23. CI PR #86: Release Build, 227/227 тестов, 0 ошибок/пропусков. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86 (ещё не в master) добавляет атомарный mixed Move на уровне BlockStructure, одну сетевую команду protocol v23 и перенос смешанного выделения через Move tool. Остаются mixed gizmo drag, mixed rotation, общий clipboard и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
+Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86 добавил атомарный mixed Move на уровне BlockStructure, одну сетевую команду protocol v23 и перенос смешанного выделения через Move tool. PR #87 (в работе) добавляет смешанный quarter-turn Rotate с общим pivot и одну сетевую команду protocol v24. Остаются mixed gizmo drag/preview, общий clipboard и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -559,7 +559,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 85% | Move/Rotate gizmo теперь единый для каждого типа геометрии, но смешанные legacy+OBB группы, общий clipboard и совместная транзакция ещё не готовы |
-| Единый Transform Gizmo | 80% | PR #82/#84 объединили инструмент и handles; PR #86 добавляет атомарный mixed Move + сетевую команду + keyboard Move. Не готовы mixed gizmo drag, mixed rotation, clipboard и ручной Vulkan UX-тест |
+| Единый Transform Gizmo | 85% | PR #82/#84 — общий gizmo для отдельных legacy/OBB выделений; PR #86 — атомарный mixed Move и keyboard Move в master; PR #87 добавляет mixed quarter-turn Rotate и protocol v24. Не готовы mixed gizmo drag/preview, mixed clipboard и ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
 **Детализация выполнения единого Transform (инженерная оценка):**

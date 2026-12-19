@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 23;
+    public const int Version = 24;
 }
 
 public static class NetworkMessageTypes
@@ -18,6 +18,7 @@ public static class NetworkMessageTypes
     public const string BatchEditBlocks = "batchEditBlocks";
     public const string MoveBlocks = "moveBlocks";
     public const string MoveMixedBlocks = "moveMixedBlocks";
+    public const string RotateMixedBlocks = "rotateMixedBlocks";
     public const string RotateBlocks = "rotateBlocks";
     public const string PlaceSpatialBlocks = "placeSpatialBlocks";
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
@@ -166,6 +167,30 @@ public sealed record ClientMixedBlockMoveCommand(
         && SpatialInstanceIds.All(id => id > 0)
         && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length
         && (DeltaX != 0 || DeltaY != 0 || DeltaZ != 0);
+}
+
+/// <summary>Атомарный quarter-turn поворот смешанной legacy/OBB-группы вокруг legacy pivot.</summary>
+public sealed record ClientMixedBlockRotateCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacySources,
+    long[]? SpatialInstanceIds,
+    BlockCell Pivot,
+    BlockRotationAxis Axis,
+    int QuarterTurns)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RotateMixedBlocks
+        && RequestId > 0
+        && LegacySources is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialInstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && LegacySources.Length + SpatialInstanceIds.Length <= BlockStructure.MaximumBatchPlacementCount
+        && LegacySources.Distinct().Count() == LegacySources.Length
+        && LegacySources.Contains(Pivot)
+        && SpatialInstanceIds.All(id => id > 0)
+        && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length
+        && Enum.IsDefined(Axis)
+        && QuarterTurns is >= -3 and <= 3 and not 0;
 }
 
 /// <summary>Атомарный поворот выбранной группы вокруг одной из осей сетки.</summary>

@@ -53,7 +53,8 @@
 - [x] OBB Rotation gizmo: кольца X/Y/Z, snap 15° по умолчанию, накопление signed angle через ±180°/полный оборот и атомарная серверная проверка — PR #78, protocol v22; CI: 214/214.
 - [x] Единая точка входа Transform с режимами Move/Rotate — PR #82.
 - [x] Общие X/Y/Z Move handles и Rotation rings для legacy-grid и OBB-групп — PR #84; CI: Release Build, 225/225 тестов, 0 ошибок/пропусков. Legacy использует шаг 1 ячейка и поворот 90°; OBB — метрический snap и произвольный угловой snap.
-- [~] Смешанный legacy+OBB Move — PR #86: общая BlockStructure-транзакция, protocol v23 и keyboard Move из смешанного выделения. На engine-only ревизии CI: 227/227; полный PR CI ожидается. Не готовы mixed gizmo drag, mixed rotation, общий clipboard и ручной Vulkan drag-тест.
+- [x] Смешанный legacy+OBB Move — PR #86 в master: общая BlockStructure-транзакция, protocol v23 и keyboard Move из смешанного выделения; CI 227/227.
+- [~] Смешанный legacy+OBB Rotate — PR #87: общая BlockStructure-транзакция вокруг центра выбранной legacy-ячейки, protocol v24 и keyboard Rotate. CI ещё ожидается. Не готовы mixed gizmo drag/preview, общий clipboard и ручной Vulkan drag-тест.
 - [ ] Треугольные, клиновидные и скошенные формы; чертежи, шаблоны, зеркалирование и анализ корабля.
 
 ### OBB-группы (текущее состояние master)

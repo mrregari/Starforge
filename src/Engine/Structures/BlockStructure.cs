@@ -445,6 +445,139 @@ public partial class BlockStructure : SceneObject
         });
     }
 
+    /// <summary>
+    /// Атомарно поворачивает смешанную группу legacy-ячеек и свободных OBB-блоков
+    /// вокруг центра выбранной legacy-ячейки на общий quarter-turn.
+    /// </summary>
+    public bool TryRotateMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(legacySources);
+        ArgumentNullException.ThrowIfNull(spatialInstanceIds);
+        if (legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > MaximumBatchPlacementCount
+            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3
+            || !legacySources.Contains(pivot))
+            return false;
+
+        return TryExecuteBuilderEdit(() =>
+        {
+            if (IsDestroyed)
+                return false;
+
+            BuilderEditSnapshot before = CaptureBuilderEditSnapshot();
+            bool Rollback()
+            {
+                if (!TryApplyBuilderEditSnapshot(before))
+                    throw new InvalidOperationException("Не удалось откатить смешанный поворот legacy/OBB.");
+                return false;
+            }
+
+            var sourceSet = new HashSet<(int X, int Y, int Z)>();
+            var destinationSet = new HashSet<(int X, int Y, int Z)>();
+            var moves = new List<(
+                int SourceX, int SourceY, int SourceZ,
+                int DestinationX, int DestinationY, int DestinationZ,
+                int SourceIndex, int DestinationIndex,
+                Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive,
+                bool HadOrientation, Quaternion PreviousOrientation,
+                BlockRotationAxis LocalAxis, int LocalTurns)>(legacySources.Count);
+
+            foreach (var source in legacySources)
+            {
+                if (!Grid.IsInside(source.X, source.Y, source.Z)
+                    || source == Core
+                    || !sourceSet.Add(source)
+                    || Grid.GetBlock(source.X, source.Y, source.Z).IsAir
+                    || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination)
+                    || !Grid.IsInside(destination.X, destination.Y, destination.Z)
+                    || !destinationSet.Add(destination))
+                    return false;
+
+                int sourceIndex = Index(source.X, source.Y, source.Z);
+                int destinationIndex = Index(destination.X, destination.Y, destination.Z);
+                _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+                _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+                Quaternion previousOrientation = ReadBlockOrientation(parameters);
+                (BlockRotationAxis localAxis, int localTurns) =
+                    GetLocalRotation(previousOrientation, axis, quarterTurns);
+                moves.Add((
+                    source.X, source.Y, source.Z,
+                    destination.X, destination.Y, destination.Z,
+                    sourceIndex, destinationIndex,
+                    Grid.GetBlock(source.X, source.Y, source.Z),
+                    parameters, adaptive, HasBlockOrientation(parameters), previousOrientation,
+                    localAxis, localTurns));
+            }
+
+            foreach (var destination in destinationSet)
+            {
+                if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                    && !sourceSet.Contains(destination))
+                    return false;
+            }
+
+            var uniqueSpatialIds = new HashSet<long>();
+            foreach (long instanceId in spatialInstanceIds)
+            {
+                if (instanceId <= 0 || !uniqueSpatialIds.Add(instanceId)
+                    || _legacySpatialIds.Contains(instanceId)
+                    || !_spatialWorld.TryGet(instanceId, out _))
+                    return false;
+            }
+
+            Vector3 pivotPosition = CellToLocal(pivot.X, pivot.Y, pivot.Z);
+            if (!TryBuildSpatialRotation(
+                spatialInstanceIds, pivotPosition, axis, quarterTurns,
+                out SpatialBlock[] spatialReplacements))
+                return false;
+
+            Quaternion rotationDelta = Quaternion.CreateFromAxisAngle(
+                axis switch
+                {
+                    BlockRotationAxis.X => Vector3.UnitX,
+                    BlockRotationAxis.Y => Vector3.UnitY,
+                    BlockRotationAxis.Z => Vector3.UnitZ,
+                    _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+                },
+                quarterTurns * (MathF.PI * 0.5f));
+
+            foreach (var move in moves)
+            {
+                Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+                _blockParameters.Remove(move.SourceIndex);
+                _adaptiveBlocks.Remove(move.SourceIndex);
+            }
+
+            foreach (var move in moves)
+            {
+                Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+                ParameterSet parameters = move.Parameters ?? new ParameterSet();
+                WriteBlockOrientation(parameters, Quaternion.Normalize(rotationDelta * move.PreviousOrientation));
+                _blockParameters[move.DestinationIndex] = parameters;
+
+                if (move.Adaptive is not null)
+                {
+                    move.Adaptive.RotateQuarterTurns(move.LocalAxis, move.LocalTurns);
+                    _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+                }
+            }
+
+            if (!TryReplaceSpatialBlocks(spatialReplacements))
+                return Rollback();
+
+            Recalculate();
+            if (IsDestroyed || Stats.DisconnectedCount != 0)
+                return Rollback();
+
+            return true;
+        });
+    }
+
     /// <summary>Проверяет поворот выбранной группы вокруг точки в локальных координатах корабля кратно 90°.</summary>
     public bool CanRotateSpatialBlocks(
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
