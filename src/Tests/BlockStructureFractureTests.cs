@@ -87,6 +87,15 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(0.875f, hull.RemainingVolume, 5);
         Assert.Equal(1.75f, hull.Mass, 5);
 
+        AdaptiveVoxelMassProperties adaptiveProperties = hull.CalculateMassProperties();
+        Assert.Equal(hull.Mass, adaptiveProperties.Mass, 5);
+        Assert.Equal(hull.CenterOfMass, adaptiveProperties.CenterOfMass);
+        Assert.Equal(Vector3.Zero, adaptiveProperties.BoundsMin);
+        Assert.Equal(Vector3.One, adaptiveProperties.BoundsMax);
+        Assert.True(adaptiveProperties.InertiaTensor.Ixx > 0d);
+        Assert.True(adaptiveProperties.InertiaTensor.Iyy > 0d);
+        Assert.True(adaptiveProperties.InertiaTensor.Izz > 0d);
+
         Assert.Equal(13.75f, structure.Stats.TotalMass, 5);
         Assert.Equal(2.875f, structure.Stats.TotalVolume, 5);
         Assert.NotEqual(initialCenterOfMass, structure.Stats.CenterOfMass);
