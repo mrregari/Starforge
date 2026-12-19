@@ -32,6 +32,7 @@ public sealed class BlockDefinition
         ManeuveringTorque = data.ManeuveringTorque;
         PowerDraw = data.PowerDraw;
         PowerOutput = data.PowerOutput;
+        ThrustDirection = data.ThrustDirection;
     }
 
     public ushort Id { get; }
@@ -52,6 +53,7 @@ public sealed class BlockDefinition
     public float ManeuveringTorque { get; }
     public float PowerDraw { get; }
     public float PowerOutput { get; }
+    public Vector3 ThrustDirection { get; }
 
     /// <summary>Максимальная прочность экземпляра с учётом фактического объёма его convex-формы.</summary>
     public ushort GetMaximumHealth(BlockDimensions dimensions)
