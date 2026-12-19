@@ -81,7 +81,7 @@ public static class DebugTestArena
         var result = new List<DebugArenaPrimitive>(96);
 
         // Основная площадка и ограничивающие стены. Нижняя грань стен совпадает с полом.
-        Add("arena_floor", Vector3.Zero with { Y = -0.8f },
+        Add("arena_floor", new Vector3(0f, -0.8f, 0f),
             new Vector3(HalfExtent * 2f, 0.5f, HalfExtent * 2f),
             new Vector4(0.075f, 0.09f, 0.12f, 1f), obstacle: true);
 
