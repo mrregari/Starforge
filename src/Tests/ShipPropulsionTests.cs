@@ -67,6 +67,30 @@ public sealed class ShipPropulsionTests
         """;
 
     [Fact]
+    public void ShipBlockComponent_NormalizesAndValidatesPrototypeThrustDirection()
+    {
+        var normalized = new ShipBlockComponent(
+            mass: 1f,
+            maxHealth: 20,
+            maxThrust: 10f,
+            thrustDirection: new Vector3(3f, 0f, 0f));
+        Assert.Equal(Vector3.UnitX, normalized.ThrustDirection);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ShipBlockComponent(
+                mass: 1f,
+                maxHealth: 20,
+                maxThrust: 10f,
+                thrustDirection: Vector3.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ShipBlockComponent(
+                mass: 1f,
+                maxHealth: 20,
+                maxThrust: 10f,
+                thrustDirection: new Vector3(float.MaxValue)));
+    }
+
+    [Fact]
     public void PropulsionStats_AggregateModulesAndScaleWithReactorIntegrity()
     {
         Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
