@@ -1895,7 +1895,7 @@ public partial class BlockStructure : SceneObject
             int y = index / Grid.SizeX % Grid.SizeY;
             int z = index / (Grid.SizeX * Grid.SizeY);
             BlockDefinition? definition = Registry.Find(source.Grid.GetBlock(x, y, z).Id);
-            if (definition is null)
+            if (definition is null || definition.Shape != BlockShapeKind.Box)
                 return false;
 
             try
@@ -2044,7 +2044,7 @@ public partial class BlockStructure : SceneObject
             return false;
 
         BlockDefinition? definition = Registry.Find(Grid.GetBlock(x, y, z).Id);
-        if (definition is null)
+        if (definition is null || definition.Shape != BlockShapeKind.Box)
             return false;
         var material = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
         AdaptiveVoxelBlock restored = AdaptiveVoxelBlock.RestoreSnapshot(snapshot, SubdivisionBudget, material);
