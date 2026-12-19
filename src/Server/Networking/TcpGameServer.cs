@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -27,7 +30,8 @@ public sealed class TcpGameServer(
     GameContent content,
     Func<BlockStructure> createSandbox,
     GalaxyRegistry galaxyRegistry,
-    FileSectorSnapshotStore? snapshotStore = null) : IAsyncDisposable
+    FileSectorSnapshotStore? snapshotStore = null,
+    X509Certificate2? tlsCertificate = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 131_072;
@@ -147,14 +151,29 @@ public sealed class TcpGameServer(
         StreamReader? reader = null;
         StreamWriter? writer = null;
         ClientConnection? connection = null;
+        SslStream? tlsStream = null;
 
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
+            if (tlsCertificate is null || !tlsCertificate.HasPrivateKey)
+            {
+                Console.WriteLine($"Отклонено подключение {client.Client.RemoteEndPoint}: TLS-сертификат сервера не настроен.");
+                return;
+            }
+
             client.NoDelay = true;
-            NetworkStream stream = client.GetStream();
+            tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+            await tlsStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = tlsCertificate,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                ClientCertificateRequired = false,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            }, timeout.Token);
+            Stream stream = tlsStream;
             reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
@@ -208,7 +227,7 @@ public sealed class TcpGameServer(
                 homeRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
 
                 connection = new ClientConnection(
-                    client, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id);
+                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
@@ -408,6 +427,7 @@ public sealed class TcpGameServer(
             {
                 writer?.Dispose();
                 reader?.Dispose();
+                tlsStream?.Dispose();
                 client.Dispose();
             }
 
@@ -1563,6 +1583,7 @@ public sealed class TcpGameServer(
     private sealed class ClientConnection : IDisposable
     {
         private readonly TcpClient _client;
+        private readonly Stream _transport;
         private readonly StreamReader _reader;
         private readonly StreamWriter _writer;
         private readonly Channel<ServerMessage> _outgoing = Channel.CreateBounded<ServerMessage>(
@@ -1580,6 +1601,7 @@ public sealed class TcpGameServer(
 
         public ClientConnection(
             TcpClient client,
+            Stream transport,
             StreamReader reader,
             StreamWriter writer,
             BlockStructure gameplayWorld,
@@ -1588,6 +1610,7 @@ public sealed class TcpGameServer(
             long controlledEntityId)
         {
             _client = client;
+            _transport = transport;
             _reader = reader;
             _writer = writer;
             GameplayWorld = gameplayWorld;
@@ -1680,6 +1703,7 @@ public sealed class TcpGameServer(
             _sendShutdown.Cancel();
             _writer.Dispose();
             _reader.Dispose();
+            _transport.Dispose();
             _client.Dispose();
         }
     }
