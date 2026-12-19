@@ -65,7 +65,7 @@ public partial class BlockStructure : SceneObject
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
     private readonly bool[] _connected;
-    private readonly SpatialBlockWorld _spatialWorld = new();
+    private readonly SpatialBlockWorld _spatialWorld;
     private readonly long[] _legacySpatialIdsByCell;
     private readonly Dictionary<long, int> _legacyCellBySpatialId = [];
     private readonly HashSet<long> _legacySpatialIds = [];
@@ -86,6 +86,9 @@ public partial class BlockStructure : SceneObject
     {
         ArgumentNullException.ThrowIfNull(registry);
         Registry = registry;
+        _spatialWorld = new SpatialBlockWorld(shapeResolver: blockId =>
+            Registry.Find(blockId)?.ShapeGeometry
+            ?? throw new InvalidOperationException($"Неизвестный prototype BlockId {blockId} в spatial world."));
         if (!float.IsFinite(minimumFragmentSize) || minimumFragmentSize <= 0f)
             throw new ArgumentOutOfRangeException(nameof(minimumFragmentSize));
         _minimumFragmentSize = minimumFragmentSize;
@@ -212,7 +215,7 @@ public partial class BlockStructure : SceneObject
 
         ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
         Block resizedBlock = original.Block.WithHealth(resizedHealth);
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock block in _spatialWorld.GetAll())
         {
             SpatialBlock candidate = block.InstanceId == instanceId
@@ -342,7 +345,7 @@ public partial class BlockStructure : SceneObject
             return false;
 
         SynchronizeLegacyGrid();
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock existing in _spatialWorld.GetAll())
             if (!staging.TryAdd(existing, rejectOverlaps: false))
                 return false;
@@ -494,7 +497,7 @@ public partial class BlockStructure : SceneObject
                 || !_spatialWorld.TryGet(instanceId, out _))
                 return false;
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock current in _spatialWorld.GetAll())
         {
             SpatialBlock candidate = current;
@@ -583,7 +586,7 @@ public partial class BlockStructure : SceneObject
             _ => throw new ArgumentOutOfRangeException(nameof(axis))
         };
         Quaternion rotation = Quaternion.CreateFromAxisAngle(axisVector, quarterTurns * (MathF.PI / 2f));
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock current in _spatialWorld.GetAll())
         {
             SpatialBlock candidate = current;
@@ -956,7 +959,7 @@ public partial class BlockStructure : SceneObject
                 _coreSpatialInstanceId = replacementId;
         }
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
         {
             if (_legacySpatialIds.Contains(legacy.InstanceId)
@@ -1229,7 +1232,7 @@ public partial class BlockStructure : SceneObject
             || _nextSpatialInstanceId >= long.MaxValue - placements.Count)
             return false;
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock existing in _spatialWorld.GetAll())
             if (!staging.TryAdd(existing, rejectOverlaps: false))
                 return false;
@@ -1419,7 +1422,7 @@ public partial class BlockStructure : SceneObject
                 return false;
         }
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock current in _spatialWorld.GetAll())
             if (!ignoredSpatialIds.Contains(current.InstanceId)
                 && !staging.TryAdd(current, rejectOverlaps: false))
@@ -1575,7 +1578,7 @@ public partial class BlockStructure : SceneObject
                 && !sourceSet.Contains(destination))
                 return false;
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock current in _spatialWorld.GetAll())
             if (!ignoredSpatialIds.Contains(current.InstanceId)
                 && !staging.TryAdd(current, rejectOverlaps: false))
@@ -1862,7 +1865,7 @@ public partial class BlockStructure : SceneObject
         }
 
         SpatialBlock[] sourceSpatialBlocks = source._spatialWorld.GetAll().ToArray();
-        var spatialValidation = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var spatialValidation = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
         {
             BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
@@ -2609,7 +2612,7 @@ public partial class BlockStructure : SceneObject
             || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
             return false;
 
-        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
         {
             if (_legacySpatialIds.Contains(legacy.InstanceId)
@@ -2651,7 +2654,7 @@ public partial class BlockStructure : SceneObject
             foreach (SpatialBlock candidate in world.QueryNearby(current.Geometry, SpatialContactTolerance))
             {
                 if (connected.Contains(candidate.InstanceId)
-                    || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                    || !world.TouchesFace(current, candidate, SpatialContactTolerance))
                     continue;
 
                 connected.Add(candidate.InstanceId);
