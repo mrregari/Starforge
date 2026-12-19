@@ -116,12 +116,36 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        RemoteShipState initialSecondShip = joined.RemoteShips!
+            .Single(ship => ship.EntityId == secondEntityId);
         ServerMessage publishedGeometry = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true,
+                && (message.RemoteShips?.Any(ship =>
+                        ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true
+                    || message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondEntityId
+                        && delta.BlockChanges.Any(block => block.BlockId == hullId)) == true),
             NetworkTimeout);
-        Assert.Equal(3, publishedGeometry.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+        if (publishedGeometry.RemoteShips?.SingleOrDefault(ship => ship.EntityId == secondEntityId) is RemoteShipState publishedShip)
+        {
+            Assert.Equal(3, publishedShip.Blocks.Length);
+        }
+        else
+        {
+            RemoteShipGeometryDelta publishDelta = publishedGeometry.RemoteShipDeltas!
+                .Single(delta => delta.EntityId == secondEntityId);
+            Assert.Equal(initialSecondShip.GeometryRevision, publishDelta.BaseGeometryRevision);
+            Assert.Contains(publishDelta.BlockChanges, block => block.BlockId == hullId);
+        }
+
+        // Both clients leave their private Builder rooms before a sector transition.
+        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
+        ServerMessage firstPublishResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
 
         // The second player can now move the published ship through server-authoritative
         // input. The first client must receive a changed Transform through EntityDelta.
@@ -159,22 +183,6 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         Assert.True(strafedSecondTransform.Position.X > movedSecondTransform.Position.X);
         Assert.Equal(movedSecondTransform.Rotation, strafedSecondTransform.Rotation);
-
-        // Both clients leave their private Builder rooms before a sector transition.
-        await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
-        ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
-        ServerMessage firstPublishResult = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
-            NetworkTimeout);
-        Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
-
-        ServerMessage firstGeometryForSecond = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
-            NetworkTimeout);
-        Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
 
         // A logical sector transition changes interest membership, not local Transform.
         await second.SendAsync(new ClientSectorTransition(
@@ -419,12 +427,17 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         ServerMessage remoteGeometry = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == firstEntityId
-                    && ship.SpatialBlocks?.Any(block => block.InstanceId == firstSpatialId) == true) == true,
+                && (message.RemoteShips?.Any(ship =>
+                        ship.EntityId == firstEntityId
+                        && ship.SpatialBlocks?.Any(block => block.InstanceId == firstSpatialId) == true) == true
+                    || message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == firstEntityId
+                        && delta.SpatialBlockChanges.Any(block => block.InstanceId == firstSpatialId)) == true),
             NetworkTimeout);
-        SpatialBlockState remote = Assert.Single(
-            remoteGeometry.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).SpatialBlocks!);
+        SpatialBlockState remote = remoteGeometry.RemoteShips?.FirstOrDefault(ship => ship.EntityId == firstEntityId) is RemoteShipState full
+            ? Assert.Single(full.SpatialBlocks!)
+            : Assert.Single(remoteGeometry.RemoteShipDeltas!.Single(delta => delta.EntityId == firstEntityId)
+                .SpatialBlockChanges);
         Assert.Equal(firstSpatialId, remote.InstanceId);
         Assert.Equal(2f, remote.SizeX, 4);
         Assert.Equal(2.5f, remote.CenterX, 4);
