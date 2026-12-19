@@ -607,7 +607,7 @@ public sealed class TcpGameClient : IDisposable
         {
             ReportDisconnected($"Некорректное сообщение сервера: {exception.Message}");
         }
-        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException or InvalidDataException)
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException or InvalidDataException or TimeoutException)
         {
             ReportDisconnected($"Соединение потеряно: {exception.Message}");
         }
