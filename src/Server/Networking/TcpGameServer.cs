@@ -616,6 +616,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.MoveMixedBlocks)
+                {
+                    ClientMixedBlockMoveCommand? mixedMove =
+                        JsonSerializer.Deserialize<ClientMixedBlockMoveCommand>(line, JsonOptions);
+                    if (mixedMove is null)
+                        break;
+
+                    await ProcessMixedMoveCommandAsync(connection, mixedMove, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.RotateBlocks)
                 {
                     ClientBlockRotateCommand? rotate = JsonSerializer.Deserialize<ClientBlockRotateCommand>(line, JsonOptions);
@@ -1374,6 +1385,48 @@ public sealed class TcpGameServer(
             sender.Revision);
 
         await sender.SendAsync(result, cancellationToken);
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMixedMoveCommandAsync(
+        ClientConnection sender,
+        ClientMixedBlockMoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Смешанное перемещение доступно только в строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode && command.IsValid
+                && command.LegacySources is not null
+                && command.SpatialInstanceIds is not null)
+            {
+                var legacySources = command.LegacySources
+                    .Select(cell => (cell.X, cell.Y, cell.Z))
+                    .ToArray();
+                var offset = new Vector3(command.DeltaX, command.DeltaY, command.DeltaZ);
+                accepted = sender.BuilderWorld.TryMoveMixedBlocks(
+                    legacySources,
+                    command.SpatialInstanceIds,
+                    offset);
+                message = accepted
+                    ? $"Смешанно перемещено блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
+                    : "Смешанное перемещение отклонено: проверь границы, коллизии и связность всей конструкции.";
+            }
+        }
+
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
