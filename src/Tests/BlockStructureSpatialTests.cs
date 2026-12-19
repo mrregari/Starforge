@@ -621,6 +621,54 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void MixedLegacyAndSpatialPasteIsOneUndoableTransaction()
+    {
+        var structure = CreateStructure();
+        var legacyPlacement = (
+            X: structure.Core.X + 1,
+            Y: structure.Core.Y,
+            Z: structure.Core.Z,
+            BlockId: structure.Registry.Get("hull").Id);
+        SpatialBlockPlacement spatialPlacement = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f));
+
+        Assert.True(structure.CanPlaceMixedBlocks([legacyPlacement], [spatialPlacement]));
+        Assert.Equal(1, structure.SpatialBlockCount);
+        Assert.True(structure.TryPlaceMixedBlocks([legacyPlacement], [spatialPlacement]));
+
+        Assert.False(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
+        Assert.Equal(2, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.True(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
+        Assert.Equal(1, structure.SpatialBlockCount);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
+        Assert.Equal(2, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
+    }
+
+    [Fact]
+    public void RejectedMixedPasteDoesNotPlaceLegacyHalf()
+    {
+        var structure = CreateStructure();
+        var legacyPlacement = (
+            X: structure.Core.X + 1,
+            Y: structure.Core.Y,
+            Z: structure.Core.Z,
+            BlockId: structure.Registry.Get("hull").Id);
+        SpatialBlockPlacement overlapping = MakePlacement(structure, Vector3.Zero);
+
+        Assert.False(structure.CanPlaceMixedBlocks([legacyPlacement], [overlapping]));
+        Assert.False(structure.TryPlaceMixedBlocks([legacyPlacement], [overlapping]));
+        Assert.True(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
+        Assert.Equal(1, structure.SpatialBlockCount);
+        Assert.False(structure.CanUndoBuilderEdit);
+    }
+
+    [Fact]
     public void SpatialGroupMovePreservesGeometryAndRejectsOverlapOrDisconnection()
     {
         var structure = CreateStructure();
