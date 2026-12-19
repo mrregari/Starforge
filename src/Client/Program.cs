@@ -188,7 +188,12 @@ static unsafe void Run(string[] args)
         if (args.Length == 3 && (!int.TryParse(args[2], out port) || port is < 1 or > 65535))
             throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
 
-        networkClient = TcpGameClient.ConnectAsync(args[1], port, content.Hash)
+        string? certificatePin = Environment.GetEnvironmentVariable("STARFORGE_SERVER_CERT_SHA256");
+        if (string.IsNullOrWhiteSpace(certificatePin))
+            throw new InvalidOperationException(
+                "Для TLS задайте STARFORGE_SERVER_CERT_SHA256 — SHA-256 отпечаток сертификата сервера.");
+
+        networkClient = TcpGameClient.ConnectAsync(args[1], port, content.Hash, certificatePin)
             .GetAwaiter().GetResult();
     }
     using var activeConnection = networkClient;
