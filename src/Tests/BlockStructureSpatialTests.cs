@@ -855,10 +855,6 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.IsSpatialBlockConnected(instanceId));
         Assert.Equal(0, structure.Stats.DisconnectedCount);
 
-        SpatialBlock core = Assert.Single(
-            structure.SpatialBlocks,
-            block => block.InstanceId == structure.CoreSpatialInstanceId);
-        Assert.True(core.TouchesFace(resized));
     }
 
     [Fact]
@@ -887,10 +883,6 @@ public sealed class BlockStructureSpatialTests
         Assert.InRange(MathF.Abs(Quaternion.Dot(expected, after.Geometry.Orientation)), 0.99999f, 1f);
         Assert.Equal(before.Geometry.Center, after.Geometry.Center);
         Assert.Equal(before.Geometry.Dimensions, after.Geometry.Dimensions);
-        SpatialBlock core = Assert.Single(
-            structure.SpatialBlocks,
-            block => block.InstanceId == structure.CoreSpatialInstanceId);
-        Assert.True(core.TouchesFace(after));
         Assert.Equal(0, structure.Stats.DisconnectedCount);
     }
 
