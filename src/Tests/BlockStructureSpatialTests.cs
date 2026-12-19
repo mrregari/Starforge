@@ -4,6 +4,7 @@ using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
 using GameShared.Systems;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -32,6 +33,16 @@ public sealed class BlockStructureSpatialTests
                 properties:
                   mass: "2"
                   maxHealth: "100"
+            """);
+        prototypes.LoadYaml("""
+            id: fixed_hull
+            name: Fixed Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  canResize: "false"
             """);
         return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
@@ -478,7 +489,7 @@ public sealed class BlockStructureSpatialTests
             dimensions,
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(new Vector3(1f, 0.2f, -0.1f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, -0.125f), placement.Geometry.Center);
         Assert.Equal(dimensions, placement.Geometry.Dimensions);
         Assert.Equal(Quaternion.Identity, placement.Geometry.Orientation);
     }
@@ -501,7 +512,10 @@ public sealed class BlockStructureSpatialTests
             dimensions,
             out SpatialBlockPlacement placement));
 
-        Assert.InRange(Vector3.Distance(hitPoint + normal, placement.Geometry.Center), 0f, 1e-5f);
+        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.125f);
+        Vector3 expectedCenter = target.Center
+            + Vector3.Transform(expectedLocalCenter, orientation);
+        Assert.InRange(Vector3.Distance(expectedCenter, placement.Geometry.Center), 0f, 1e-5f);
         Assert.InRange(MathF.Abs(Quaternion.Dot(orientation, placement.Geometry.Orientation)), 0.99999f, 1f);
     }
 
@@ -541,7 +555,7 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
         Assert.Single(ids);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
-        Assert.Equal(new Vector3(1f, 0f, 0f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, 0.125f), placement.Geometry.Center);
         Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
@@ -820,6 +834,184 @@ public sealed class BlockStructureSpatialTests
         Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, rotated.Geometry.Orientation)), 0.99999f, 1f);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
         Assert.True(structure.IsSpatialBlockConnected(ids[1]));
+    }
+
+    [Fact]
+    public void LegacyBlockCanResizeIntoSpatialGeometryAndKeepItsSupportFace()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long instanceId = legacy.InstanceId;
+
+        var dimensions = new BlockDimensions(new Vector3(1f, 2f, 0.5f));
+        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions));
+
+        Assert.False(structure.IsLegacySpatialBlock(instanceId));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock resized));
+        Assert.Equal(dimensions, resized.Geometry.Dimensions);
+        Assert.Equal(new Vector3(1f, 0f, 0f), resized.Geometry.Center);
+        Assert.True(structure.IsSpatialBlockConnected(instanceId));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+    }
+
+    [Fact]
+    public void LegacyBlockCanRotateItsOwnGeometryWithoutChangingItsSupportContact()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long instanceId = legacy.InstanceId;
+
+        Assert.True(structure.TryResizeSpatialBlock(
+            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f))));
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock before));
+
+        Assert.True(structure.CanRotateSpatialBlocks(
+            [instanceId], before.Geometry.Center, BlockRotationAxis.X, 1));
+        Assert.True(structure.TryRotateSpatialBlocks(
+            [instanceId], before.Geometry.Center, BlockRotationAxis.X, 1));
+
+        Assert.False(structure.IsLegacySpatialBlock(instanceId));
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock after));
+        Quaternion expected = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(expected, after.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.Equal(before.Geometry.Center, after.Geometry.Center);
+        Assert.Equal(before.Geometry.Dimensions, after.Geometry.Dimensions);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void SpatialRemovalCanRemoveAnUnmodifiedLegacyBlock()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+
+        Assert.Equal(1, structure.RemoveSpatialBlocks([legacy.InstanceId]));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.False(structure.TryGetSpatialBlock(legacy.InstanceId, out _));
+        Assert.Equal(1, structure.Stats.BlockCount);
+    }
+
+    [Fact]
+    public void FixedSizeSpatialBlockCanBePlacedMovedRotatedAndPublished()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var builder = new BlockStructure("builder", 5, 5, 5, registry);
+        var gameplay = new BlockStructure("gameplay", 5, 5, 5, registry);
+        BlockDefinition fixedDefinition = registry.Get("fixed_hull");
+        var placement = new SpatialBlockPlacement(
+            fixedDefinition.Id,
+            new BlockInstanceGeometry(
+                Vector3.UnitX,
+                BlockDimensions.Unit,
+                Quaternion.Identity));
+
+        Assert.False(fixedDefinition.CanResize);
+        Assert.True(builder.CanPlaceSpatialBlocks([placement]));
+        Assert.True(builder.TryPlaceSpatialBlocks([placement], out long[] ids));
+        Assert.Single(ids);
+
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        Assert.True(builder.TryRotateSpatialBlocks(
+            ids, Vector3.UnitX, BlockRotationAxis.Z, 1));
+        Assert.True(builder.TryGetSpatialBlock(ids[0], out SpatialBlock rotated));
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, rotated.Geometry.Orientation)), 0.99999f, 1f);
+
+        Assert.True(gameplay.TryReplaceContentsFrom(builder));
+        Assert.True(gameplay.TryGetSpatialBlock(ids[0], out SpatialBlock published));
+        Assert.Equal(fixedDefinition.Id, published.Block.Id);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, published.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.Equal(0, gameplay.Stats.DisconnectedCount);
+
+        ShipStructureSnapshot saved = SectorSnapshotService.CaptureBuilderRoom(builder);
+        BlockStructure restored = SectorSnapshotService.RestoreBuilderRoom(saved, registry, "restored");
+        Assert.True(restored.TryGetSpatialBlock(ids[0], out SpatialBlock restoredBlock));
+        Assert.Equal(fixedDefinition.Id, restoredBlock.Block.Id);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, restoredBlock.Geometry.Orientation)), 0.99999f, 1f);
+    }
+
+    [Fact]
+    public void LegacyPromotionResizeCanBeUndoneAndRedoneWithoutLosingGeometry()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long id = legacy.InstanceId;
+        BlockDimensions resized = new(new Vector3(1f, 2f, 0.5f));
+
+        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized)));
+        Assert.False(structure.IsLegacySpatialBlock(id));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock promoted));
+        Assert.Equal(resized, promoted.Geometry.Dimensions);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.True(structure.IsLegacySpatialBlock(id));
+        Assert.False(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock restoredLegacy));
+        Assert.Equal(BlockDimensions.Unit, restoredLegacy.Geometry.Dimensions);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.False(structure.IsLegacySpatialBlock(id));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock restoredSpatial));
+        Assert.Equal(resized, restoredSpatial.Geometry.Dimensions);
+    }
+
+    [Fact]
+    public void BuilderSpatialRaycastCanTargetLegacyBlocksWithoutUsingGridDda()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        Assert.True(structure.PlaceBlockAt(x, structure.Core.Y, structure.Core.Z, "hull"));
+
+        Vector3 localOrigin = new(3f, 0f, 0f);
+        Vector3 worldOrigin = Vector3.Transform(localOrigin, structure.WorldMatrix);
+        Vector3 worldDirection = Vector3.Normalize(
+            Vector3.TransformNormal(-Vector3.UnitX, structure.WorldMatrix));
+
+        Assert.False(structure.RaycastSpatial(
+            worldOrigin, worldDirection, 10f, out _));
+
+        Assert.True(structure.RaycastSpatial(
+            worldOrigin, worldDirection, 10f, out SpatialBlockRaycastHit hit,
+            includeLegacy: true));
+        Assert.Equal("hull", structure.Registry.Find(hit.Block.Block.Id)!.PrototypeId);
+        Assert.True(structure.IsLegacySpatialBlock(hit.Block.InstanceId));
+    }
+
+    [Fact]
+    public void SpatialConnectedGroupIncludesUntouchedLegacyBlocks()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.PlaceBlockAt(x + 1, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock first));
+        Assert.True(structure.TryGetLegacySpatialBlock(x + 1, y, z, out SpatialBlock second));
+
+        IReadOnlyList<long> group = structure.GetSpatialConnectedGroup(first.InstanceId);
+
+        Assert.Equal(new[] { first.InstanceId, second.InstanceId }.Order(), group);
+        Assert.All(group, instanceId => Assert.True(structure.IsSpatialBlockConnected(instanceId)));
     }
 
 }

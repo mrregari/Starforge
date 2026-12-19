@@ -591,7 +591,7 @@ public static class SectorSnapshotService
             BlockDefinition? definition = registry.TryGet(saved.PrototypeId, out BlockDefinition found)
                 ? found
                 : null;
-            if (definition is null || !definition.Buildable || !definition.CanResize
+            if (definition is null || !definition.Buildable
                 || definition.IsCore || saved.Health == 0
                 || !BlockDimensions.TryCreate(saved.Size.ToVector3(), out BlockDimensions dimensions))
                 throw new InvalidDataException("Снимок содержит недопустимый freeform prototype, размер или здоровье.");

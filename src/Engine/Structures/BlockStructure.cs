@@ -149,13 +149,23 @@ public partial class BlockStructure : SceneObject
         return instanceId != 0 && _spatialWorld.TryGet(instanceId, out block);
     }
 
-    /// <summary>Находит ближайший свободный OBB-блок; legacy-ячейки исключаются, чтобы не дублировать DDA/adaptive raycast.</summary>
-    public bool RaycastSpatial(Vector3 worldOrigin, Vector3 worldDirection, float reach, out SpatialBlockRaycastHit hit)
+    /// <summary>
+    /// Находит ближайший spatial-блок. Игровые/legacy-потребители по умолчанию исключают grid projection,
+    /// а gridless Builder может включить их, чтобы старые блоки выбирались тем же лучом, что и OBB.
+    /// </summary>
+    public bool RaycastSpatial(
+        Vector3 worldOrigin,
+        Vector3 worldDirection,
+        float reach,
+        out SpatialBlockRaycastHit hit,
+        bool includeLegacy = false)
     {
         hit = default;
         if (!float.IsFinite(reach) || reach < 0f
             || !TryToStructureRay(worldOrigin, worldDirection, out Vector3 origin, out Vector3 direction)
-            || !_spatialWorld.TryRaycast(origin, direction, reach, out hit, _legacySpatialIds))
+            || !_spatialWorld.TryRaycast(
+                origin, direction, reach, out hit,
+                includeLegacy ? null : _legacySpatialIds))
             return false;
 
         Vector3 worldPoint = Vector3.Transform(hit.Position, WorldMatrix);
@@ -175,7 +185,8 @@ public partial class BlockStructure : SceneObject
     public IReadOnlyList<long> GetSpatialConnectedGroup(long rootInstanceId, int maximumCount = MaximumBatchPlacementCount)
     {
         if (maximumCount < 1 || maximumCount > MaximumBatchPlacementCount
-            || !_spatialWorld.TryGet(rootInstanceId, out SpatialBlock root))
+            || !_spatialWorld.TryGet(rootInstanceId, out SpatialBlock root)
+            || IsAdaptiveLegacySpatialBlock(rootInstanceId))
             return [];
 
         var visited = new HashSet<long> { rootInstanceId };
@@ -187,7 +198,7 @@ public partial class BlockStructure : SceneObject
             foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(current.Geometry, SpatialContactTolerance))
             {
                 if (candidate.Block.Id != root.Block.Id
-                    || _legacySpatialIds.Contains(candidate.InstanceId)
+                    || IsAdaptiveLegacySpatialBlock(candidate.InstanceId)
                     || visited.Contains(candidate.InstanceId)
                     || !_spatialWorld.TouchesFace(current, candidate, SpatialContactTolerance))
                     continue;
@@ -205,16 +216,28 @@ public partial class BlockStructure : SceneObject
     /// <summary>Изменяет габариты/ориентацию свободного spatial-блока, только если он остаётся непересекающимся и связанным.</summary>
     public bool TrySetSpatialGeometry(long instanceId, BlockInstanceGeometry geometry)
     {
-        if (!geometry.IsValid || _legacySpatialIds.Contains(instanceId)
+        if (!geometry.IsValid || instanceId == _coreSpatialInstanceId
             || !_spatialWorld.TryGet(instanceId, out SpatialBlock original))
             return false;
 
         BlockDefinition? definition = Registry.Find(original.Block.Id);
-        if (definition is null || !definition.AllowsSize(geometry.Dimensions.Value))
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(geometry.Dimensions.Value))
             return false;
 
         ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
         Block resizedBlock = original.Block.WithHealth(resizedHealth);
+
+        if (_legacySpatialIds.Contains(instanceId))
+        {
+            SpatialBlock[] replacements = _spatialWorld.GetAll()
+                .Where(block => !_legacySpatialIds.Contains(block.InstanceId) || block.InstanceId == instanceId)
+                .Select(block => block.InstanceId == instanceId
+                    ? block with { Geometry = geometry, Block = resizedBlock }
+                    : block)
+                .ToArray();
+            return TryReplaceSpatialBlocks(replacements, promoteMatchingLegacy: true);
+        }
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock block in _spatialWorld.GetAll())
         {
@@ -240,6 +263,33 @@ public partial class BlockStructure : SceneObject
         return false;
     }
 
+    /// <summary>Проверяет изменение геометрии выбранного экземпляра без изменения структуры.</summary>
+    public bool CanSetSpatialGeometry(long instanceId, BlockInstanceGeometry geometry)
+    {
+        if (!geometry.IsValid || instanceId == _coreSpatialInstanceId
+            || !_spatialWorld.TryGet(instanceId, out SpatialBlock original))
+            return false;
+
+        BlockDefinition? definition = Registry.Find(original.Block.Id);
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(geometry.Dimensions.Value))
+            return false;
+
+        ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
+        SpatialBlock[] replacements = _spatialWorld.GetAll()
+            .Where(block => !_legacySpatialIds.Contains(block.InstanceId) || block.InstanceId == instanceId)
+            .Select(block => block.InstanceId == instanceId
+                ? block with
+                {
+                    Geometry = geometry,
+                    Block = block.Block.WithHealth(resizedHealth)
+                }
+                : block)
+            .ToArray();
+
+        return CanReplaceSpatialGeometry(replacements);
+    }
+
     /// <summary>
     /// Рассчитывает новый центр свободного блока при изменении габаритов.
     /// Ближайшая соприкасающаяся грань используется как опора и остаётся на месте.
@@ -250,12 +300,13 @@ public partial class BlockStructure : SceneObject
         out BlockInstanceGeometry geometry)
     {
         geometry = default;
-        if (!dimensions.IsValid || _legacySpatialIds.Contains(instanceId)
+        if (!dimensions.IsValid || instanceId == _coreSpatialInstanceId
             || !_spatialWorld.TryGet(instanceId, out SpatialBlock current))
             return false;
 
         BlockDefinition? definition = Registry.Find(current.Block.Id);
-        if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions.Value))
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(dimensions.Value))
             return false;
 
         SpatialBlock? nearestSupport = null;
@@ -327,7 +378,7 @@ public partial class BlockStructure : SceneObject
             offset,
             out SpatialBlock[] replacements)
         && CanReplaceSpatialGeometry(replacements)
-        && TryReplaceSpatialBlocks(replacements);
+        && TryReplaceSpatialBlocks(replacements, promoteMatchingLegacy: true);
 
     /// <summary>Проверяет атомарную вставку legacy-ячеек и свободных OBB-блоков одной группой.</summary>
     public bool CanPlaceMixedBlocks(
@@ -379,7 +430,7 @@ public partial class BlockStructure : SceneObject
         {
             SpatialBlockPlacement placement = spatialPlacements[i];
             BlockDefinition? definition = Registry.Find(placement.BlockId);
-            if (definition is null || !definition.Buildable || !definition.CanResize
+            if (definition is null || !definition.Buildable
                 || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
                 || !placement.Geometry.IsValid)
                 return false;
@@ -898,21 +949,23 @@ public partial class BlockStructure : SceneObject
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
         TryBuildSpatialRotation(instanceIds, pivot, axis, quarterTurns, out SpatialBlock[] replacements)
         && CanReplaceSpatialGeometry(replacements)
-        && TryReplaceSpatialBlocks(replacements);
+        && TryReplaceSpatialBlocks(replacements, promoteMatchingLegacy: true);
 
     /// <summary>Атомарно поворачивает группу вокруг указанной точки на произвольный угол в радианах.</summary>
     public bool TryRotateSpatialBlocks(
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, float angleRadians) =>
         TryBuildSpatialRotation(instanceIds, pivot, axis, angleRadians, out SpatialBlock[] replacements)
         && CanReplaceSpatialGeometry(replacements)
-        && TryReplaceSpatialBlocks(replacements);
+        && TryReplaceSpatialBlocks(replacements, promoteMatchingLegacy: true);
 
     /// <summary>
     /// Заменяет полный набор freeform-блоков авторитетным снимком. Legacy-ячейки сохраняются;
     /// их локальные ID переназначаются только при коллизии с серверными InstanceId.
     /// новый набор сначала проверяется во временном spatial-индексе, затем применяется целиком.
     /// </summary>
-    public bool TryReplaceSpatialBlocks(IReadOnlyList<SpatialBlock> replacements)
+    public bool TryReplaceSpatialBlocks(
+        IReadOnlyList<SpatialBlock> replacements,
+        bool promoteMatchingLegacy = false)
     {
         ArgumentNullException.ThrowIfNull(replacements);
         if (replacements.Count > MaximumSpatialBlockCount)
@@ -927,13 +980,32 @@ public partial class BlockStructure : SceneObject
 
         SynchronizeLegacyGrid();
         if (_coreSpatialInstanceId == 0
-            || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
+            || replacements.Count > MaximumSpatialBlockCount)
             return false;
 
         // Grid legacy IDs are local implementation details and may differ between client and server.
         // Move any colliding legacy IDs out of the incoming server-owned ID set before replacing
         // freeform state, otherwise a perfectly valid server snapshot could be rejected on a client.
-        int legacyIdCollisions = _legacySpatialIds.Count(incomingIds.Contains);
+        HashSet<long> promotedLegacyIds = promoteMatchingLegacy
+            ? _legacySpatialIds.Where(incomingIds.Contains).ToHashSet()
+            : [];
+
+        if (promotedLegacyIds.Count > 0)
+        {
+            foreach (long id in promotedLegacyIds)
+            {
+                if (!_legacyCellBySpatialId.TryGetValue(id, out int legacyIndex)
+                    || _adaptiveBlocks.ContainsKey(legacyIndex))
+                    return false;
+            }
+        }
+
+        int untouchedLegacyCount = _legacySpatialIds.Count - promotedLegacyIds.Count;
+        if (replacements.Count > MaximumSpatialBlockCount - untouchedLegacyCount)
+            return false;
+
+        int legacyIdCollisions = _legacySpatialIds.Count(id =>
+            incomingIds.Contains(id) && !promotedLegacyIds.Contains(id));
         long nextLegacyId = Math.Max(_nextSpatialInstanceId, incomingIds.Count > 0 ? incomingIds.Max() : 0L);
         if (nextLegacyId > long.MaxValue - 1L - legacyIdCollisions)
             return false;
@@ -941,7 +1013,7 @@ public partial class BlockStructure : SceneObject
 
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate().Where(block => _legacySpatialIds.Contains(block.InstanceId)).ToArray())
         {
-            if (!incomingIds.Contains(legacy.InstanceId))
+            if (!incomingIds.Contains(legacy.InstanceId) || promotedLegacyIds.Contains(legacy.InstanceId))
                 continue;
 
             long oldId = legacy.InstanceId;
@@ -966,6 +1038,7 @@ public partial class BlockStructure : SceneObject
         foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
         {
             if (_legacySpatialIds.Contains(legacy.InstanceId)
+                && !promotedLegacyIds.Contains(legacy.InstanceId)
                 && !staging.TryAdd(legacy, rejectOverlaps: false))
                 return false;
         }
@@ -975,9 +1048,10 @@ public partial class BlockStructure : SceneObject
         {
             BlockDefinition? definition = Registry.Find(replacement.Block.Id);
             if (replacement.InstanceId <= 0
-                || _legacySpatialIds.Contains(replacement.InstanceId)
+                || (_legacySpatialIds.Contains(replacement.InstanceId)
+                    && !promotedLegacyIds.Contains(replacement.InstanceId))
                 || !uniqueIds.Add(replacement.InstanceId)
-                || definition is null || definition.IsCore || !definition.CanResize
+                || definition is null || definition.IsCore
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
@@ -990,7 +1064,8 @@ public partial class BlockStructure : SceneObject
             return false;
 
         SpatialBlock[] previous = _spatialWorld.GetAll()
-            .Where(block => !_legacySpatialIds.Contains(block.InstanceId))
+            .Where(block => !_legacySpatialIds.Contains(block.InstanceId)
+                || promotedLegacyIds.Contains(block.InstanceId))
             .ToArray();
         foreach (SpatialBlock block in previous)
             _spatialWorld.TryRemove(block.InstanceId, out _);
@@ -1016,14 +1091,44 @@ public partial class BlockStructure : SceneObject
                 _nextSpatialInstanceId,
                 staging.Enumerate().Max(block => block.InstanceId));
 
+        var promotedMappings = new List<(long InstanceId, int CellIndex, Block Block)>();
+        foreach (long id in promotedLegacyIds)
+        {
+            if (!_legacyCellBySpatialId.Remove(id, out int cellIndex)
+                || !_spatialWorld.TryGet(id, out SpatialBlock promoted))
+                throw new InvalidOperationException("Не удалось преобразовать legacy-блок в пространственный экземпляр.");
+
+            _legacySpatialIds.Remove(id);
+            _legacySpatialIdsByCell[cellIndex] = 0;
+            int x = cellIndex % Grid.SizeX;
+            int y = cellIndex / Grid.SizeX % Grid.SizeY;
+            int z = cellIndex / (Grid.SizeX * Grid.SizeY);
+            Grid.RemoveBlock(x, y, z);
+            promotedMappings.Add((id, cellIndex, promoted.Block));
+        }
+
         Recalculate();
         if (_connectedSpatialIds.Count == _spatialWorld.Count)
+        {
+            // Параметры прежней ячейки оставляем в истории/снимке; при повторном
+            // размещении в освободившейся ячейке PlaceBlockAt сбросит их как устаревшие.
             return true;
+        }
 
         foreach (long addedId in added)
             _spatialWorld.TryRemove(addedId, out _);
         foreach (SpatialBlock oldBlock in previous)
             _spatialWorld.TryAdd(oldBlock, rejectOverlaps: false);
+        foreach ((long instanceId, int cellIndex, Block block) in promotedMappings)
+        {
+            int x = cellIndex % Grid.SizeX;
+            int y = cellIndex / Grid.SizeX % Grid.SizeY;
+            int z = cellIndex / (Grid.SizeX * Grid.SizeY);
+            Grid.SetBlock(x, y, z, block);
+            _legacyCellBySpatialId[instanceId] = cellIndex;
+            _legacySpatialIds.Add(instanceId);
+            _legacySpatialIdsByCell[cellIndex] = instanceId;
+        }
         Recalculate();
         return false;
     }
@@ -1037,15 +1142,34 @@ public partial class BlockStructure : SceneObject
 
         var unique = new HashSet<long>();
         foreach (long id in instanceIds)
-            if (id == _coreSpatialInstanceId || _legacySpatialIds.Contains(id)
-                || !unique.Add(id) || !_spatialWorld.TryGet(id, out _))
+        {
+            if (id == _coreSpatialInstanceId || !unique.Add(id)
+                || !_spatialWorld.TryGet(id, out _))
                 return 0;
+
+            if (_legacyCellBySpatialId.TryGetValue(id, out int cellIndex)
+                && _adaptiveBlocks.ContainsKey(cellIndex))
+                return 0; // Повреждённые adaptive fragments пока остаются в прежнем представлении.
+        }
 
         int removed = 0;
         foreach (long id in unique)
         {
             if (!_spatialWorld.TryRemove(id, out SpatialBlock block))
                 continue;
+
+            if (_legacyCellBySpatialId.Remove(id, out int legacyIndex))
+            {
+                _legacySpatialIdsByCell[legacyIndex] = 0;
+                _legacySpatialIds.Remove(id);
+                int x = legacyIndex % Grid.SizeX;
+                int y = legacyIndex / Grid.SizeX % Grid.SizeY;
+                int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
+                Grid.RemoveBlock(x, y, z);
+                _blockParameters.Remove(legacyIndex);
+                _adaptiveBlocks.Remove(legacyIndex);
+            }
+
             removed++;
             SpatialBlockDestroyed?.Invoke(new SpatialBlockDestroyedInfo(
                 block.InstanceId, block.Block, block.Geometry, WasCore: false));
@@ -1053,6 +1177,8 @@ public partial class BlockStructure : SceneObject
 
         if (removed > 0)
         {
+            // Сначала удаляем всю выбранную группу, затем один раз пересчитываем связность.
+            // Иначе одиночное удаление каждого элемента уничтожает соседей как "отсоединившиеся".
             Recalculate();
             removed += RemoveDisconnectedSpatialBlocks();
         }
@@ -1262,12 +1388,16 @@ public partial class BlockStructure : SceneObject
         return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
     }
 
+    private bool IsAdaptiveLegacySpatialBlock(long instanceId) =>
+        _legacyCellBySpatialId.TryGetValue(instanceId, out int cellIndex)
+        && _adaptiveBlocks.ContainsKey(cellIndex);
+
     /// <summary>Атомарно добавляет connected-набор spatial-блоков и возвращает присвоенные стабильные ID.</summary>
     public bool TryPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements, out long[] instanceIds)
     {
         instanceIds = [];
         if (placements is null
-            || placements.Any(placement => Registry.Find(placement.BlockId)?.CanResize != true)
+            || placements.Any(placement => Registry.Find(placement.BlockId)?.Buildable != true)
             || !CanPlaceSpatialBlocks(placements))
             return false;
 
@@ -1824,8 +1954,8 @@ public partial class BlockStructure : SceneObject
     /// <summary>
     /// Replaces this structure's block layout with a validated copy of another structure.
     /// Used when a player leaves the private builder and deploys their ship into gameplay.
-    /// Adaptive damage trees and per-block editor parameters are intentionally not copied:
-    /// builder edits currently operate on the compact block grid only.
+    /// Both legacy grid cells and freeform spatial instances are preserved; adaptive damage
+    /// trees and per-block editor parameters are copied through their dedicated snapshot paths.
     /// </summary>
     public bool TryReplaceContentsFrom(BlockStructure source)
     {
@@ -1875,7 +2005,6 @@ public partial class BlockStructure : SceneObject
         {
             BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
             if (definition is null || spatialBlock.Block.Health == 0
-                || (!_legacySpatialIds.Contains(spatialBlock.InstanceId) && !definition.CanResize)
                 || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry)
                 || !definition.AllowsSize(spatialBlock.Geometry.Dimensions.Value)
                 || !spatialValidation.TryAdd(spatialBlock))
@@ -2561,12 +2690,26 @@ public partial class BlockStructure : SceneObject
                 _legacyCellBySpatialId.Add(instanceId, index);
                 _legacySpatialIds.Add(instanceId);
             }
+            else if (!_spatialWorld.TryGet(instanceId, out _))
+            {
+                // Undo/Redo can restore the legacy InstanceId after its promoted OBB was
+                // removed from spatial storage. Recreate that exact ID rather than allocating
+                // a new one, so selection and references remain stable across history.
+                if (!_spatialWorld.TryAdd(new SpatialBlock(instanceId, block, geometry)))
+                    throw new InvalidOperationException(
+                        $"Could not restore legacy block {instanceId} at ({x},{y},{z}) without overlap.");
+                _legacyCellBySpatialId[instanceId] = index;
+                _legacySpatialIds.Add(instanceId);
+                _nextSpatialInstanceId = Math.Max(_nextSpatialInstanceId, instanceId);
+            }
             else
             {
                 if (!_spatialWorld.TryUpdateGeometry(instanceId, geometry)
                     || !_spatialWorld.TrySetBlock(instanceId, block))
                     throw new InvalidOperationException(
                         $"Could not synchronize legacy block at ({x},{y},{z}) with spatial storage.");
+                _legacyCellBySpatialId[instanceId] = index;
+                _legacySpatialIds.Add(instanceId);
             }
 
             if ((x, y, z) == Core && Registry.Find(block.Id)?.IsCore == true)
@@ -2615,7 +2758,6 @@ public partial class BlockStructure : SceneObject
         {
             if (instanceId <= 0 || !selected.Add(instanceId)
                 || instanceId == _coreSpatialInstanceId
-                || _legacySpatialIds.Contains(instanceId)
                 || !_spatialWorld.TryGet(instanceId, out _))
                 return false;
         }
@@ -2623,7 +2765,7 @@ public partial class BlockStructure : SceneObject
         try
         {
             replacements = _spatialWorld.GetAll()
-                .Where(block => !_legacySpatialIds.Contains(block.InstanceId))
+                .Where(block => !_legacySpatialIds.Contains(block.InstanceId) || selected.Contains(block.InstanceId))
                 .Select(block => selected.Contains(block.InstanceId)
                     ? block with { Geometry = transform(block) }
                     : block)
@@ -2689,22 +2831,29 @@ public partial class BlockStructure : SceneObject
     private bool CanReplaceSpatialGeometry(IReadOnlyList<SpatialBlock> replacements)
     {
         SynchronizeLegacyGrid();
-        if (_coreSpatialInstanceId == 0
-            || replacements.Count > MaximumSpatialBlockCount - _legacySpatialIds.Count)
+        if (_coreSpatialInstanceId == 0 || replacements.Count > MaximumSpatialBlockCount)
+            return false;
+
+        var replacementIds = new HashSet<long>();
+        foreach (SpatialBlock replacement in replacements)
+            if (!replacementIds.Add(replacement.InstanceId))
+                return false;
+        int untouchedCount = _spatialWorld.Count - replacementIds.Count;
+        if (replacements.Count > MaximumSpatialBlockCount - untouchedCount)
             return false;
 
         var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
-        foreach (SpatialBlock legacy in _spatialWorld.Enumerate())
+        foreach (SpatialBlock existing in _spatialWorld.Enumerate())
         {
-            if (_legacySpatialIds.Contains(legacy.InstanceId)
-                && !staging.TryAdd(legacy, rejectOverlaps: false))
+            if (!replacementIds.Contains(existing.InstanceId)
+                && !staging.TryAdd(existing, rejectOverlaps: false))
                 return false;
         }
 
         foreach (SpatialBlock replacement in replacements)
         {
             BlockDefinition? definition = Registry.Find(replacement.Block.Id);
-            if (definition is null || definition.IsCore || !definition.CanResize
+            if (definition is null || definition.IsCore
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0

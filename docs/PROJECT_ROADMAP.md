@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Последняя слитая кодовая база master:** `3ccb3ee35e413b904bfd9c8cc9cac309401f687f` (PR #110/#111 merged: автоматическая TLS-идентичность и ключи сохранений, локальные профили и запуск нескольких клиентов с одного устройства; CI PR #111: 319/319 тестов). В работе — PR #112: ACME/Let's Encrypt для публичных TLS-сертификатов, автоматическое продление и бесшовная смена сертификата; локальный режим сохраняет проверяемый pin. Vulkan smoke test меню профилей и сетевой ACME deployment test требуют ручной проверки. PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
+**Последняя слитая кодовая база master:** `6f570d5fe0f0c094714d5f9cc94f6d84e263968f` (PR #110–#112 merged: автоматическая TLS-идентичность/ключи сохранений, локальные профили, запуск нескольких клиентов и ACME/Let's Encrypt TLS; CI PR #112: Release Build, 325/325 тестов). В работе — PR #113: gridless spatial Builder, точная привязка размещения к грани опорного блока, перенос размеров опоры и Size gizmo. Ручная Vulkan/ImGui-проверка остаётся обязательной. PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#109 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#112 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, локальные профили, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis, convex shape physics и ACME TLS находятся в master. PR #113 — отдельная открытая работа над gridless Builder.
 
 ---
 
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `3ccb3ee35e413b904bfd9c8cc9cac309401f687f`. PR #31–#111 входят в `master`, включая общий контракт `shipActuator`, allocator 6DOF и активное торможение (protocol v27), автоматическую TLS-идентичность/ключи и меню локальных профилей. PR #112 разрабатывается отдельно; ACME issuance/renewal ещё не прошёл GitHub CI и не проверялся на реальном домене.
+Проверенная кодовая база: `master` на commit `6f570d5fe0f0c094714d5f9cc94f6d84e263968f`. PR #31–#112 входят в `master`, включая allocator 6DOF/активное торможение (protocol v27), автоматическую TLS-идентичность/ключи, локальные профили и ACME TLS. PR #113 разрабатывается отдельно.
 
 ## Уже реализовано
 
@@ -60,7 +60,7 @@ Starforge — многопользовательская космическая 
 |---|---|
 | Платформа | C#, .NET 10, BRUTAL, GLFW, Vulkan |
 | Проекты | Engine, GameShared, Client, Server, Tests |
-| TCP | JSON handshake, проверка версии/content hash, TLS 1.2/1.3; локальный self-signed pin и публичная системная CA-проверка + ACME (PR #112 — в работе), ECDSA challenge-response и привязка PlayerId к соединению (PR #69 в master) |
+| TCP | JSON handshake, проверка версии/content hash, TLS 1.2/1.3; локальный self-signed pin и публичная системная CA-проверка + ACME (PR #112 в master), ECDSA challenge-response и привязка PlayerId к соединению (PR #69 в master) |
 | Обработка сети | Асинхронный приём/отправка сообщений, очереди, валидация ряда команд |
 | Авторитетность | Сервер управляет ECS-состоянием кораблей и проверяет строительные команды |
 | Multiplayer ECS | Общий серверный EntityManager, несколько соединений, ввод отдельных игроков |
@@ -89,7 +89,7 @@ Starforge — многопользовательская космическая 
 - GalaxyRegistry содержит development-набор из семи фиксированных описаний секторов. Загрузки постоянной галактики из сохранений и процедурной генерации ещё нет.
 - Связи между секторами валидируются реестром, но пока не управляют переходами; реальных gate entities ещё нет.
 - У локального Transform остаётся float `Vector3`; Floating Origin отсутствует.
-- Persistence опубликованных кораблей в master хранит геометрию, adaptive voxel trees, per-block параметры, свободные OBB-блоки и постоянные ShipId/OwnerPlayerId (snapshot v6, PR #71). Корабль остаётся в секторе после disconnect; reconnect восстанавливает прежнюю ECS-сущность. PR #110 в master добавил автоматическое создание/миграцию ключа `world-save.key`; `STARFORGE_WORLD_SAVE_KEY` поддерживается только для миграции старых установок. PR #112 добавляет автоматическую выдачу/renewal публичного TLS-сертификата и системную проверку цепочки на клиенте; staging и реальный HTTP-01 deployment ещё должны пройти CI/ручную проверку. PR #72 гарантирует монотонную запись при нескольких сохранениях в одну миллисекунду. Приватные Builder-комнаты сохраняются отдельно по PlayerId через AES-256-GCM (PR #70).
+- Persistence опубликованных кораблей в master хранит геометрию, adaptive voxel trees, per-block параметры, свободные OBB-блоки и постоянные ShipId/OwnerPlayerId (snapshot v6, PR #71). Корабль остаётся в секторе после disconnect; reconnect восстанавливает прежнюю ECS-сущность. PR #110 в master добавил автоматическое создание/миграцию ключа `world-save.key`; `STARFORGE_WORLD_SAVE_KEY` поддерживается только для миграции старых установок. PR #112 в master добавил автоматическую выдачу/renewal публичного TLS-сертификата и системную проверку цепочки на клиенте; CI: 325/325. Реальное получение production-сертификата на публичном домене требует deployment smoke test. PR #72 гарантирует монотонную запись при нескольких сохранениях в одну миллисекунду. Приватные Builder-комнаты сохраняются отдельно по PlayerId через AES-256-GCM (PR #70).
 - PR #33 и PR #71 находятся в master. TCP/TLS integration покрывает двухклиентское подключение, приватность Builder, публикацию, движение, отсутствие despawn корабля при отключении владельца, переход между секторами, reconnect и полный server restart с восстановлением прежнего ShipId/EntityId/геометрии.
 - Интеграционные тесты не запускают графический Client/Vulkan: ручная проверка двух окон, изображения кораблей, камеры, управления через реальный ввод и фактического UX ещё не выполнена.
 - PR #70 проверяет восстановление Builder-комнаты, PR #71 — восстановление gameplay-корабля. Fuzz/load-тесты, полноценная репликация изменений геометрии уже видимых кораблей и ручная проверка Vulkan-клиента всё ещё требуют отдельного покрытия.
@@ -236,7 +236,7 @@ Starforge — многопользовательская космическая 
 
 **Правило:** личная строительная комната остаётся изолированной. Совместное редактирование опубликованных кораблей, если оно появится, будет отдельной серверной системой прав и репликации.
 
-**Статус:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, масштабируемые блоки и convex shapes с физикой/рендером реализованы. Wedge/CornerWedge/BeveledBox доступны в Example-моде (PR #101–#102). Остаются ручная Vulkan UX-проверка и чертежи/шаблоны с версионированием; convex adaptive fracture отложен.
+**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, масштабируемые пространственные блоки и convex shapes с физикой/рендером реализованы. Wedge/CornerWedge/BeveledBox доступны в Example-моде (PR #101–#102). **В PR #113:** переход Builder на gridless spatial workflow; старые grid-backed blocks сохраняются для совместимости и автоматически переводятся в spatial instance при первом resize/move/rotate. Добавляются face-aligned placement, match-support-size и отдельный Size gizmo. Остаются CI, ручная Vulkan UX-проверка и чертежи/шаблоны с версионированием; convex adaptive fracture отложен.
 
 ## Этап VI. Игровой персонаж и экипаж
 
