@@ -20,6 +20,8 @@ public sealed class GalaxyRegistry
     private readonly Dictionary<SectorId, HashSet<SectorConnection>> _connectionsBySector = [];
 
     public int SectorCount => _sectorsById.Count;
+    public IReadOnlyList<SectorDescriptor> RegisteredSectors =>
+        _sectorsById.Values.OrderBy(descriptor => descriptor.Id.Value).ToArray();
     public int ConnectionCount => _connectionsBySector.Values.Sum(connections => connections.Count) / 2;
 
     /// <summary>
