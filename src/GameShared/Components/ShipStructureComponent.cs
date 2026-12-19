@@ -14,7 +14,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private ShipActuatorInstance[] _cachedActuators = [];
     private float _cachedPowerOutput;
     private float _cachedNonThrusterPowerDemand;
-    private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = [];
+    private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = new();
 
     /// <summary>Фактическая мощность, потреблённая исполнительными модулями за последний шаг.</summary>
     public float LastActuatorPowerDraw { get; private set; }
