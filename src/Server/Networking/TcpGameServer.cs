@@ -242,6 +242,8 @@ public sealed class TcpGameServer(
             PlayerIdentity identity;
             try
             {
+                if (request.PublicKey.Length > 1024)
+                    throw new CryptographicException("Публичный ключ слишком велик.");
                 byte[] publicKey = Convert.FromBase64String(request.PublicKey);
                 try
                 {
@@ -281,7 +283,9 @@ public sealed class TcpGameServer(
                     CryptographicOperations.ZeroMemory(signature);
                 }
             }
-            catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException or JsonException)
+            catch (Exception exception) when (
+                exception is CryptographicException or FormatException or InvalidOperationException or JsonException
+                || (exception is OperationCanceledException && !serverToken.IsCancellationRequested))
             {
                 RecordAuthenticationFailure(remoteAddress);
                 string rejection = "Аутентификация не пройдена.";
