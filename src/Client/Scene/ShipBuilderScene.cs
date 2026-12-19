@@ -3982,6 +3982,7 @@ public sealed class ShipBuilderScene
 
         RefreshActiveStructures();
         CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
         CancelSpatialRotationGizmo();
         CancelLegacyMoveGizmo();
         CancelLegacyRotationGizmo();
