@@ -15,39 +15,30 @@ The identity is a server-generated GUID bound to one ECDSA public key. A client 
 5. The server verifies the signature, consumes the challenge exactly once, and only then registers the public key or returns its existing stable `PlayerId`.
 6. The server maps the authenticated `PlayerId` to the connection. The transport's connection ID remains an internal routing key only.
 
-The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The server limits each IP to 20 authentication attempts and five failed proofs per minute, and bounds the number of pending challenges. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user. The client stores an unencrypted PKCS#8 private key in its per-user data directory (or `STARFORGE_PLAYER_KEY_PATH`); Unix permissions are restricted to the current user and Windows relies on the profile directory ACL. The private key belongs only on the client and must never be uploaded or logged. This protects against other ordinary local accounts, not malware or an attacker running as the same user.
+The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The server limits each IP to 20 authentication attempts and five failed proofs per minute, and bounds the number of pending challenges. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user.
+
+The client supports multiple local profiles. Each profile has its own ECDSA P-256 PKCS#8 private key, stored under `LocalApplicationData/Starforge/profiles/<profile-guid>/player-key.pk8`; the profile manifest is `profiles/profiles.json`. Unix permissions are 0700 for directories and 0600 for files; Windows relies on the user profile ACL. The private key belongs only on the client and must never be uploaded or logged. The server sees only the public key and its proof of possession. Several different profiles on one device therefore register as separate PlayerIds and can connect simultaneously in separate client processes. The same profile remains limited to one concurrent connection.
+
+On first migration, the previous single `player-key.pk8` (or path configured with `STARFORGE_PLAYER_KEY_PATH`) is moved into the primary profile without changing its key, preserving the existing PlayerId. A missing key for a known profile is treated as an error; the client does not silently create a replacement identity.
+
+This protects against other ordinary local accounts, not malware or an attacker running as the same user. The current profile names are local labels, not server-side usernames. Cross-device profile linking, recovery and key rotation are not yet implemented. Never copy a profile manifest to another device without its private key backup; a public key or profile GUID alone cannot recover the identity.
 
 ## TLS deployment configuration
 
-The server now requires TLS before it reads the JSON handshake. If no certificate is configured, it rejects incoming connections; there is no plaintext fallback.
+The server automatically creates a persistent self-signed TLS server identity on first launch and prints its SHA-256 fingerprint. The default identity file is under `<ServerData>/security/server-identity.bin`. TLS 1.2/1.3 is required; there is no plaintext fallback. Existing PFX settings (`STARFORGE_TLS_CERT_PATH` and `STARFORGE_TLS_CERT_PASSWORD`) are migrated on first launch when present.
 
-Create a certificate whose Subject Alternative Name contains the exact DNS name or IP address clients use to connect. For example, with OpenSSL:
+The client no longer needs `STARFORGE_SERVER_CERT_SHA256`. On the first connection to a host:port it displays the presented fingerprint and requires the user to enter the same fingerprint after checking the server console through a trusted channel. The pin is then stored locally and shared by all profiles on that device. A changed certificate requires a new explicit confirmation; expired/not-yet-valid certificates are still rejected.
 
-```bash
-openssl req -x509 -newkey rsa:3072 -sha256 -days 365 -nodes \
-  -keyout server.key -out server.crt -subj "/CN=game.example.net" \
-  -addext "subjectAltName=DNS:game.example.net"
-openssl pkcs12 -export -out server.pfx -inkey server.key -in server.crt
-openssl x509 -in server.crt -outform DER | openssl dgst -sha256
-```
+The first pin must never be blindly accepted from the same untrusted network connection. For multiple simultaneously launched profiles, complete first-time pin verification in one client before starting the others, so their terminal prompts do not compete for console input.
 
-Configure the server:
-- `STARFORGE_TLS_CERT_PATH`: path to the PFX file.
-- `STARFORGE_TLS_CERT_PASSWORD`: PFX password.
-
-Configure every client:
-- `STARFORGE_SERVER_CERT_SHA256`: the certificate SHA-256 digest as 64 hexadecimal characters (the digest only, without the `SHA256=` prefix).
-
-The client accepts a self-signed certificate only when its digest exactly matches the configured pin, and still rejects a hostname mismatch. Distribute the pin to clients through a trusted channel separate from the game connection. Never obtain a first pin from the same untrusted network connection. Rotate certificates by distributing the new pin before changing the server certificate.
-
-Keep the PFX, private key and password out of the repository and logs. Back up the certificate and pin securely; losing the private key requires an explicit certificate rotation.
+The public fingerprint is not a secret. The server's private TLS key and the client player private keys must remain local, outside the repository. Losing the server TLS identity requires a deliberate certificate rotation and re-confirmation by clients.
 
 ## Current implementation boundary
 
 The merged server/client networking layer implements:
 - TLS 1.2/1.3 before any JSON protocol bytes; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
-- A protocol-v19 two-step handshake: client sends P-256 SubjectPublicKeyInfo, server issues a 256-bit one-time challenge, client signs the domain-separated challenge, and server returns the stable PlayerId only after verification.
-- Client PKCS#8 key persistence via `PlayerKeyPairStore`; the private key is never sent over the network.
+- A protocol-v27 two-step handshake: client sends P-256 SubjectPublicKeyInfo, server issues a 256-bit one-time challenge, client signs the domain-separated challenge, and server returns the stable PlayerId only after verification.
+- Client PKCS#8 key persistence through `PlayerProfileStore` and `PlayerKeyPairStore`; each local profile has a distinct private key, and the private key is never sent over the network.
 - A per-IP limit of five failed authentication proofs per minute and a global cap on pending challenges.
 - The authenticated PlayerId is stored on the server-side ClientConnection; the temporary TCP client ID remains a routing identifier.
 
@@ -59,7 +50,7 @@ This completes network authentication integration, but not the full account-secu
 
 - Add automated TLS certificate-pin rejection and handshake timeout tests.
 - Extend authentication integration coverage to replay/invalid-signature/expired-challenge cases and verify identity after a full server restart.
-- Define private-key recovery/rotation and multi-device identity linking before production account rollout.
+- Define private-key recovery/rotation, multi-device identity linking and server-side display names before production account rollout.
 - Use the authenticated PlayerId for all future ownership checks. Never accept ownership IDs from client commands.
 - Implement encrypted per-player Builder snapshots and enforce owner isolation on load/save/delete.
 
