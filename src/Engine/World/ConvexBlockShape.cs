@@ -3,6 +3,18 @@ using System.Numerics;
 
 namespace Engine.World;
 
+/// <summary>Физические свойства однородной выпуклой формы в локальных координатах экземпляра.</summary>
+public readonly record struct ConvexShapeMassProperties(
+    double Volume,
+    double Mass,
+    Vector3 CenterOffset,
+    double Ixx,
+    double Iyy,
+    double Izz,
+    double Ixy,
+    double Ixz,
+    double Iyz);
+
 /// <summary>Полупространство выпуклой формы: dot(Normal, point) ≤ Distance.</summary>
 public readonly record struct ConvexShapePlane(Vector3 Normal, float Distance);
 
@@ -62,6 +74,96 @@ public sealed class ConvexBlockShape
         if (!dimensions.IsValid)
             throw new ArgumentOutOfRangeException(nameof(dimensions));
         return NormalizedVolume * dimensions.Volume;
+    }
+
+    /// <summary>
+    /// Точные массовые свойства однородного выпуклого многогранника.
+    /// Поверхность разбивается на ориентированные тетраэдры от начала координат; объём,
+    /// первые и вторые моменты интегрируются аналитически. Плотность задана в kg/m³.
+    /// </summary>
+    public ConvexShapeMassProperties CalculateMassProperties(BlockDimensions dimensions, double density)
+    {
+        if (!dimensions.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(dimensions));
+        if (!double.IsFinite(density) || density <= 0d)
+            throw new ArgumentOutOfRangeException(nameof(density));
+
+        Vector3 size = dimensions.Value;
+        double volume = 0d;
+        double firstX = 0d, firstY = 0d, firstZ = 0d;
+        double secondXX = 0d, secondYY = 0d, secondZZ = 0d;
+        double secondXY = 0d, secondXZ = 0d, secondYZ = 0d;
+
+        foreach (ConvexShapeFace face in Faces)
+        {
+            Vector3 first = _vertices[face.VertexIndices[0]] * size;
+            for (int i = 1; i < face.VertexIndices.Count - 1; i++)
+            {
+                Vector3 second = _vertices[face.VertexIndices[i]] * size;
+                Vector3 third = _vertices[face.VertexIndices[i + 1]] * size;
+
+                // Signed volume of tetrahedron (origin, first, second, third).
+                double tetraVolume = TripleProduct(first, second, third) / 6d;
+                if (Math.Abs(tetraVolume) < 1e-14d)
+                    continue;
+
+                double sx = first.X + second.X + third.X;
+                double sy = first.Y + second.Y + third.Y;
+                double sz = first.Z + second.Z + third.Z;
+                volume += tetraVolume;
+                firstX += tetraVolume * sx / 4d;
+                firstY += tetraVolume * sy / 4d;
+                firstZ += tetraVolume * sz / 4d;
+
+                // Integral over a tetrahedron: V/20 * (sum(v_i v_i^T) + s s^T).
+                secondXX += tetraVolume / 20d
+                    * (Square(first.X) + Square(second.X) + Square(third.X) + Square(sx));
+                secondYY += tetraVolume / 20d
+                    * (Square(first.Y) + Square(second.Y) + Square(third.Y) + Square(sy));
+                secondZZ += tetraVolume / 20d
+                    * (Square(first.Z) + Square(second.Z) + Square(third.Z) + Square(sz));
+                secondXY += tetraVolume / 20d
+                    * (first.X * first.Y + second.X * second.Y + third.X * third.Y + sx * sy);
+                secondXZ += tetraVolume / 20d
+                    * (first.X * first.Z + second.X * second.Z + third.X * third.Z + sx * sz);
+                secondYZ += tetraVolume / 20d
+                    * (first.Y * first.Z + second.Y * second.Z + third.Y * third.Z + sy * sz);
+            }
+        }
+
+        if (!double.IsFinite(volume) || Math.Abs(volume) <= 1e-12d)
+            throw new InvalidOperationException($"Форма {Kind} не имеет конечного объёма.");
+
+        // All surface faces are outward-oriented, but normalize the accumulated sign defensively.
+        double sign = Math.Sign(volume);
+        volume *= sign;
+        firstX *= sign; firstY *= sign; firstZ *= sign;
+        secondXX *= sign; secondYY *= sign; secondZZ *= sign;
+        secondXY *= sign; secondXZ *= sign; secondYZ *= sign;
+
+        double centerX = firstX / volume;
+        double centerY = firstY / volume;
+        double centerZ = firstZ / volume;
+        double mass = density * volume;
+
+        // Convert raw second moments to centroidal mass moments.
+        double centralXX = density * (secondXX - volume * centerX * centerX);
+        double centralYY = density * (secondYY - volume * centerY * centerY);
+        double centralZZ = density * (secondZZ - volume * centerZ * centerZ);
+        double centralXY = density * (secondXY - volume * centerX * centerY);
+        double centralXZ = density * (secondXZ - volume * centerX * centerZ);
+        double centralYZ = density * (secondYZ - volume * centerY * centerZ);
+
+        return new ConvexShapeMassProperties(
+            volume,
+            mass,
+            new Vector3((float)centerX, (float)centerY, (float)centerZ),
+            centralYY + centralZZ,
+            centralXX + centralZZ,
+            centralXX + centralYY,
+            -centralXY,
+            -centralXZ,
+            -centralYZ);
     }
 
     /// <summary>Проверяет, лежит ли точка в выпуклой форме. Точка задана в нормализованных локальных координатах.</summary>
@@ -369,6 +471,13 @@ public sealed class ConvexBlockShape
             + third.Distance * cross12) / determinant;
         return IsFinite(point);
     }
+
+    private static double TripleProduct(Vector3 first, Vector3 second, Vector3 third) =>
+        (double)first.X * ((double)second.Y * third.Z - (double)second.Z * third.Y)
+        + (double)first.Y * ((double)second.Z * third.X - (double)second.X * third.Z)
+        + (double)first.Z * ((double)second.X * third.Y - (double)second.Y * third.X);
+
+    private static double Square(double value) => value * value;
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);

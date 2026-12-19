@@ -42,7 +42,8 @@ public static class RemoteShipGeometrySynchronizer
                 || block.Y < 0 || block.Y >= snapshot.SizeY
                 || block.Z < 0 || block.Z >= snapshot.SizeZ
                 || block.BlockId == 0 || block.Health == 0
-                || definition is null || block.Health > definition.MaxHealth
+                || definition is null
+                || block.Health > definition.GetMaximumHealth(BlockDimensions.Unit)
                 || !occupiedCells.Add((block.X, block.Y, block.Z)))
                 return false;
         }
@@ -55,13 +56,7 @@ public static class RemoteShipGeometrySynchronizer
                 || registry.Find(instance.Block.Id) is not BlockDefinition definition)
                 return false;
 
-            int maximumHealth = Math.Clamp(
-                (int)Math.Round(
-                    definition.MaxHealth * instance.Geometry.Dimensions.Volume,
-                    MidpointRounding.AwayFromZero),
-                1,
-                ushort.MaxValue);
-            if (instance.Block.Health > maximumHealth)
+            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions))
                 return false;
         }
 
@@ -118,7 +113,8 @@ public static class RemoteShipGeometrySynchronizer
             }
 
             BlockDefinition? definition = registry.Find(change.BlockId);
-            if (change.Health == 0 || definition is null || change.Health > definition.MaxHealth)
+            if (change.Health == 0 || definition is null
+                || change.Health > definition.GetMaximumHealth(BlockDimensions.Unit))
                 return RemoteShipGeometryApplyStatus.InvalidDelta;
 
             blocks[cell] = change;
@@ -133,13 +129,7 @@ public static class RemoteShipGeometrySynchronizer
                 || registry.Find(instance.Block.Id) is not BlockDefinition definition)
                 return RemoteShipGeometryApplyStatus.InvalidDelta;
 
-            int maximumHealth = Math.Clamp(
-                (int)Math.Round(
-                    definition.MaxHealth * instance.Geometry.Dimensions.Volume,
-                    MidpointRounding.AwayFromZero),
-                1,
-                ushort.MaxValue);
-            if (instance.Block.Health > maximumHealth)
+            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions))
                 return RemoteShipGeometryApplyStatus.InvalidDelta;
 
             spatial[instance.InstanceId] = change;

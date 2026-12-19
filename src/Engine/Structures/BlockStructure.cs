@@ -368,7 +368,10 @@ public partial class BlockStructure : SceneObject
                 CellToLocal(placement.X, placement.Y, placement.Z),
                 BlockDimensions.Unit,
                 Quaternion.Identity);
-            if (!staging.TryAdd(new SpatialBlock(id, new Block(placement.BlockId, definition.MaxHealth), geometry)))
+            if (!staging.TryAdd(new SpatialBlock(
+                id,
+                new Block(placement.BlockId, ScaleMaximumHealth(definition, geometry)),
+                geometry)))
                 return false;
         }
 
@@ -1123,7 +1126,7 @@ public partial class BlockStructure : SceneObject
         if (!IsGeometryFree(blockId, targetGeometry, ignoredSpatialId))
             return false;
 
-        if (!Grid.SetBlock(x, y, z, new Block(blockId, definition.MaxHealth)))
+        if (!Grid.SetBlock(x, y, z, new Block(blockId, ScaleMaximumHealth(definition, targetGeometry))))
             return false;
 
         int index = Index(x, y, z);
@@ -1850,7 +1853,8 @@ public partial class BlockStructure : SceneObject
                 continue;
 
             BlockDefinition? definition = Registry.Find(block.Id);
-            if (definition is null || block.Health == 0 || block.Health > definition.MaxHealth)
+            if (definition is null || block.Health == 0
+                || block.Health > definition.GetMaximumHealth(BlockDimensions.Unit))
                 return false;
         }
 
@@ -1891,7 +1895,7 @@ public partial class BlockStructure : SceneObject
             int y = index / Grid.SizeX % Grid.SizeY;
             int z = index / (Grid.SizeX * Grid.SizeY);
             BlockDefinition? definition = Registry.Find(source.Grid.GetBlock(x, y, z).Id);
-            if (definition is null)
+            if (definition is null || definition.Shape != BlockShapeKind.Box)
                 return false;
 
             try
@@ -2040,7 +2044,7 @@ public partial class BlockStructure : SceneObject
             return false;
 
         BlockDefinition? definition = Registry.Find(Grid.GetBlock(x, y, z).Id);
-        if (definition is null)
+        if (definition is null || definition.Shape != BlockShapeKind.Box)
             return false;
         var material = new VoxelMaterial(definition.Mass, 1f, definition.MaxHealth);
         AdaptiveVoxelBlock restored = AdaptiveVoxelBlock.RestoreSnapshot(snapshot, SubdivisionBudget, material);
@@ -2140,7 +2144,12 @@ public partial class BlockStructure : SceneObject
             || definition is null
             || !definition.Buildable
             || !ToGridRay(worldOrigin, worldDirection, out var origin, out var direction)
-            || !Sandbox.TryPlace(origin, direction, reach, new Block(blockId, definition.MaxHealth), out placed))
+            || !Sandbox.TryPlace(
+                origin,
+                direction,
+                reach,
+                new Block(blockId, definition.GetMaximumHealth(BlockDimensions.Unit)),
+                out placed))
             return false;
 
         // Adaptive tree is allocated lazily on the first localized hit or builder subdivision.
@@ -2181,13 +2190,44 @@ public partial class BlockStructure : SceneObject
         if (block.IsAir)
             return DamageOutcome.None;
 
-        if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
+        BlockDefinition? blockDefinition = Registry.Find(block.Id);
+        if (blockDefinition is null)
+            return DamageOutcome.None;
+
+        // Adaptive subdivision still models an axis-aligned box. Until the voxel tree supports
+        // clipping against arbitrary convex shapes, non-box prototypes use scalar integrity damage
+        // and never create fragments in the empty part of their OBB envelope.
+        if (blockDefinition.Shape != BlockShapeKind.Box)
         {
-            BlockDefinition? definition = Registry.Find(block.Id);
-            if (definition is null)
+            if (!blockDefinition.ShapeGeometry.ContainsNormalizedPoint(
+                    normalizedHitPoint - new Vector3(0.5f)))
                 return DamageOutcome.None;
 
-            adaptive = CreateAdaptiveBlock(definition);
+            if (amount >= block.Health)
+            {
+                Grid.RemoveBlock(x, y, z);
+                _adaptiveBlocks.Remove(index);
+                _blockParameters.Remove(index);
+                bool wasCore = (x, y, z) == Core;
+                if (wasCore)
+                    IsDestroyed = true;
+                Recalculate();
+                BlockDestroyed?.Invoke(new BlockDestroyedInfo(x, y, z, block, wasCore));
+                return DamageOutcome.Destroyed;
+            }
+
+            ushort remainingHealth = (ushort)Math.Clamp(
+                Math.Ceiling(block.Health - amount),
+                1d,
+                blockDefinition.GetMaximumHealth(BlockDimensions.Unit));
+            Grid.SetBlock(x, y, z, block.WithHealth(remainingHealth));
+            Recalculate();
+            return DamageOutcome.Damaged;
+        }
+
+        if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
+        {
+            adaptive = CreateAdaptiveBlock(blockDefinition);
             _adaptiveBlocks[index] = adaptive;
         }
 
@@ -2377,12 +2417,19 @@ public partial class BlockStructure : SceneObject
                 continue;
 
             BlockInstanceGeometry geometry = spatialBlock.Geometry;
-            double volume = geometry.Dimensions.Volume;
-            double mass = definition.Mass * volume;
-            Vector3 localCenter = geometry.Center;
-            StructureInertiaTensor localInertia =
-                StructureInertiaTensor.ForBox(mass, geometry.Dimensions.Value)
-                    .Rotated(geometry.Orientation);
+            ConvexShapeMassProperties shapeProperties =
+                definition.ShapeGeometry.CalculateMassProperties(geometry.Dimensions, definition.Mass);
+            double volume = shapeProperties.Volume;
+            double mass = shapeProperties.Mass;
+            Vector3 localCenter = geometry.Center
+                + Vector3.Transform(shapeProperties.CenterOffset, geometry.Orientation);
+            StructureInertiaTensor localInertia = new StructureInertiaTensor(
+                shapeProperties.Ixx,
+                shapeProperties.Iyy,
+                shapeProperties.Izz,
+                shapeProperties.Ixy,
+                shapeProperties.Ixz,
+                shapeProperties.Iyz).Rotated(geometry.Orientation);
 
             if (_legacyCellBySpatialId.TryGetValue(spatialBlock.InstanceId, out int cellIndex)
                 && _adaptiveBlocks.TryGetValue(cellIndex, out AdaptiveVoxelBlock? adaptive))
@@ -2411,7 +2458,7 @@ public partial class BlockStructure : SceneObject
             }
             else
             {
-                (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+                (Vector3 min, Vector3 max) = definition.ShapeGeometry.GetAxisAlignedBounds(geometry);
                 IncludeBounds(min, max);
             }
 
@@ -2699,12 +2746,7 @@ public partial class BlockStructure : SceneObject
         return connected;
     }
 
-    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry)
-    {
-        double scaled = Math.Round(
-            definition.MaxHealth * geometry.Dimensions.Volume,
-            MidpointRounding.AwayFromZero);
-        return (ushort)Math.Clamp(scaled, 1d, ushort.MaxValue);
-    }
+    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry) =>
+        definition.GetMaximumHealth(geometry.Dimensions);
 
 }
