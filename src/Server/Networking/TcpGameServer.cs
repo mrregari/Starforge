@@ -65,6 +65,7 @@ public sealed class TcpGameServer(
     public GalaxyRegistry Galaxy => _galaxy;
     public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
     public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
+    public int ConnectedClientCount => _clients.Count;
 
     public void Start()
     {
@@ -685,7 +686,7 @@ public sealed class TcpGameServer(
             {
                 try
                 {
-                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, serverToken);
+                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, CancellationToken.None);
                     Console.WriteLine($"Builder-комната игрока {finalBuilderSnapshot.PlayerId} сохранена при отключении.");
                 }
                 catch (Exception exception) when (
