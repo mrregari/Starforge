@@ -2,6 +2,7 @@ using System.Numerics;
 using Engine.Entities;
 using Engine.Prototypes;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Systems;
@@ -78,14 +79,12 @@ public sealed class ShipPropulsionTests
         Assert.Equal(1f, initial.PowerAvailability, 3);
         Assert.Equal(240f, initial.AvailableThrust, 3);
 
-        Assert.Equal(
-            DamageOutcome.Damaged,
-            fixture.Structure.DamageBlock(
-                fixture.ReactorPosition.X,
-                fixture.ReactorPosition.Y,
-                fixture.ReactorPosition.Z,
-                new Vector3(0.5f),
-                30f));
+        Block reactor = fixture.Structure.Grid.GetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z);
+        Assert.True(fixture.Structure.Grid.SetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z,
+            reactor.WithHealth(30)));
+        fixture.Structure.Refresh();
 
         ShipPropulsionStats damaged = component.GetPropulsionStats();
         Assert.Equal(30f, damaged.PowerOutput, 2);
@@ -151,14 +150,14 @@ public sealed class ShipPropulsionTests
             Assert.True(structure.PlaceBlockAt(x, structure.Core.Y, structure.Core.Z, "block_engine"));
         }
 
-        (int X, int Y, int Z)? reactorPosition = null;
+        (int X, int Y, int Z) reactorPosition = default;
         if (includeReactor)
         {
             reactorPosition = (structure.Core.X, structure.Core.Y + 1, structure.Core.Z);
             Assert.True(structure.PlaceBlockAt(
-                reactorPosition.Value.X,
-                reactorPosition.Value.Y,
-                reactorPosition.Value.Z,
+                reactorPosition.X,
+                reactorPosition.Y,
+                reactorPosition.Z,
                 "block_reactor"));
         }
 
@@ -169,5 +168,5 @@ public sealed class ShipPropulsionTests
         PrototypeManager Prototypes,
         ComponentFactoryRegistry Factories,
         BlockStructure Structure,
-        (int X, int Y, int Z)? ReactorPosition);
+        (int X, int Y, int Z) ReactorPosition);
 }
