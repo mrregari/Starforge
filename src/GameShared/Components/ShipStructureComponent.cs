@@ -108,8 +108,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 // Прямое распределение команды перемещения на этом этапе поддерживает
                 // основные и маневровые двигатели. Остальные роли уже доступны в общем
                 // инвентаре и подключаются к отдельным allocator-командам следующим этапом.
-                if (actuator.Role is ShipActuatorRole.MainEngine or ShipActuatorRole.ManeuveringThruster
-                    && actuator.MaxThrust > 0f)
+                if (actuator.SupportsDirectTranslation && actuator.MaxThrust > 0f)
                 {
                     thrusters.Add(new ShipThruster(
                         direction,

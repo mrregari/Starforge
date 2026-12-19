@@ -145,11 +145,16 @@ public sealed class BlockRegistry
                 continue;
 
             var definition = prototype.Components.FirstOrDefault(component => component.Type == "shipBlock");
+            var actuatorDefinition = prototype.Components.FirstOrDefault(component => component.Type == "shipActuator");
             if (definition is null)
+            {
+                if (actuatorDefinition is not null)
+                    throw new InvalidDataException(
+                        $"Прототип «{prototype.Id}» задаёт shipActuator без обязательного shipBlock.");
                 continue;
+            }
 
             var data = (ShipBlockComponent)components.Create(definition);
-            var actuatorDefinition = prototype.Components.FirstOrDefault(component => component.Type == "shipActuator");
             var actuator = actuatorDefinition is null
                 ? null
                 : (ShipActuatorComponent)components.Create(actuatorDefinition);

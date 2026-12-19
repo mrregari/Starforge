@@ -118,6 +118,7 @@ public sealed class ShipPropulsionTests
         Assert.Equal(Vector3.UnitX, vectoring.ThrustDirection);
         Assert.Equal(15f, vectoring.MaxGimbalAngleDegrees);
         Assert.Equal(5, vectoring.Priority);
+        Assert.False(vectoring.SupportsDirectTranslation);
 
         var wheel = new ShipActuatorComponent(
             ShipActuatorRole.ReactionWheel,
@@ -374,6 +375,8 @@ public sealed class ShipPropulsionTests
             actuators, actuator => actuator.Role == ShipActuatorRole.ReactionWheel);
         Assert.Equal(25f, wheel.MaximumTorque);
         Assert.Equal(140f, wheel.MaximumAngularMomentum);
+        Assert.True(wheel.ProducesDirectTorque);
+        Assert.False(wheel.SupportsDirectTranslation);
 
         // На текущем прямом канале перемещения включаются только основные и RCS-двигатели.
         // Ролевые тормозные/ориентационные модули попадут в последующий 6DOF allocator.

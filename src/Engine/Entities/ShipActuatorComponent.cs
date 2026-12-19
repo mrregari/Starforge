@@ -113,6 +113,13 @@ public sealed class ShipActuatorComponent : IComponent
     /// <summary>Меньшее значение означает более высокий приоритет питания/распределения команды.</summary>
     public int Priority { get; }
 
+    /// <summary>Может ли модуль получать прямую команду линейного перемещения на текущем этапе симуляции.</summary>
+    public bool SupportsDirectTranslation =>
+        Role is ShipActuatorRole.MainEngine or ShipActuatorRole.ManeuveringThruster;
+
+    /// <summary>Имеет ли модуль собственный моментный привод, а не только плечо от линейной силы.</summary>
+    public bool ProducesDirectTorque => MaxTorque > 0f;
+
     private static Vector3 NormalizeAxis(Vector3 value, string parameterName)
     {
         float lengthSquared = value.LengthSquared();
