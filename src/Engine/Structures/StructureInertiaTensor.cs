@@ -83,6 +83,29 @@ public readonly record struct StructureInertiaTensor(
             Element(1, 2));
     }
 
+    /// <summary>Умножает тензор инерции на вектор в локальных осях тела: angular momentum = I · angular velocity.</summary>
+    public bool TryMultiply(Vector3 value, out Vector3 result)
+    {
+        result = Vector3.Zero;
+        if (!IsFinite(value)
+            || !double.IsFinite(Ixx) || !double.IsFinite(Iyy) || !double.IsFinite(Izz)
+            || !double.IsFinite(Ixy) || !double.IsFinite(Ixz) || !double.IsFinite(Iyz))
+            return false;
+
+        double x = Ixx * value.X + Ixy * value.Y + Ixz * value.Z;
+        double y = Ixy * value.X + Iyy * value.Y + Iyz * value.Z;
+        double z = Ixz * value.X + Iyz * value.Y + Izz * value.Z;
+
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)
+            || Math.Abs(x) > float.MaxValue
+            || Math.Abs(y) > float.MaxValue
+            || Math.Abs(z) > float.MaxValue)
+            return false;
+
+        result = new Vector3((float)x, (float)y, (float)z);
+        return IsFinite(result);
+    }
+
     /// <summary>
     /// Решает уравнение Эйлера для углового ускорения в локальных осях тела:
     /// I · alpha = torque. Возвращает false для сингулярного, неопределённого
