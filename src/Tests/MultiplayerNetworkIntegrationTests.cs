@@ -121,7 +121,37 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.RemoteShips?.Any(ship =>
                     ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true,
             NetworkTimeout);
-        Assert.Equal(3, publishedGeometry.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+        RemoteShipState publishedShip = publishedGeometry.RemoteShips!
+            .Single(ship => ship.EntityId == secondEntityId);
+        Assert.Equal(3, publishedShip.Blocks.Length);
+        Assert.True(publishedShip.GeometryRevision > 0);
+
+        // Damage is authoritative gameplay geometry mutation. The peer must receive
+        // only changed block health, not a second full RemoteShipState snapshot.
+        await second.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 44,
+            OriginX: 10f,
+            OriginY: 0f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0));
+        ServerMessage damageResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 44,
+            NetworkTimeout);
+        Assert.True(damageResult.Accepted, damageResult.Message);
+
+        ServerMessage geometryDelta = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShipDeltas?.Any(delta => delta.EntityId == secondEntityId) == true,
+            NetworkTimeout);
+        RemoteShipGeometryDelta shipDelta = Assert.Single(geometryDelta.RemoteShipDeltas!);
+        Assert.Equal(publishedShip.GeometryRevision, shipDelta.BaseGeometryRevision);
+        Assert.True(shipDelta.GeometryRevision > shipDelta.BaseGeometryRevision);
+        Assert.NotEmpty(shipDelta.BlockChanges);
+        Assert.Empty(geometryDelta.RemoteShips ?? []);
 
         // The second player can now move the published ship through server-authoritative
         // input. The first client must receive a changed Transform through EntityDelta.
