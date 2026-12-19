@@ -212,7 +212,7 @@ public sealed class AcmeCertificateManager(
                     pfxPassword,
                     X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable);
                 TlsServerCertificateStore.ValidateIssuedCertificate(issued, _options.Domain);
-                EnsureTrustedChain(issued, fullChainPem);
+                EnsureTrustedChain(issued, fullChainPem, allowUntrustedRoot: _options.UseStaging);
                 _certificateProvider.InstallIssued(issued, fullChainPem, _options.Domain);
             }
             finally
@@ -238,7 +238,11 @@ public sealed class AcmeCertificateManager(
         X509Certificate2Collection intermediates = TlsServerCertificateStore.LoadIntermediates(_dataDirectory);
         try
         {
-            return IsTrustedForDomain(_certificateProvider.CurrentCertificate, _options.Domain, intermediates);
+            return IsTrustedForDomain(
+                _certificateProvider.CurrentCertificate,
+                _options.Domain,
+                intermediates,
+                allowUntrustedRoot: _options.UseStaging);
         }
         finally
         {
@@ -250,14 +254,17 @@ public sealed class AcmeCertificateManager(
     private static bool IsTrustedForDomain(
         X509Certificate2 certificate,
         string domain,
-        X509Certificate2Collection intermediates)
+        X509Certificate2Collection intermediates,
+        bool allowUntrustedRoot)
     {
         try
         {
             TlsServerCertificateStore.ValidateIssuedCertificate(certificate, domain);
             using var chain = new X509Chain();
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+            chain.ChainPolicy.VerificationFlags = allowUntrustedRoot
+            ? X509VerificationFlags.AllowUnknownCertificateAuthority
+            : X509VerificationFlags.NoFlag;
             chain.ChainPolicy.TrustMode = X509ChainTrustMode.System;
             foreach (X509Certificate2 intermediate in intermediates)
                 chain.ChainPolicy.ExtraStore.Add(intermediate);
@@ -269,7 +276,7 @@ public sealed class AcmeCertificateManager(
         }
     }
 
-    private void EnsureTrustedChain(X509Certificate2 leaf, string fullChainPem)
+    private void EnsureTrustedChain(X509Certificate2 leaf, string fullChainPem, bool allowUntrustedRoot)
     {
         var certificates = new X509Certificate2Collection();
         certificates.ImportFromPem(fullChainPem);
@@ -283,10 +290,14 @@ public sealed class AcmeCertificateManager(
                 chain.ChainPolicy.ExtraStore.Add(certificate);
         }
 
-        if (!chain.Build(leaf))
+        bool built = chain.Build(leaf);
+        if (!built)
             throw new CryptographicException(
-                "ACME certificate chain is not trusted by the server OS: " +
+                "ACME certificate chain is not valid for the selected CA environment: " +
                 string.Join("; ", chain.ChainStatus.Select(status => status.StatusInformation.Trim())));
+
+        foreach (X509Certificate2 certificate in certificates)
+            certificate.Dispose();
     }
 
     private static async Task WritePrivateFileAsync(
