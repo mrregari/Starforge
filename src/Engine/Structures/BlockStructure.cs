@@ -1155,9 +1155,32 @@ public partial class BlockStructure : SceneObject
         int removed = 0;
         foreach (long id in unique)
         {
-            if (!TryRemoveSpatialBlock(id))
+            if (!_spatialWorld.TryRemove(id, out SpatialBlock block))
                 continue;
+
+            if (_legacyCellBySpatialId.Remove(id, out int legacyIndex))
+            {
+                _legacySpatialIdsByCell[legacyIndex] = 0;
+                _legacySpatialIds.Remove(id);
+                int x = legacyIndex % Grid.SizeX;
+                int y = legacyIndex / Grid.SizeX % Grid.SizeY;
+                int z = legacyIndex / (Grid.SizeX * Grid.SizeY);
+                Grid.RemoveBlock(x, y, z);
+                _blockParameters.Remove(legacyIndex);
+                _adaptiveBlocks.Remove(legacyIndex);
+            }
+
             removed++;
+            SpatialBlockDestroyed?.Invoke(new SpatialBlockDestroyedInfo(
+                block.InstanceId, block.Block, block.Geometry, WasCore: false));
+        }
+
+        if (removed > 0)
+        {
+            // Сначала удаляем всю выбранную группу, затем один раз пересчитываем связность.
+            // Иначе одиночное удаление каждого элемента уничтожает соседей как "отсоединившиеся".
+            Recalculate();
+            removed += RemoveDisconnectedSpatialBlocks();
         }
 
         return removed;
