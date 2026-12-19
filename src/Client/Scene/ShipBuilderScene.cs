@@ -111,6 +111,13 @@ public sealed class ShipBuilderScene
     private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
     private Vector3 _spatialPlacementDimensions = Vector3.One;
     private bool _spatialPlacementEnabled;
+    private float _spatialMoveSnap = 0.25f;
+    private bool _spatialMoveGizmoDragging;
+    private BlockRotationAxis _spatialMoveGizmoAxis;
+    private Vector3 _spatialMoveGizmoPivot;
+    private Vector3 _spatialMoveGizmoPlaneNormal;
+    private float _spatialMoveGizmoStartCoordinate;
+    private Vector3 _spatialMoveGizmoOffset;
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
@@ -197,6 +204,11 @@ public sealed class ShipBuilderScene
         && SelectedBlock.CanResize;
     public bool CanResizeSelectedSpatialBlock => TryGetSingleSelectedSpatialBlock(out SpatialBlock selected)
         && RegistryCanResize(selected.Block.Id);
+    public float SpatialMoveSnap => _spatialMoveSnap;
+    public bool CanUseSpatialMoveGizmo => Mode == ClientGameMode.Builder
+        && ActiveTool == ShipBuilderTool.Move
+        && _selectedSpatialBlocks.Count > 0
+        && _selectedBlocks.Count == 0;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
     public BlockRotationAxis RotationAxis => _rotationAxis;
@@ -205,14 +217,27 @@ public sealed class ShipBuilderScene
     {
         if (!Enum.IsDefined(axis))
             return;
+        CancelSpatialMoveGizmo();
         _rotationAxis = axis;
         ActiveTool = ShipBuilderTool.Rotate;
+    }
+
+    /// <summary>Задаёт шаг привязки перемещения свободной OBB-группы в метрах.</summary>
+    public void SetSpatialMoveSnap(float value)
+    {
+        if (!float.IsFinite(value) || value <= 0f)
+            return;
+
+        _spatialMoveSnap = Math.Clamp(value, 0.01f, 1000f);
     }
 
     public void SetBuilderTool(ShipBuilderTool tool)
     {
         if (!Enum.IsDefined(tool))
             return;
+
+        if (tool != ShipBuilderTool.Move)
+            CancelSpatialMoveGizmo();
 
         if (tool == ShipBuilderTool.Paste)
         {
@@ -319,6 +344,7 @@ public sealed class ShipBuilderScene
 
     public void ClearSelection()
     {
+        CancelSpatialMoveGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
         _spatialSelectionAnchor = 0;
@@ -480,6 +506,18 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
+        // Перетаскивание gizmo всегда заканчивается серверной командой либо отменой,
+        // если указатель перешёл на UI. Между кадрами не меняем авторитетную геометрию.
+        if (_spatialMoveGizmoDragging)
+        {
+            if (uiWantsMouse)
+                CancelSpatialMoveGizmo();
+            else if (input.IsLeftMouseDown)
+                UpdateSpatialMoveGizmoDrag();
+            else
+                CompleteSpatialMoveGizmoDrag();
+        }
+
         // В строительстве луч строится из реальной позиции свободного курсора.
         // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
@@ -571,7 +609,8 @@ public sealed class ShipBuilderScene
                     break;
 
                 case ShipBuilderTool.Move:
-                    MoveSelection();
+                    if (!TryBeginSpatialMoveGizmoDrag())
+                        MoveSelection();
                     break;
 
                 case ShipBuilderTool.Paste:
@@ -939,6 +978,9 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
+
+        if (CanUseSpatialMoveGizmo)
+            AddSpatialMoveGizmo(viewProjection, items);
 
         // ECS-сущности игрового мира не попадают в личную строительную комнату.
         if (Mode == ClientGameMode.Gameplay)
@@ -1475,9 +1517,20 @@ public sealed class ShipBuilderScene
 
         if (ActiveTool == ShipBuilderTool.Move && _selectedSpatialBlocks.Count > 0)
         {
-            if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialMoveAnchor)
-                || !TryGetSpatialMoveOffset(spatialMoveAnchor, out Vector3 offset))
+            if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialMoveAnchor))
                 return;
+
+            Vector3 offset;
+            if (_spatialMoveGizmoDragging)
+            {
+                offset = _spatialMoveGizmoOffset;
+                if (offset.LengthSquared() < 1e-10f)
+                    return;
+            }
+            else if (!TryGetSpatialMoveOffset(spatialMoveAnchor, out offset))
+            {
+                return;
+            }
 
             var previews = new List<SpatialBlockPlacement>(_selectedSpatialBlocks.Count);
             foreach (long id in _selectedSpatialBlocks)
@@ -2259,6 +2312,7 @@ public sealed class ShipBuilderScene
         }
 
         RefreshActiveStructures();
+        CancelSpatialMoveGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
         _spatialPlacementEnabled = false;
