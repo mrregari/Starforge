@@ -240,13 +240,11 @@ public sealed class ShipBuilderScene
     public bool CanUseLegacyMoveGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Move
             || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
-        && _selectedBlocks.Count > 0
-        && _selectedSpatialBlocks.Count == 0;
+        && _selectedBlocks.Count > 0;
     public bool CanUseLegacyRotationGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Rotate
             || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
-        && _selectedBlocks.Count > 0
-        && _selectedSpatialBlocks.Count == 0;
+        && _selectedBlocks.Count > 0;
     public bool CanUseMoveGizmo => CanUseSpatialMoveGizmo || CanUseLegacyMoveGizmo;
     public bool CanUseRotationGizmo => CanUseSpatialRotationGizmo || CanUseLegacyRotationGizmo;
     public bool TransformRotateMode => _transformRotateMode;
@@ -3050,7 +3048,7 @@ public sealed class ShipBuilderScene
     {
         cell = default;
         anchor = default;
-        if (_selectedBlocks.Count == 0 || _selectedSpatialBlocks.Count != 0)
+        if (_selectedBlocks.Count == 0)
             return false;
 
         cell = _selectedBlocks.Contains(_selectionAnchor)
