@@ -71,9 +71,17 @@ public sealed class BuilderRoomPersistenceTests
 
             Assert.NotNull(await store.LoadAsync(owner));
             Assert.Null(await store.LoadAsync(anotherPlayer));
+
+            // Даже если файл владельца физически скопировать в слот другого PlayerId,
+            // идентификатор из authenticated header не позволит выдать чужую комнату.
+            string ownerPath = Assert.Single(Directory.GetFiles(directory, "*.sfbuilder"));
+            string foreignPath = Path.Combine(directory, $"builder-{anotherPlayer:N}.sfbuilder");
+            await File.Copy(ownerPath, foreignPath);
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(anotherPlayer));
+
             Assert.Throws<InvalidDataException>(() =>
                 BuilderRoomSnapshotService.Restore(snapshot, anotherPlayer, content.Hash, content.Blocks));
-            Assert.Single(Directory.GetFiles(directory, "*.sfbuilder"));
+            Assert.Equal(2, Directory.GetFiles(directory, "*.sfbuilder").Length);
         }
         finally
         {
@@ -160,15 +168,18 @@ public sealed class BuilderRoomPersistenceTests
         try
         {
             using var store = new FileBuilderRoomStore(directory, key);
-            await Task.WhenAll(
-                store.SaveAsync(later),
-                store.SaveAsync(earlier));
+            BuilderRoomSnapshot[] competingSnapshots = Enumerable.Range(1, 32)
+                .Select(seconds => later with { SavedAtUtc = earlier.SavedAtUtc.AddSeconds(seconds) })
+                .ToArray();
+            await Task.WhenAll(competingSnapshots
+                .Select(store.SaveAsync)
+                .Append(store.SaveAsync(earlier)));
 
             BuilderRoomSnapshot loaded = (await store.LoadAsync(playerId))!;
             BlockStructure restored = BuilderRoomSnapshotService.Restore(
                 loaded, playerId, content.Hash, content.Blocks);
             Assert.Equal(3, restored.Stats.BlockCount);
-            Assert.Equal(later.SavedAtUtc, loaded.SavedAtUtc);
+            Assert.Equal(earlier.SavedAtUtc.AddSeconds(32), loaded.SavedAtUtc);
         }
         finally
         {
