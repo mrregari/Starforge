@@ -17,7 +17,7 @@
 
 1. Каталог buildable-блоков.
 2. Выбор активного блока мышью.
-3. Инспектор корабля: число блоков, масса, здоровье и disconnected count. PR #95 расширил анализ: объём, AABB габариты, локальный COM и inertia tensor с произведениями инерции; adaptive voxel blocks используют остаточную геометрию.
+3. Инспектор корабля: число блоков, масса, здоровье и disconnected count. PR #95 добавил объём, AABB габариты, COM и inertia tensor с произведениями инерции. PR #99 переключил расчёт на convex shape: клин/тетраэдр имеют реальный объём, centroid и полный тензор.
 4. Инспектор активного типа блока: prototype ID, масса, максимальная прочность.
 5. Счётчик выделенной группы и состояние clipboard.
 6. Команды очистки выделения и публикации корабля.
@@ -140,6 +140,22 @@
 - Для legacy-grid кольца X/Y/Z также перетаскиваются мышью; итог привязывается к ближайшему кратному 90°. Для OBB угол произвольный, с настройкой snap в инспекторе.
 
 
+## Выпуклые формы блоков — реализация и следующие шаги
+
+**В master — PR #97–#99, CI 263/263:**
+- `shipBlock` prototype accepts `shape`: `Box`, `Wedge`, `CornerWedge`, `BeveledBox`; default is `Box`.
+- `ConvexBlockShape` builds vertices/faces from half-spaces. `SpatialBlockWorld` uses OBB AABB only for broadphase and SAT for exact convex overlap.
+- Face connectivity requires coplanar opposing faces with positive clipped intersection area; edge/vertex-only contact does not connect.
+- Point query and spatial/legacy raycast test the real convex volume, not the empty part of the OBB.
+- Mass, volume, COM, inertia and maximum health use the actual shape. Non-Box damage checks the true hit point and currently uses scalar integrity rather than box voxel subdivision.
+- All base-game prototypes are still Box; renderer and builder previews are currently cube-based. Do not enable a new shape in default content before mesh/render/picking preview work is complete.
+
+**Следующий порядок:**
+1. Build convex meshes from shape vertices/faces, preserve hard face normals.
+2. Render local and remote legacy/OBB blocks using the prototype shape.
+3. Render shape-aware place/paste/move/rotate previews.
+4. Only then enable Wedge/CornerWedge/BeveledBox prototypes in game content.
+5. Implement convex-shape-aware adaptive voxel subdivision and localized armor damage separately.
 ## Переменные размеры блоков — фундаментальная модель
 
 - Прототип `shipBlock` определяет, можно ли менять размер экземпляра, а также минимальные и максимальные габариты по X/Y/Z.
