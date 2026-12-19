@@ -26,7 +26,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
     private readonly object _keyLock = new();
     private readonly byte[] _key;
     private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _saveLocks = new();
-    private readonly Dictionary<SectorId, long> _latestSavedAtUtcTicks = [];
+    private readonly ConcurrentDictionary<SectorId, long> _latestSavedAtUtcTicks = new();
     private bool _disposed;
 
     public FileSectorSnapshotStore(string rootDirectory, byte[] encryptionKey)
@@ -152,17 +152,28 @@ public sealed class FileSectorSnapshotStore : IDisposable
         }
     }
 
-    public Task<bool> DeleteAsync(SectorId sectorId)
+    public async Task<bool> DeleteAsync(SectorId sectorId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!sectorId.IsValid)
             throw new ArgumentException("Требуется действительный SectorId.", nameof(sectorId));
 
-        string path = GetPath(sectorId);
-        bool existed = File.Exists(path);
-        if (existed)
-            File.Delete(path);
-        return Task.FromResult(existed);
+        SemaphoreSlim saveLock = _saveLocks.GetOrAdd(sectorId, static _ => new SemaphoreSlim(1, 1));
+        await saveLock.WaitAsync();
+        try
+        {
+            string path = GetPath(sectorId);
+            bool existed = File.Exists(path);
+            if (existed)
+                File.Delete(path);
+
+            _latestSavedAtUtcTicks.TryRemove(sectorId, out _);
+            return existed;
+        }
+        finally
+        {
+            saveLock.Release();
+        }
     }
 
     public void Dispose()

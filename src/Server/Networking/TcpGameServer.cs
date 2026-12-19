@@ -759,7 +759,7 @@ public sealed class TcpGameServer(
                 try
                 {
                     await _sectorRuntimes.SaveSnapshotsAsync([finalSectorSnapshot], CancellationToken.None);
-                    Console.WriteLine($"Корабль игрока {finalSectorSnapshot.SectorId} сохранён после отключения.");
+                    Console.WriteLine($"Состояние сектора {finalSectorSnapshot.SectorId} с кораблём игрока {connection!.PlayerId} сохранено после отключения.");
                 }
                 catch (Exception exception)
                 {
@@ -987,11 +987,51 @@ public sealed class TcpGameServer(
                 {
                     rejection = "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.";
                 }
-                else if (_sectorRuntimes.PersistenceEnabled)
+                else
                 {
-                    // Сначала записываем опубликованный корабль в секторный snapshot.
-                    // Подтверждение публикации клиенту будет отправлено только после успешной записи.
-                    deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
+                    if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                        && physics is not null
+                        && sender.HasSuspendedMotion)
+                    {
+                        // Снимок публикации должен содержать те скорости, с которыми корабль
+                        // вернётся в Gameplay, а не нулевую скорость режима Builder.
+                        physics.LinearVelocity = sender.SuspendedLinearVelocity;
+                        physics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        try
+                        {
+                            // Подтверждение публикации клиенту будет отправлено только после записи.
+                            deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
+                        }
+                        catch (Exception exception)
+                        {
+                            BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
+                                previousGameplayStructure,
+                                content.Blocks,
+                                "Gameplay rollback");
+                            if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
+                                throw new InvalidOperationException("Не удалось откатить публикацию после ошибки создания snapshot.", exception);
+
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                                && physics is not null)
+                            {
+                                physics.LinearVelocity = Vector3.Zero;
+                                physics.AngularVelocity = Vector3.Zero;
+                            }
+
+                            deployedShip = false;
+                            rejection = "Публикация отменена: сервер не смог создать проверенный снимок корабля.";
+                            Console.WriteLine($"Не удалось создать snapshot публикации игрока {sender.PlayerId}: {exception}");
+                        }
+                    }
+                    else
+                    {
+                        sender.IsBuilderMode = false;
+                        sender.HasSuspendedMotion = false;
+                    }
                 }
             }
 
@@ -1008,10 +1048,6 @@ public sealed class TcpGameServer(
                 }
 
                 sender.IsBuilderMode = true;
-            }
-            else if (rejection is null && !deployedShip)
-            {
-                sender.IsBuilderMode = false;
             }
         }
 
@@ -1031,8 +1067,7 @@ public sealed class TcpGameServer(
             {
                 await _sectorRuntimes.SaveSnapshotsAsync([deploymentSnapshot], cancellationToken);
             }
-            catch (Exception exception) when (
-                exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (Exception exception)
             {
                 lock (_simulationLock)
                 {
@@ -1042,16 +1077,31 @@ public sealed class TcpGameServer(
                         "Gameplay rollback");
                     if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
                         throw new InvalidOperationException("Не удалось откатить неуспешную публикацию корабля.", exception);
+
+                    if (sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                        && ship is not null
+                        && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                        && physics is not null)
+                    {
+                        physics.LinearVelocity = Vector3.Zero;
+                        physics.AngularVelocity = Vector3.Zero;
+                    }
+
                     sender.IsBuilderMode = true;
                 }
 
                 Console.WriteLine($"Публикация корабля игрока {sender.PlayerId} не сохранена: {exception}");
-                await sender.SendAsync(new ServerMessage(
-                    NetworkMessageTypes.CommandResult,
-                    Accepted: false,
-                    Message: "Публикация отменена: сервер не смог надёжно сохранить корабль.",
-                    Revision: sender.Revision), cancellationToken);
-                return;
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    await sender.SendAsync(new ServerMessage(
+                        NetworkMessageTypes.CommandResult,
+                        Accepted: false,
+                        Message: "Публикация отменена: сервер не смог надёжно сохранить корабль.",
+                        Revision: sender.Revision), cancellationToken);
+                    return;
+                }
+
+                throw;
             }
         }
 
@@ -1066,15 +1116,7 @@ public sealed class TcpGameServer(
                     throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
                 }
 
-                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                    && physics is not null
-                    && sender.HasSuspendedMotion)
-                {
-                    physics.LinearVelocity = sender.SuspendedLinearVelocity;
-                    physics.AngularVelocity = sender.SuspendedAngularVelocity;
-                    sender.HasSuspendedMotion = false;
-                }
-
+                sender.HasSuspendedMotion = false;
                 sender.IsBuilderMode = false;
             }
         }
@@ -1087,7 +1129,9 @@ public sealed class TcpGameServer(
             Message: builderMode
                 ? "Открыта личная строительная комната."
                 : deployedShip
-                    ? "Корабль опубликован и сохранён в игровом мире."
+                    ? _sectorRuntimes.PersistenceEnabled
+                        ? "Корабль опубликован и сохранён в игровом мире."
+                        : "Корабль опубликован в текущем игровом мире; постоянное сохранение отключено."
                     : "Выполнен вход в игровое пространство.",
             Revision: sender.Revision), cancellationToken);
 
