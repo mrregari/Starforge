@@ -138,7 +138,7 @@ public static class DebugTestArena
             new Vector3(20f, 8f, 2f), new Vector4(0.9f, 0.25f, 0.18f, 1f), true);
 
         // Пандус и крупные опорные тумбы для визуальной проверки габаритов и ориентации.
-        Add("test_ramp", new Vector3(-27f, -0.05f, 12f),
+        Add("test_ramp", new Vector3(-27f, 0.8f, 12f),
             new Vector3(14f, 0.5f, 10f), new Vector4(0.25f, 0.48f, 0.72f, 1f), true,
             Quaternion.CreateFromAxisAngle(Vector3.UnitX, 0.22f));
         Add("test_pillar_low", new Vector3(-27f, 1.5f, -8f),
