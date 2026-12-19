@@ -69,10 +69,18 @@ public static class TlsServerCertificateStore
         ValidateIssuedCertificate(certificate, expectedDomain);
 
         var parsedChain = new X509Certificate2Collection();
-        parsedChain.ImportFromPem(fullChainPem);
-        if (parsedChain.Count < 2
-            || !CryptographicOperations.FixedTimeEquals(parsedChain[0].RawData, certificate.RawData))
-            throw new CryptographicException("ACME PEM chain must start with the issued leaf certificate and include its issuer.");
+        try
+        {
+            parsedChain.ImportFromPem(fullChainPem);
+            if (parsedChain.Count < 2
+                || !CryptographicOperations.FixedTimeEquals(parsedChain[0].RawData, certificate.RawData))
+                throw new CryptographicException("ACME PEM chain must start with the issued leaf certificate and include its issuer.");
+        }
+        finally
+        {
+            foreach (X509Certificate2 chainCertificate in parsedChain)
+                chainCertificate.Dispose();
+        }
 
         string chainPath = GetChainPath(dataDirectory);
         string identityPath = GetIdentityPath(dataDirectory);
