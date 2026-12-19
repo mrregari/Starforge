@@ -318,6 +318,184 @@ public partial class BlockStructure : SceneObject
         && CanReplaceSpatialGeometry(replacements)
         && TryReplaceSpatialBlocks(replacements);
 
+    /// <summary>Проверяет смешанное перемещение legacy/OBB без изменения геометрии.</summary>
+    public bool CanMoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        Vector3 offset)
+    {
+        ArgumentNullException.ThrowIfNull(legacySources);
+        ArgumentNullException.ThrowIfNull(spatialInstanceIds);
+        if (IsDestroyed || legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > MaximumBatchPlacementCount
+            || !IsFiniteVector(offset))
+            return false;
+
+        int deltaX = (int)MathF.Round(offset.X);
+        int deltaY = (int)MathF.Round(offset.Y);
+        int deltaZ = (int)MathF.Round(offset.Z);
+        if ((deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            || Vector3.DistanceSquared(offset, new Vector3(deltaX, deltaY, deltaZ)) > 1e-8f)
+            return false;
+
+        SynchronizeLegacyGrid();
+        var legacyDestinations = new Dictionary<long, (int X, int Y, int Z)>();
+        var sourceCells = new HashSet<(int X, int Y, int Z)>();
+        var destinationCells = new HashSet<(int X, int Y, int Z)>();
+        foreach (var source in legacySources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z)
+                || source == Core
+                || !sourceCells.Add(source)
+                || Grid.GetBlock(source.X, source.Y, source.Z).IsAir)
+                return false;
+
+            int targetX = source.X + deltaX;
+            int targetY = source.Y + deltaY;
+            int targetZ = source.Z + deltaZ;
+            if (!Grid.IsInside(targetX, targetY, targetZ)
+                || !destinationCells.Add((targetX, targetY, targetZ)))
+                return false;
+
+            long legacyId = _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)];
+            if (legacyId == 0 || !legacyDestinations.TryAdd(
+                legacyId, (targetX, targetY, targetZ)))
+                return false;
+        }
+
+        foreach (var destination in destinationCells)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceCells.Contains(destination))
+                return false;
+
+        var selectedSpatialIds = new HashSet<long>();
+        foreach (long instanceId in spatialInstanceIds)
+            if (instanceId <= 0 || !selectedSpatialIds.Add(instanceId)
+                || _legacySpatialIds.Contains(instanceId)
+                || !_spatialWorld.TryGet(instanceId, out _))
+                return false;
+
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+        {
+            SpatialBlock candidate = current;
+            if (legacyDestinations.TryGetValue(current.InstanceId, out var destination))
+            {
+                candidate = current with
+                {
+                    Geometry = new BlockInstanceGeometry(
+                        CellToLocal(destination.X, destination.Y, destination.Z),
+                        current.Geometry.Dimensions,
+                        current.Geometry.Orientation)
+                };
+            }
+            else if (selectedSpatialIds.Contains(current.InstanceId))
+            {
+                candidate = current with
+                {
+                    Geometry = new BlockInstanceGeometry(
+                        current.Geometry.Center + offset,
+                        current.Geometry.Dimensions,
+                        current.Geometry.Orientation)
+                };
+            }
+
+            if (!staging.TryAdd(candidate))
+                return false;
+        }
+
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
+    }
+
+    /// <summary>Проверяет смешанный quarter-turn поворот legacy/OBB без изменения геометрии.</summary>
+    public bool CanRotateMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns)
+    {
+        ArgumentNullException.ThrowIfNull(legacySources);
+        ArgumentNullException.ThrowIfNull(spatialInstanceIds);
+        if (IsDestroyed || legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > MaximumBatchPlacementCount
+            || !Enum.IsDefined(axis) || quarterTurns is 0 or < -3 or > 3
+            || !legacySources.Contains(pivot))
+            return false;
+
+        SynchronizeLegacyGrid();
+        var legacyDestinations = new Dictionary<long, (int X, int Y, int Z)>();
+        var sourceCells = new HashSet<(int X, int Y, int Z)>();
+        var destinationCells = new HashSet<(int X, int Y, int Z)>();
+        foreach (var source in legacySources)
+        {
+            if (!Grid.IsInside(source.X, source.Y, source.Z)
+                || source == Core
+                || !sourceCells.Add(source)
+                || Grid.GetBlock(source.X, source.Y, source.Z).IsAir
+                || !TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination)
+                || !Grid.IsInside(destination.X, destination.Y, destination.Z)
+                || !destinationCells.Add(destination))
+                return false;
+
+            long legacyId = _legacySpatialIdsByCell[Index(source.X, source.Y, source.Z)];
+            if (legacyId == 0 || !legacyDestinations.TryAdd(legacyId, destination))
+                return false;
+        }
+
+        foreach (var destination in destinationCells)
+            if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                && !sourceCells.Contains(destination))
+                return false;
+
+        var selectedSpatialIds = new HashSet<long>();
+        foreach (long instanceId in spatialInstanceIds)
+            if (instanceId <= 0 || !selectedSpatialIds.Add(instanceId)
+                || _legacySpatialIds.Contains(instanceId)
+                || !_spatialWorld.TryGet(instanceId, out _))
+                return false;
+
+        Vector3 pivotPosition = CellToLocal(pivot.X, pivot.Y, pivot.Z);
+        Vector3 axisVector = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => throw new ArgumentOutOfRangeException(nameof(axis))
+        };
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(axisVector, quarterTurns * (MathF.PI / 2f));
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock current in _spatialWorld.GetAll())
+        {
+            SpatialBlock candidate = current;
+            if (legacyDestinations.TryGetValue(current.InstanceId, out var destination))
+            {
+                candidate = current with
+                {
+                    Geometry = new BlockInstanceGeometry(
+                        CellToLocal(destination.X, destination.Y, destination.Z),
+                        current.Geometry.Dimensions,
+                        Quaternion.Normalize(rotation * current.Geometry.Orientation))
+                };
+            }
+            else if (selectedSpatialIds.Contains(current.InstanceId))
+            {
+                candidate = current with
+                {
+                    Geometry = new BlockInstanceGeometry(
+                        pivotPosition + Vector3.Transform(current.Geometry.Center - pivotPosition, rotation),
+                        current.Geometry.Dimensions,
+                        Quaternion.Normalize(rotation * current.Geometry.Orientation))
+                };
+            }
+
+            if (!staging.TryAdd(candidate))
+                return false;
+        }
+
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
+    }
+
     /// <summary>
     /// Атомарно перемещает смешанную группу legacy-ячеек и свободных OBB-блоков.
     /// Legacy-сетка принимает только целочисленное смещение; OBB получает тот же вектор в метрах.
