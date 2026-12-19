@@ -379,20 +379,47 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             worldContactPoint - transform.Position,
             inverseRotation);
 
-        // Ищем реальный блок со стороны удара, а не наносим урон случайному элементу корпуса.
-        float reach = halfExtents.Length() * 2f + DamageRayExtraReach;
-        Vector3 rayOrigin = localContact - localNormal * reach;
-        if (!structure.RaycastSpatial(
-                rayOrigin,
-                localNormal,
-                reach,
-                out SpatialBlockRaycastHit hit,
-                includeLegacy: true))
-            return;
+        // Коллайдер корабля — консервативный OBB, поэтому точка его контакта может попасть
+        // в пустоту вогнутого корпуса. Ищем настоящий spatial-блок, который сильнее всего
+        // выступает на сторону удара, а среди почти одинаковых граней выбираем ближайший.
+        long targetInstanceId = 0;
+        Vector3 targetHitPoint = Vector3.Zero;
+        float nearestSurfacePlane = float.PositiveInfinity;
+        float nearestTangentialDistanceSquared = float.PositiveInfinity;
 
-        Vector3 insideHitPoint = hit.Position + localNormal * 0.005f;
-        _ = BlockConnectivitySystem.DamageSpatialBlock(
-            structure, hit.Block.InstanceId, insideHitPoint, damage);
+        foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
+        {
+            BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
+            if (definition is null || block.Block.Health == 0)
+                continue;
+
+            Vector3 surfacePoint = definition.ShapeGeometry.GetSupportPoint(
+                block.Geometry, -localNormal);
+            Vector3 delta = surfacePoint - localContact;
+            float planeDistance = Vector3.Dot(delta, localNormal);
+            Vector3 tangentialDelta = delta - localNormal * planeDistance;
+            float tangentialDistanceSquared = tangentialDelta.LengthSquared();
+            if (!float.IsFinite(planeDistance) || !float.IsFinite(tangentialDistanceSquared))
+                continue;
+
+            bool isCloserToObstacle = planeDistance < nearestSurfacePlane - 0.05f;
+            bool isSameLeadingSurface = MathF.Abs(planeDistance - nearestSurfacePlane) <= 0.05f;
+            bool isBetterTangentialMatch = tangentialDistanceSquared < nearestTangentialDistanceSquared;
+            if (!isCloserToObstacle && !(isSameLeadingSurface && isBetterTangentialMatch))
+                continue;
+
+            nearestSurfacePlane = planeDistance;
+            nearestTangentialDistanceSquared = tangentialDistanceSquared;
+            targetInstanceId = block.InstanceId;
+            // Смещаемся чуть внутрь материала, чтобы не попасть точно на плавающую границу.
+            targetHitPoint = surfacePoint + localNormal * 0.005f;
+        }
+
+        if (targetInstanceId != 0)
+        {
+            _ = BlockConnectivitySystem.DamageSpatialBlock(
+                structure, targetInstanceId, targetHitPoint, damage);
+        }
     }
 
     private static bool IsFinite(Vector3 value) =>
