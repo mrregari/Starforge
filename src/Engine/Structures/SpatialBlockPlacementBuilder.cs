@@ -67,16 +67,22 @@ public static class SpatialBlockPlacementBuilder
                 continue;
 
             float targetExtent = GetComponent(targetHalf, axis);
-            float newExtent = GetComponent(placementHalf, axis);
-            float minimumCenter = -targetExtent + newExtent;
-            float maximumCenter = targetExtent - newExtent;
+            float step = GetComponent(dimensions.Value, axis);
+            float span = targetExtent * 2f;
+            int slotCount = (int)MathF.Floor(span / step + 1e-5f);
             float snappedCenter = 0f;
 
-            if (minimumCenter <= maximumCenter)
+            if (slotCount > 0)
             {
-                float step = GetComponent(dimensions.Value, axis);
-                float index = MathF.Round((GetComponent(localHit, axis) - minimumCenter) / step);
-                snappedCenter = Math.Clamp(minimumCenter + index * step, minimumCenter, maximumCenter);
+                // Если размер не делит грань целиком, остаток распределяется по краям.
+                // Слоты остаются одинаковыми и никогда не начинают пересекаться из-за Clamp.
+                float occupiedSpan = slotCount * step;
+                float firstCenter = -occupiedSpan * 0.5f + step * 0.5f;
+                float slot = MathF.Round(
+                    (GetComponent(localHit, axis) - firstCenter) / step,
+                    MidpointRounding.AwayFromZero);
+                slot = Math.Clamp(slot, 0f, slotCount - 1f);
+                snappedCenter = firstCenter + slot * step;
             }
 
             SetComponent(ref localCenter, axis, snappedCenter);
