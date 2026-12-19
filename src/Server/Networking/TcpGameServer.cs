@@ -424,9 +424,10 @@ public sealed class TcpGameServer(
 
             BlockStructure gameplayWorld;
             BlockStructure builderWorld;
+            SectorRuntime gameplayRuntime;
+            Entity scout;
             try
             {
-                gameplayWorld = createSandbox();
                 BuilderRoomSnapshot? savedRoom = _builderRoomStore is null
                     ? null
                     : await _builderRoomStore.LoadAsync(identity.PlayerId, serverToken);
@@ -439,16 +440,53 @@ public sealed class TcpGameServer(
                         content.Blocks);
                 if (savedRoom is not null)
                     Console.WriteLine($"Builder-комната игрока {identity.PlayerId} восстановлена.");
+
+                lock (_simulationLock)
+                {
+                    OwnedShipLocation? savedShip = FindOwnedShip(identity.PlayerId);
+                    if (savedShip is OwnedShipLocation existing)
+                    {
+                        scout = existing.Entity;
+                        gameplayRuntime = existing.Runtime;
+                        if (!scout.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                            || structure is null)
+                        {
+                            throw new InvalidDataException("Сохранённый корабль владельца не содержит BlockStructure.");
+                        }
+
+                        gameplayWorld = structure.Structure;
+                        if (!scout.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                            || control is null)
+                        {
+                            throw new InvalidDataException("Сохранённый корабль владельца не содержит ShipControl.");
+                        }
+
+                        control.SetInput(ShipControlState.Neutral);
+                        Console.WriteLine(
+                            $"Восстановлен корабль {existing.Entity.GetComponent<ShipOwnershipComponent>().ShipId} игрока {identity.PlayerId} в секторе {gameplayRuntime.Id}.");
+                    }
+                    else
+                    {
+                        gameplayWorld = createSandbox();
+                        gameplayRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+                        scout = gameplayRuntime.Entities.Spawn("ship_scout");
+                        scout.SetComponent(new ShipStructureComponent(gameplayWorld));
+                        scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
+                        scout.GetComponent<TransformComponent>().Position =
+                            new Vector3((clientId - 1) * 12f, 0f, 0f);
+                        gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
+                    }
+                }
             }
             catch (Exception exception) when (
                 exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
             {
-                Console.WriteLine($"Не удалось восстановить Builder-комнату {identity.PlayerId}: {exception}");
+                Console.WriteLine($"Не удалось восстановить игровые данные игрока {identity.PlayerId}: {exception}");
                 var rejected = new ServerHandshakeResponse(
                     false,
                     NetworkProtocol.Version,
                     content.Hash,
-                    "Личное сохранение Builder повреждено или несовместимо; оно не было перезаписано.");
+                    "Не удалось восстановить личную верфь или принадлежащий игроку корабль; сохранения не изменены.");
                 await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
                 return;
             }
@@ -462,23 +500,15 @@ public sealed class TcpGameServer(
             await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
 
-            Entity scout;
             lock (_simulationLock)
             {
-                SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
-                scout = homeRuntime.Entities.Spawn("ship_scout");
-                scout.SetComponent(new ShipStructureComponent(gameplayWorld));
-                scout.GetComponent<TransformComponent>().Position =
-                    new Vector3((clientId - 1) * 12f, 0f, 0f);
-                homeRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
-
                 connection = new ClientConnection(
-                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, homeRuntime, scout.Id, identity.PlayerId);
+                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
                 if (!connection.TryQueueSend(CreateWorldSnapshot(connection))
-                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, homeRuntime.Sectors)))
+                    || !connection.TryQueueSend(CreateEntitySnapshot(connection, gameplayRuntime.Sectors)))
                 {
                     throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
                 }
@@ -486,10 +516,10 @@ public sealed class TcpGameServer(
                 if (!_clients.TryAdd(clientId, connection))
                     throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
 
-                _sectorRuntimes.AttachPlayer(homeRuntime);
+                _sectorRuntimes.AttachPlayer(gameplayRuntime);
             }
 
-            Console.WriteLine($"Игрок {clientId}: в общий ECS-мир добавлен корабль {scout.PrototypeId} #{scout.Id}.");
+            Console.WriteLine($"Игрок {clientId}: активирован корабль {scout.PrototypeId} #{scout.Id}.");
 
             Console.WriteLine($"Игрок {clientId} ({identity.PlayerId}) подключён ({remote}). Личная песочница открыта.");
 
@@ -657,6 +687,7 @@ public sealed class TcpGameServer(
         finally
         {
             BuilderRoomSnapshot? finalBuilderSnapshot = null;
+            SectorSnapshot? finalSectorSnapshot = null;
             lock (_simulationLock)
             {
                 _clients.TryRemove(clientId, out _);
@@ -677,9 +708,29 @@ public sealed class TcpGameServer(
                         }
                     }
 
-                    // Удаление сущности будет видно остальным клиентам как EntityDelta.
-                    connection.Runtime.Sectors.RemoveEntity(connection.ControlledEntityId);
-                    connection.Entities.Remove(connection.ControlledEntityId);
+                    // Отключение не уничтожает принадлежащий игроку корабль: он остаётся
+                    // в секторе как обычная игровая сущность и виден остальным игрокам.
+                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? ownedShip)
+                        && ownedShip is not null
+                        && IsOwnedBy(ownedShip, connection.PlayerId)
+                        && ownedShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
+                        && control is not null)
+                    {
+                        control.SetInput(ShipControlState.Neutral);
+                    }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        try
+                        {
+                            finalSectorSnapshot = SectorSnapshotService.Capture(connection.Runtime);
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Не удалось создать финальный снимок сектора {connection.Runtime.Id}: {exception.Message}");
+                        }
+                    }
+
                     _sectorRuntimes.DetachPlayer(connection.Runtime);
                     connection.Dispose();
                 }
@@ -703,9 +754,22 @@ public sealed class TcpGameServer(
                 }
             }
 
+            if (finalSectorSnapshot is not null)
+            {
+                try
+                {
+                    await _sectorRuntimes.SaveSnapshotsAsync([finalSectorSnapshot], CancellationToken.None);
+                    Console.WriteLine($"Корабль игрока {finalSectorSnapshot.SectorId} сохранён после отключения.");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"Ошибка сохранения корабля после отключения игрока {connection!.PlayerId}: {exception}");
+                }
+            }
+
             if (connection is not null)
             {
-                // Не допускаем повторный вход до завершения финального сохранения.
+                // Не допускаем повторный вход до завершения финальной записи обеих частей состояния.
                 lock (_simulationLock)
                     _onlinePlayerIds.Remove(connection.PlayerId);
             }
@@ -719,7 +783,7 @@ public sealed class TcpGameServer(
             }
 
             _clientTasks.TryRemove(clientId, out _);
-            Console.WriteLine($"Сессия игрока {clientId} закрыта; корабль удалён из общего мира.");
+            Console.WriteLine($"Сессия игрока {clientId} закрыта; корабль оставлен в игровом мире.");
         }
     }
 
@@ -739,6 +803,7 @@ public sealed class TcpGameServer(
             {
                 if (!connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
                     || controlledShip is null
+                    || !IsOwnedBy(controlledShip, connection.PlayerId)
                     || !controlledShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
                     || control is null)
                 {
@@ -818,6 +883,10 @@ public sealed class TcpGameServer(
             {
                 rejection = "Управляемый корабль не найден.";
             }
+            else if (!IsOwnedBy(ship!, sender.PlayerId))
+            {
+                rejection = "Переход отклонён: корабль не принадлежит этой учётной записи.";
+            }
             else if (!sender.Runtime.Sectors.TryGetSector(sender.ControlledEntityId, out SectorId currentSectorId)
                 || !_galaxy.TryGet(currentSectorId, out SectorDescriptor? currentSector)
                 || currentSector is null)
@@ -891,27 +960,45 @@ public sealed class TcpGameServer(
     {
         bool builderMode = command.Mode == ClientGameMode.Builder;
         bool deployedShip = false;
-        bool deploymentRejected = false;
+        string? rejection = null;
+        ShipStructureSnapshot? previousGameplayStructure = null;
+        SectorSnapshot? deploymentSnapshot = null;
+
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode == builderMode)
                 return;
 
-            // Выход из приватного Builder публикует последнюю собранную конфигурацию
-            // в игровой корабль. Сервер повторно проверяет целостность всей конструкции.
-            if (!builderMode && sender.IsBuilderMode)
+            if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                || ship is null
+                || !IsOwnedBy(ship, sender.PlayerId)
+                || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+                || shipStructure is null)
             {
+                rejection = "Операция отклонена: управляемый корабль не принадлежит этой учётной записи.";
+            }
+            else if (!builderMode && sender.IsBuilderMode)
+            {
+                // Сначала сохраняем исходную gameplay-конструкцию для отката, затем меняем
+                // её содержимое. ShipStructureComponent ссылается на тот же объект.
+                previousGameplayStructure = SectorSnapshotService.CaptureBuilderRoom(sender.GameplayWorld);
                 deployedShip = sender.GameplayWorld.TryReplaceContentsFrom(sender.BuilderWorld);
-                deploymentRejected = !deployedShip;
+                if (!deployedShip)
+                {
+                    rejection = "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.";
+                }
+                else if (_sectorRuntimes.PersistenceEnabled)
+                {
+                    // Сначала записываем опубликованный корабль в секторный snapshot.
+                    // Подтверждение публикации клиенту будет отправлено только после успешной записи.
+                    deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
+                }
             }
 
-            if (!deploymentRejected
-                && sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-                && ship is not null
-                && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                && physics is not null)
+            if (rejection is null && builderMode)
             {
-                if (builderMode)
+                if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                    && physics is not null)
                 {
                     sender.SuspendedLinearVelocity = physics.LinearVelocity;
                     sender.SuspendedAngularVelocity = physics.AngularVelocity;
@@ -919,26 +1006,77 @@ public sealed class TcpGameServer(
                     physics.LinearVelocity = Vector3.Zero;
                     physics.AngularVelocity = Vector3.Zero;
                 }
-                else if (sender.HasSuspendedMotion)
+
+                sender.IsBuilderMode = true;
+            }
+            else if (rejection is null && !deployedShip)
+            {
+                sender.IsBuilderMode = false;
+            }
+        }
+
+        if (rejection is not null)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                Accepted: false,
+                Message: rejection,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        if (deploymentSnapshot is not null)
+        {
+            try
+            {
+                await _sectorRuntimes.SaveSnapshotsAsync([deploymentSnapshot], cancellationToken);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                lock (_simulationLock)
+                {
+                    BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
+                        previousGameplayStructure!,
+                        content.Blocks,
+                        "Gameplay rollback");
+                    if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
+                        throw new InvalidOperationException("Не удалось откатить неуспешную публикацию корабля.", exception);
+                    sender.IsBuilderMode = true;
+                }
+
+                Console.WriteLine($"Публикация корабля игрока {sender.PlayerId} не сохранена: {exception}");
+                await sender.SendAsync(new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    Accepted: false,
+                    Message: "Публикация отменена: сервер не смог надёжно сохранить корабль.",
+                    Revision: sender.Revision), cancellationToken);
+                return;
+            }
+        }
+
+        if (deployedShip)
+        {
+            lock (_simulationLock)
+            {
+                if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                    || ship is null
+                    || !IsOwnedBy(ship, sender.PlayerId))
+                {
+                    throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
+                }
+
+                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                    && physics is not null
+                    && sender.HasSuspendedMotion)
                 {
                     physics.LinearVelocity = sender.SuspendedLinearVelocity;
                     physics.AngularVelocity = sender.SuspendedAngularVelocity;
                     sender.HasSuspendedMotion = false;
                 }
+
+                sender.IsBuilderMode = false;
             }
-
-            if (!deploymentRejected)
-                sender.IsBuilderMode = builderMode;
-        }
-
-        if (deploymentRejected)
-        {
-            await sender.SendAsync(new ServerMessage(
-                NetworkMessageTypes.CommandResult,
-                Accepted: false,
-                Message: "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.",
-                Revision: sender.Revision), cancellationToken);
-            return;
         }
 
         sender.Revision++;
@@ -949,7 +1087,7 @@ public sealed class TcpGameServer(
             Message: builderMode
                 ? "Открыта личная строительная комната."
                 : deployedShip
-                    ? "Корабль опубликован в игровом мире."
+                    ? "Корабль опубликован и сохранён в игровом мире."
                     : "Выполнен вход в игровое пространство.",
             Revision: sender.Revision), cancellationToken);
 
@@ -1657,7 +1795,10 @@ public sealed class TcpGameServer(
 
     private void BroadcastRemoteShipGeometry(ClientConnection owner)
     {
-        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(owner);
+        if (!owner.Entities.TryGet(owner.ControlledEntityId, out Entity? ship) || ship is null)
+            return;
+
+        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
         if (snapshot is null)
             return;
 
@@ -1715,23 +1856,19 @@ public sealed class TcpGameServer(
             return Array.Empty<RemoteShipState>();
         }
 
-        ClientConnection[] connections = _clients.Values
-            .Append(currentConnection)
-            .Distinct()
-            .ToArray();
-        var snapshots = new List<RemoteShipState>(Math.Min(entityIds.Count, connections.Length));
+        var snapshots = new List<RemoteShipState>(entityIds.Count);
 
-        foreach (ClientConnection connection in connections)
+        foreach (long entityId in entityIds.Order())
         {
-            if (!entityIds.Contains(connection.ControlledEntityId)
-                || !ReferenceEquals(connection.Runtime, currentConnection.Runtime)
-                || !connection.Runtime.Sectors.TryGetSector(connection.ControlledEntityId, out SectorId shipSector)
+            if (!currentConnection.Entities.TryGet(entityId, out Entity? entity)
+                || entity is null
+                || !currentConnection.Runtime.Sectors.TryGetSector(entityId, out SectorId shipSector)
                 || shipSector != currentSector)
             {
                 continue;
             }
 
-            RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(connection);
+            RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(entity);
             if (snapshot is not null)
                 snapshots.Add(snapshot);
         }
@@ -1739,9 +1876,15 @@ public sealed class TcpGameServer(
         return snapshots.ToArray();
     }
 
-    private static RemoteShipState? TryCreateRemoteShipSnapshot(ClientConnection connection)
+    private static RemoteShipState? TryCreateRemoteShipSnapshot(Entity entity)
     {
-        BlockStructure world = connection.GameplayWorld;
+        if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+            || shipStructure is null)
+        {
+            return null;
+        }
+
+        BlockStructure world = shipStructure.Structure;
         if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
             return null;
 
@@ -1760,7 +1903,7 @@ public sealed class TcpGameServer(
             return null;
 
         return new RemoteShipState(
-            connection.ControlledEntityId,
+            entity.Id,
             world.Grid.SizeX,
             world.Grid.SizeY,
             world.Grid.SizeZ,
@@ -1848,6 +1991,64 @@ public sealed class TcpGameServer(
 
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
         x + world.Grid.SizeX * (y + world.Grid.SizeY * z);
+
+    private OwnedShipLocation? FindOwnedShip(Guid ownerPlayerId)
+    {
+        if (ownerPlayerId == Guid.Empty)
+            throw new ArgumentException("PlayerId не может быть пустым.", nameof(ownerPlayerId));
+
+        // В текущей development-галактике число секторов фиксировано и невелико.
+        // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
+        if (_sectorRuntimes.PersistenceEnabled)
+        {
+            foreach (SectorDescriptor descriptor in _galaxy.RegisteredSectors)
+                _sectorRuntimes.GetOrCreate(descriptor.Id);
+        }
+
+        var ownedShips = new List<OwnedShipLocation>();
+        var shipIds = new HashSet<Guid>();
+        foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
+        foreach (Entity entity in runtime.Entities.All)
+        {
+            if (!entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
+                || ownership is null)
+            {
+                continue;
+            }
+
+            if (ownership.ShipId == Guid.Empty
+                || ownership.OwnerPlayerId == Guid.Empty
+                || !shipIds.Add(ownership.ShipId))
+            {
+                throw new InvalidDataException("В галактике найдена повторная или некорректная идентичность корабля.");
+            }
+
+            if (ownership.OwnerPlayerId != ownerPlayerId)
+                continue;
+
+            if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                || structure is null
+                || !runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId)
+                || sectorId != runtime.Id)
+            {
+                throw new InvalidDataException("Сохранённый корабль владельца не имеет корректной структуры или членства в секторе.");
+            }
+
+            ownedShips.Add(new OwnedShipLocation(runtime, entity));
+        }
+
+        if (ownedShips.Count > 1)
+            throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
+
+        return ownedShips.Count == 0 ? null : ownedShips[0];
+    }
+
+    private static bool IsOwnedBy(Entity entity, Guid playerId) =>
+        entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
+        && ownership is not null
+        && ownership.OwnerPlayerId == playerId;
+
+    private readonly record struct OwnedShipLocation(SectorRuntime Runtime, Entity Entity);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
