@@ -1008,7 +1008,7 @@ public sealed class BlockStructureSpatialTests
         IReadOnlyList<long> group = structure.GetSpatialConnectedGroup(first.InstanceId);
 
         Assert.Equal(new[] { first.InstanceId, second.InstanceId }.Order(), group);
-        Assert.All(group, structure.IsSpatialBlockConnected);
+        Assert.All(group, instanceId => Assert.True(structure.IsSpatialBlockConnected(instanceId)));
     }
 
 }
