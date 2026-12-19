@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `b7710ea4d94356c6d542adb48df4baf6e7c5a2dd` (PR #71–#78 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью; PR #78 — OBB Rotation Gizmo с произвольным server-authoritative поворотом (protocol v22). CI PR #78: Release Build успешен, 214/214 тестов, 0 ошибок/пропусков.
+**Проверенная кодовая база master:** `cb792b9ecd473c5d58ac52869a76db1d2104668d` (PR #71–#78 merged; PR #79 synchronizes this roadmap). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью; PR #78 — OBB Rotation Gizmo с произвольным server-authoritative поворотом (protocol v22). CI PR #78: Release Build успешен, 214/214 тестов, 0 ошибок/пропусков.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `6f4888713bde91637f46c1dc8f894cd2c6398bf8`. PR #31–#77 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — пространственный Move Gizmo и metric snap.
+Проверенная кодовая база: `master` на commit `cb792b9ecd473c5d58ac52869a76db1d2104668d`. PR #31–#78 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — пространственный Move Gizmo и metric snap; PR #78 — Rotation Gizmo и произвольный server-authoritative поворот (protocol v22). CI PR #78: Release Build, 214/214 тестов.
 
 ## Уже реализовано
 
@@ -372,7 +372,7 @@ Starforge — многопользовательская космическая 
 
 ## Очередь A — закрыть сетевые пробелы и постоянное владение кораблями
 
-Проверенная кодовая база `master` после PR #77: `6f4888713bde91637f46c1dc8f894cd2c6398bf8`.
+Проверенная кодовая база `master` после PR #78 и синхронизации roadmap PR #79: `cb792b9ecd473c5d58ac52869a76db1d2104668d`.
 
 1. **Выполнено в PR #33 (в master):** тесты запускают настоящий TCP-сервер и два сокет-клиента; CI прошёл (81 тест, Release Build).
 2. **Частично выполнено:** проверены движение по серверному вводу, переходы между секторами и обновление interest set. PR #71 проверяет восстановление принадлежащего корабля после reconnect/full server restart. Общая сессия персонажа/инвентаря пока не реализована; обработка некорректных пакетов и ручная проверка графического клиента ещё нужны.
@@ -503,7 +503,7 @@ Starforge — многопользовательская космическая 
 - A/D — боковая тяга влево/вправо без поворота корпуса.
 - J/L — рыскание; стрелки вверх/вниз — тангаж; Q/E — крен.
 - Одновременная продольная и боковая тяга нормализуется, поэтому диагональное движение не получает дополнительную мощность.
-- Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v21 (PR #74). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
+- Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v22 (PR #78). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
 
 **Реализовано в PR #43 (первый проход):**
 - `Mouse Steering` включён по умолчанию: движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос; W/S и A/D сохраняют тягу и боковое перемещение.
@@ -520,13 +520,13 @@ Starforge — многопользовательская космическая 
 
 # Следующий сетевой приоритет и развитие конструктора
 
-PR #73/#74 завершили базовый цикл репликации ship geometry для legacy grid и OBB: сервер отправляет full snapshot при появлении корабля и per-client deltas при изменениях; клиент атомарно применяет их по BaseGeometryRevision/GeometryRevision и запрашивает full snapshot при рассинхронизации. Протокол v21. TCP/TLS tests покрывают recovery, повторное изменение уже опубликованного корабля и повторное появление после смены interest set. CI PR #74: 202/202. PR #75/#76/#77 улучшили верфь: keyboard focus capture и OBB Move Gizmo. Последний CI: Release Build, 207/207 тестов, 0 ошибок/пропусков.
+PR #73/#74 завершили базовый цикл репликации ship geometry для legacy grid и OBB: сервер отправляет full snapshot при появлении корабля и per-client deltas при изменениях; клиент атомарно применяет их по BaseGeometryRevision/GeometryRevision и запрашивает full snapshot при рассинхронизации. Протокол v21. TCP/TLS tests покрывают recovery, повторное изменение уже опубликованного корабля и повторное появление после смены interest set. CI PR #74: 202/202. PR #75/#76/#77/#78 улучшили верфь: keyboard focus capture, OBB Move Gizmo и OBB Rotation Gizmo. CI PR #78: Release Build, 214/214 тестов, 0 ошибок/пропусков.
 
 **Ограничения, оставленные на следующие этапы:** adaptive voxel tree и внутренние фрагменты пока не передаются; универсальная репликация произвольных ECS-компонентов, spatial interest внутри сектора, client prediction/server correction и fuzz/load остаются отдельными задачами. Ручной графический тест двух клиентов не выполнялся.
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 добавляет кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). Следующий этап — единый Transform Gizmo для legacy-grid и свободных OBB-блоков, затем связываем геометрию с функциональными системами корабля.
+Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). Следующий этап — единый Transform Gizmo для legacy-grid и свободных OBB-блоков, затем связываем геометрию с функциональными системами корабля.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -551,6 +551,15 @@ PR #73/#74 завершили базовый цикл репликации ship 
 12. [x] OBB Move Gizmo: оси X/Y/Z, drag, metric snap, ghost preview и server-authoritative commit — PR #76/#77; CI 207/207.
 13. [x] Rotation Gizmo: кольца X/Y/Z, угловой snap 15° по умолчанию, preview, серверная атомарная команда произвольного OBB-поворота — PR #78, protocol v22.
 14. [ ] Треугольные/клиновидные/скошенные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
+
+**Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
+
+| Направление | Оценка | Что ещё мешает считать завершённым |
+|---|---:|---|
+| Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
+| OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 80% | Нет смешанных legacy+OBB групп; отдельные операции legacy и OBB ещё не объединены |
+| Единый Transform Gizmo | 0% | Пока существуют отдельные Move и Rotate инструменты |
+| Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
 Подробные границы UI и порядок развития конструктора описаны в `SHIP_BUILDER_UI.md`. Жизненный цикл владения опубликованным кораблём описан в `SHIP_OWNERSHIP.md`.
 
@@ -584,5 +593,5 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - [x] Клиентский consumer и snapshot recovery в PR #74 (master): protocol v21, атомарное применение дельт, проверка revisions, восстановление snapshot и interest-set re-entry. CI: 202/202. Adaptive voxel tree пока не реплицируется.
 - [x] UI keyboard capture в PR #75: редакторские shortcuts не срабатывают, когда ImGui владеет клавиатурным фокусом. CI: 203/203.
 - [x] OBB Move Gizmo в PR #76/#77: X/Y/Z axis drag, настраиваемый snap, ghost preview, server-authoritative commit, устойчивый view-aligned drag plane. CI: Release Build и 207/207 тестов.
-- [ ] OBB Rotation Gizmo с угловой привязкой и произвольным вращением — следующая задача.
+- [x] OBB Rotation Gizmo с угловой привязкой и произвольным вращением — PR #78, protocol v22; CI: Release Build и 214/214 тестов.
 
