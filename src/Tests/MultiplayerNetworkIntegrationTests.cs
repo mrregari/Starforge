@@ -685,6 +685,148 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task HandshakeLimit_RejectsExcessTlsConnectionsAndRecoversAfterCleanup()
+    {
+        await using RunningServer server = RunningServer.Start();
+        var heldConnections = new List<(TcpClient Client, SslStream Stream)>();
+
+        async Task<(TcpClient Client, SslStream Stream)> OpenTlsWithoutApplicationHandshakeAsync()
+        {
+            var client = new TcpClient { NoDelay = true };
+            try
+            {
+                using var timeout = new CancellationTokenSource(NetworkTimeout);
+                await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port, timeout.Token);
+                var transport = new SslStream(
+                    client.GetStream(),
+                    leaveInnerStreamOpen: false,
+                    (_, certificate, _, errors) =>
+                        CertificatePin.Validate(certificate, server.CertificateSha256, errors));
+
+                try
+                {
+                    await transport.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "localhost",
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                    }, timeout.Token);
+                    return (client, transport);
+                }
+                catch
+                {
+                    transport.Dispose();
+                    throw;
+                }
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+
+        try
+        {
+            // Complete TLS for all 32 allowed handshakes, but deliberately do not
+            // send the application handshake. Each connection therefore holds a
+            // handshake slot until the test closes it.
+            for (int i = 0; i < 32; i++)
+                heldConnections.Add(await OpenTlsWithoutApplicationHandshakeAsync());
+
+            var overflowClient = new TcpClient { NoDelay = true };
+            await overflowClient.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
+            using (overflowClient)
+            using (var overflowTransport = new SslStream(
+                overflowClient.GetStream(),
+                leaveInnerStreamOpen: false,
+                (_, certificate, _, errors) =>
+                    CertificatePin.Validate(certificate, server.CertificateSha256, errors)))
+            using (var timeout = new CancellationTokenSource(NetworkTimeout))
+            {
+                Task handshake = overflowTransport.AuthenticateAsClientAsync(
+                    new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "localhost",
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                    },
+                    timeout.Token);
+
+                Task completed = await Task.WhenAny(handshake, Task.Delay(NetworkTimeout));
+                Assert.Same(handshake, completed);
+                await Assert.ThrowsAnyAsync<Exception>(async () => await handshake);
+            }
+        }
+        finally
+        {
+            foreach ((TcpClient client, SslStream stream) in heldConnections)
+            {
+                stream.Dispose();
+                client.Dispose();
+            }
+        }
+
+        // Closing the stalled handshakes must release their semaphore leases.
+        await Task.Delay(250);
+        await using TestPeer recovered = await TestPeer.ConnectAsync(server);
+        await recovered.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await recovered.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+    }
+
+    [Fact]
+    public async Task BuilderMutationBurst_ReturnsRateLimitFeedbackWithoutDroppingTheSession()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+        await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        const int commandCount = 32;
+        const long firstRequestId = 10_000;
+        for (int index = 0; index < commandCount; index++)
+        {
+            await peer.SendAsync(new ClientBuilderHistoryCommand(
+                NetworkMessageTypes.UndoBuilderEdit,
+                RequestId: firstRequestId + index));
+        }
+
+        var receivedRequestIds = new HashSet<long>();
+        int rateLimitedCount = 0;
+        for (int index = 0; index < commandCount; index++)
+        {
+            ServerMessage result = await peer.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.CommandResult
+                    && message.RequestId is long requestId
+                    && requestId >= firstRequestId
+                    && requestId < firstRequestId + commandCount,
+                NetworkTimeout);
+
+            Assert.True(result.RequestId is long requestId && receivedRequestIds.Add(requestId));
+            if (result.Message?.Contains("лимит частоты", StringComparison.OrdinalIgnoreCase) == true)
+                rateLimitedCount++;
+        }
+
+        Assert.Equal(commandCount, receivedRequestIds.Count);
+        Assert.True(rateLimitedCount > 0,
+            "A burst above the Builder mutation budget must return explicit rate-limit results.");
+
+        // After the bucket refills, the same live session must still accept commands.
+        await Task.Delay(300);
+        const long recoveryRequestId = 20_000;
+        await peer.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit,
+            RequestId: recoveryRequestId));
+
+        ServerMessage recovered = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.RequestId == recoveryRequestId,
+            NetworkTimeout);
+        Assert.DoesNotContain("лимит частоты", recovered.Message ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Handshake_RejectsIncompatibleProtocolAndContent()
     {
         await using RunningServer server = RunningServer.Start();
