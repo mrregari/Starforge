@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `52a85751194fcc359455f518cd430bc1d98391c3` (PR #71–#78 merged; PR #79 synchronizes this roadmap). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью; PR #78 — OBB Rotation Gizmo с произвольным server-authoritative поворотом (protocol v22). CI PR #78: Release Build успешен, 214/214 тестов, 0 ошибок/пропусков.
+**Проверенная кодовая база master:** `9589a4602d2b41acbea604a32f81a40f022f98ae` (PR #71–#84 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#77 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, UI input capture и spatial Move Gizmo находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#84 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, UI input capture, OBB Move/Rotation Gizmo и единый Transform для legacy-grid/OBB находятся в master.
 
 ---
 
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. В PR #84 общий 3D gizmo расширен на legacy-grid и OBB-группы: X/Y/Z move handles и rotation rings используют единый подход, но режимы пока переключаются отдельно. Следующие подзадачи — mixed legacy+OBB selection, единая транзакция для смешанной группы и ручная проверка Vulkan-клиента; затем связываем геометрию с функциональными системами корабля.
+Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп: сетка перемещается с шагом 1 ячейка и поворачивается кратно 90°, OBB — с метрическим snap и произвольным углом. Остаются mixed legacy+OBB selection, единая атомарная транзакция смешанной группы и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -550,7 +550,8 @@ PR #73/#74 завершили базовый цикл репликации ship 
 11. [x] Автосохранение/загрузка SectorRuntime и безопасная выгрузка неактивных секторов из RAM — PR #64 в master.
 12. [x] OBB Move Gizmo: оси X/Y/Z, drag, metric snap, ghost preview и server-authoritative commit — PR #76/#77; CI 207/207.
 13. [x] Rotation Gizmo: кольца X/Y/Z, угловой snap 15° по умолчанию, preview, серверная атомарная команда произвольного OBB-поворота — PR #78, protocol v22.
-14. [ ] Треугольные/клиновидные/скошенные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
+14. [x] Единая точка входа Transform и общие Move/Rotate gizmo для legacy-grid и OBB — PR #82/#84; CI PR #84: 225/225.
+15. [ ] Треугольные/клиновидные/скошенные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
 
@@ -558,8 +559,22 @@ PR #73/#74 завершили базовый цикл репликации ship 
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 80% | Нет смешанных legacy+OBB групп; отдельные операции legacy и OBB ещё не объединены |
-| Единый Transform Gizmo | 75% | PR #82 объединил точку входа и режимы Move/Rotate; PR #84 добавляет общие X/Y/Z handles и кольца для legacy-grid и OBB. Не готовы mixed legacy+OBB группы и одновременное отображение обоих режимов |
+| Единый Transform Gizmo | 75% | Точка входа и режимы Move/Rotate готовы (PR #82); одинаковые X/Y/Z handles/rings работают для отдельного legacy-grid или OBB выделения (PR #84). Не готовы смешанное выделение, единая атомарная транзакция legacy+OBB и ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
+
+**Детализация выполнения единого Transform (инженерная оценка):**
+
+| Подзадача | Готовность | Статус |
+|---|---:|---|
+| Одна точка входа Transform и переключатель Move/Rotate | 100% | PR #82, CI 217/217 |
+| 3D Move/Rotate handles для legacy-grid | 100% | PR #84; шаг 1 ячейка и поворот 90° |
+| 3D Move/Rotate handles для OBB | 100% | PR #76–#78/#84; метрический и угловой snap |
+| Preview и серверная атомарная валидация каждого типа отдельно | 100% | Текущие отдельные legacy/OBB транзакции |
+| Смешанное выделение legacy+OBB и общий pivot | 0% | Следующая крупная задача |
+| Одна серверная транзакция, атомарно изменяющая обе геометрии | 0% | Следующая крупная задача |
+| Ручной тест обеих разновидностей gizmo в Vulkan-клиенте | 0% | Не выполнялся |
+
+Оценка 75% относится к первому проходу Transform, а не ко всей системе строительства. CI PR #84: Release Build, 225/225 тестов, 0 ошибок, 0 пропусков; сборка также сообщила 9 warnings.
 
 Подробные границы UI и порядок развития конструктора описаны в `SHIP_BUILDER_UI.md`. Жизненный цикл владения опубликованным кораблём описан в `SHIP_OWNERSHIP.md`.
 
