@@ -77,7 +77,6 @@ public sealed class AcmeCertificateManager(
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        IAcmeContext acme = await CreateAcmeContextAsync(cancellationToken);
         X509Certificate2 current = _certificateProvider.CurrentCertificate;
         if (IsCurrentCertificateTrusted()
             && current.NotAfter.ToUniversalTime() - DateTime.UtcNow > RenewalWindow)
@@ -88,6 +87,7 @@ public sealed class AcmeCertificateManager(
 
         try
         {
+            IAcmeContext acme = await CreateAcmeContextAsync(cancellationToken);
             await IssueAndInstallAsync(acme, cancellationToken);
         }
         catch when (IsCurrentCertificateTrusted()
@@ -263,8 +263,8 @@ public sealed class AcmeCertificateManager(
             using var chain = new X509Chain();
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             chain.ChainPolicy.VerificationFlags = allowUntrustedRoot
-            ? X509VerificationFlags.AllowUnknownCertificateAuthority
-            : X509VerificationFlags.NoFlag;
+                ? X509VerificationFlags.AllowUnknownCertificateAuthority
+                : X509VerificationFlags.NoFlag;
             chain.ChainPolicy.TrustMode = X509ChainTrustMode.System;
             foreach (X509Certificate2 intermediate in intermediates)
                 chain.ChainPolicy.ExtraStore.Add(intermediate);
@@ -282,7 +282,9 @@ public sealed class AcmeCertificateManager(
         certificates.ImportFromPem(fullChainPem);
         using var chain = new X509Chain();
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+        chain.ChainPolicy.VerificationFlags = allowUntrustedRoot
+            ? X509VerificationFlags.AllowUnknownCertificateAuthority
+            : X509VerificationFlags.NoFlag;
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.System;
         foreach (X509Certificate2 certificate in certificates)
         {
@@ -290,14 +292,19 @@ public sealed class AcmeCertificateManager(
                 chain.ChainPolicy.ExtraStore.Add(certificate);
         }
 
-        bool built = chain.Build(leaf);
-        if (!built)
-            throw new CryptographicException(
-                "ACME certificate chain is not valid for the selected CA environment: " +
-                string.Join("; ", chain.ChainStatus.Select(status => status.StatusInformation.Trim())));
-
-        foreach (X509Certificate2 certificate in certificates)
-            certificate.Dispose();
+        try
+        {
+            bool built = chain.Build(leaf);
+            if (!built)
+                throw new CryptographicException(
+                    "ACME certificate chain is not valid for the selected CA environment: " +
+                    string.Join("; ", chain.ChainStatus.Select(status => status.StatusInformation.Trim())));
+        }
+        finally
+        {
+            foreach (X509Certificate2 certificate in certificates)
+                certificate.Dispose();
+        }
     }
 
     private static async Task WritePrivateFileAsync(
