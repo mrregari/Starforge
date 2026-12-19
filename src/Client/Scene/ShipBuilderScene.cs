@@ -506,8 +506,12 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
-        // Перетаскивание gizmo всегда заканчивается серверной командой либо отменой,
-        // если указатель перешёл на UI. Между кадрами не меняем авторитетную геометрию.
+        // В строительстве луч строится из реальной позиции свободного курсора.
+        // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
+        UpdateInteractionRay(input, viewportWidth, viewportHeight);
+        FindTarget();
+
+        // Используем луч текущего кадра, а не позицию курсора из предыдущего кадра.
         if (_spatialMoveGizmoDragging)
         {
             if (uiWantsMouse)
@@ -518,10 +522,6 @@ public sealed class ShipBuilderScene
                 CompleteSpatialMoveGizmoDrag();
         }
 
-        // В строительстве луч строится из реальной позиции свободного курсора.
-        // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
-        UpdateInteractionRay(input, viewportWidth, viewportHeight);
-        FindTarget();
         UpdateGhostPreview(uiWantsMouse);
 
         bool selectClicked = input.ConsumeSelectClick(out bool selectGroup, out bool addToSelection);
