@@ -252,6 +252,33 @@ public partial class BlockStructure : SceneObject
         return false;
     }
 
+    /// <summary>Проверяет изменение геометрии выбранного экземпляра без изменения структуры.</summary>
+    public bool CanSetSpatialGeometry(long instanceId, BlockInstanceGeometry geometry)
+    {
+        if (!geometry.IsValid || instanceId == _coreSpatialInstanceId
+            || !_spatialWorld.TryGet(instanceId, out SpatialBlock original))
+            return false;
+
+        BlockDefinition? definition = Registry.Find(original.Block.Id);
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(geometry.Dimensions.Value))
+            return false;
+
+        ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
+        SpatialBlock[] replacements = _spatialWorld.GetAll()
+            .Where(block => !_legacySpatialIds.Contains(block.InstanceId) || block.InstanceId == instanceId)
+            .Select(block => block.InstanceId == instanceId
+                ? block with
+                {
+                    Geometry = geometry,
+                    Block = block.Block.WithHealth(resizedHealth)
+                }
+                : block)
+            .ToArray();
+
+        return CanReplaceSpatialGeometry(replacements);
+    }
+
     /// <summary>
     /// Рассчитывает новый центр свободного блока при изменении габаритов.
     /// Ближайшая соприкасающаяся грань используется как опора и остаётся на месте.
