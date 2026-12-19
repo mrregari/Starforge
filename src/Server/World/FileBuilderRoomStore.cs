@@ -27,6 +27,9 @@ public sealed class FileBuilderRoomStore : IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
+        // AdaptiveVoxelBlockSnapshot stores System.Numerics.Vector3 as public fields.
+        // Without IncludeFields, JSON would silently write empty objects and lose geometry.
+        IncludeFields = true,
         MaxDepth = 128
     };
 
