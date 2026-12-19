@@ -84,9 +84,9 @@ public sealed class RemoteShipGeometrySynchronizerTests
         Assert.Contains(updated.Blocks, block =>
             block.X == 1 && block.Y == 1 && block.Z == 1 && block.Health == maximumHealth - 5);
         Assert.Contains(updated.Blocks, block => block.X == 2 && block.Y == 1 && block.Z == 1);
-        Assert.Equal([11L, 12L], updated.SpatialBlocks!.Select(block => block.InstanceId).ToArray());
+        Assert.Equal(new long[] { 11, 12 }, updated.SpatialBlocks!.Select(block => block.InstanceId).ToArray());
         Assert.Equal(1.5f, updated.SpatialBlocks[0].CenterX);
-        Assert.Equal(original.GeometryRevision, original.GeometryRevision);
+        Assert.Equal(4L, original.GeometryRevision);
         Assert.Equal(2, original.Blocks.Length);
         Assert.Equal(2, original.SpatialBlocks!.Length);
     }
