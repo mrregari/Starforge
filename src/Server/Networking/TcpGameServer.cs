@@ -648,6 +648,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.PlaceMixedBlocks)
+                {
+                    ClientMixedBlockPlaceCommand? mixedPlace =
+                        JsonSerializer.Deserialize<ClientMixedBlockPlaceCommand>(line, JsonOptions);
+                    if (mixedPlace is null)
+                        break;
+
+                    await ProcessMixedPlaceCommandAsync(connection, mixedPlace, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.PlaceSpatialBlocks)
                 {
                     ClientSpatialBlockPlaceCommand? spatialPlace =
@@ -1579,6 +1590,63 @@ public sealed class TcpGameServer(
                     : command.Type == NetworkMessageTypes.UndoBuilderEdit
                         ? "Нет доступных операций для отмены."
                         : "Нет доступных операций для повтора.";
+            }
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMixedPlaceCommandAsync(
+        ClientConnection sender,
+        ClientMixedBlockPlaceCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Смешанная вставка доступна только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode && command.IsValid
+                && command.LegacyEdits is not null
+                && command.SpatialPlacements is not null)
+            {
+                var spatialPlacements = new SpatialBlockPlacement[command.SpatialPlacements.Length];
+                bool validPlacements = true;
+                for (int i = 0; i < command.SpatialPlacements.Length; i++)
+                {
+                    if (command.SpatialPlacements[i].TryToPlacement(
+                        sender.BuilderWorld.Registry, out spatialPlacements[i]))
+                        continue;
+                    validPlacements = false;
+                    break;
+                }
+
+                if (validPlacements)
+                {
+                    var legacyPlacements = command.LegacyEdits
+                        .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                        .ToArray();
+                    accepted = sender.BuilderWorld.TryPlaceMixedBlocks(
+                        legacyPlacements,
+                        spatialPlacements);
+                }
+
+                message = accepted
+                    ? $"Смешанно размещено блоков: {command.LegacyEdits.Length + command.SpatialPlacements.Length}."
+                    : "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.";
             }
 
             if (accepted)

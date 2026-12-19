@@ -388,6 +388,24 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.False(mixedRotateRejected.Accepted);
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
 
+        await first.SendAsync(new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 109,
+            LegacyEdits: [new BlockEdit(-1, 0, 0, hullId)],
+            SpatialPlacements:
+            [
+                new SpatialBlockPlacementData(
+                    hullId,
+                    CenterX: 10f, CenterY: 10f, CenterZ: 10f,
+                    SizeX: 1f, SizeY: 1f, SizeZ: 1f,
+                    RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f)
+            ]));
+        ServerMessage mixedPlaceRejected = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 109,
+            NetworkTimeout);
+        Assert.False(mixedPlaceRejected.Accepted);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
+
         await first.SendAsync(new ClientSpatialBlockTransformCommand(
             NetworkMessageTypes.TransformSpatialBlocks,
             RequestId: 106,
@@ -442,6 +460,69 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(spatialRedoResult.Accepted, spatialRedoResult.Message);
         ServerMessage spatialRedoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         Assert.Single(spatialRedoDelta.SpatialBlocks!);
+
+        // Успешная смешанная вставка проходит через настоящий TLS/TCP сервер.
+        // Legacy-ячея и свободный OBB должны примениться одной транзакцией.
+        await first.SendAsync(new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 110,
+            LegacyEdits: [new BlockEdit(4, 5, 4, hullId)],
+            SpatialPlacements:
+            [
+                new SpatialBlockPlacementData(
+                    hullId,
+                    CenterX: 0f, CenterY: 2f, CenterZ: 0f,
+                    SizeX: 1f, SizeY: 1f, SizeZ: 1f,
+                    RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f)
+            ]));
+        ServerMessage mixedPlaceResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 110,
+            NetworkTimeout);
+        Assert.True(mixedPlaceResult.Accepted, mixedPlaceResult.Message);
+        ServerMessage mixedPlaceDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState mixedLegacyBlock = Assert.Single(
+            mixedPlaceDelta.Blocks!, block => block.X == 4 && block.Y == 5 && block.Z == 4);
+        Assert.Equal(hullId, mixedLegacyBlock.BlockId);
+        SpatialBlockState mixedSpatialBlock = Assert.Single(
+            mixedPlaceDelta.SpatialBlocks!, block => block.InstanceId != firstSpatialId);
+        Assert.Equal(0f, mixedSpatialBlock.CenterX, 4);
+        Assert.Equal(2f, mixedSpatialBlock.CenterY, 4);
+
+        // Undo removes both geometry types with one history command.
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 111));
+        ServerMessage mixedUndoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 111,
+            NetworkTimeout);
+        Assert.True(mixedUndoResult.Accepted, mixedUndoResult.Message);
+        ServerMessage mixedUndoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState removedMixedLegacy = Assert.Single(
+            mixedUndoDelta.Blocks!, block => block.X == 4 && block.Y == 5 && block.Z == 4);
+        Assert.Equal((ushort)0, removedMixedLegacy.BlockId);
+        Assert.Single(mixedUndoDelta.SpatialBlocks!, block => block.InstanceId == firstSpatialId);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 112));
+        ServerMessage mixedRedoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 112,
+            NetworkTimeout);
+        Assert.True(mixedRedoResult.Accepted, mixedRedoResult.Message);
+        ServerMessage mixedRedoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Contains(mixedRedoDelta.Blocks!, block =>
+            block.X == 4 && block.Y == 5 && block.Z == 4 && block.BlockId == hullId);
+        Assert.Equal(2, mixedRedoDelta.SpatialBlocks!.Length);
+
+        // Возвращаем Builder-комнату в исходное состояние до проверки публикации.
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 113));
+        ServerMessage mixedRestoreResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 113,
+            NetworkTimeout);
+        Assert.True(mixedRestoreResult.Accepted, mixedRestoreResult.Message);
+        ServerMessage mixedRestoreDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Single(mixedRestoreDelta.SpatialBlocks!);
+        Assert.Contains(mixedRestoreDelta.Blocks!, block =>
+            block.X == 4 && block.Y == 5 && block.Z == 4 && block.BlockId == 0);
 
         // Builder edits remain private. The peer must not receive the new OBB geometry before publish.
         Assert.False(await second.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
