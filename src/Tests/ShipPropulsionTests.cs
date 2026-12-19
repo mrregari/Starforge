@@ -113,6 +113,41 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipControlSystem_UsesFullStructureInertiaTensorForRotation()
+    {
+        Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 0.35f);
+
+        ShipPropulsionStats propulsion = ship.GetComponent<ShipStructureComponent>().GetPropulsionStats();
+        Vector3 localTorque = Vector3.UnitY * propulsion.AvailableManeuveringTorque;
+        Assert.True(fixture.Structure.Stats.InertiaTensor.TrySolve(
+            localTorque, out Vector3 localAngularAcceleration));
+
+        const float deltaSeconds = 0.001f;
+        Vector3 expectedWorldAcceleration = Vector3.Transform(
+            localAngularAcceleration, transform.Rotation);
+        Vector3 expectedAngularVelocity = expectedWorldAcceleration * deltaSeconds;
+        expectedAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
+
+        ship.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(Throttle: 0f, Pitch: 0f, Yaw: 1f, Roll: 0f));
+
+        new ShipControlSystem().Update(entities, deltaSeconds);
+
+        Vector3 actual = ship.GetComponent<PhysicsComponent>().AngularVelocity;
+        Assert.Equal(expectedAngularVelocity.X, actual.X, 5);
+        Assert.Equal(expectedAngularVelocity.Y, actual.Y, 5);
+        Assert.Equal(expectedAngularVelocity.Z, actual.Z, 5);
+        Assert.True(actual.Length() > 0f);
+        Assert.NotEqual(Vector3.UnitY, Vector3.Normalize(actual));
+    }
+
+    [Fact]
     public void ShipControlSystem_EngineWithoutReactorProducesNoPoweredThrust()
     {
         Fixture fixture = CreateFixture(engineCount: 1, includeReactor: false);
