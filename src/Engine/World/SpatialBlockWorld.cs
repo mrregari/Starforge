@@ -33,6 +33,7 @@ public sealed class SpatialBlockWorld
     private readonly Dictionary<long, SpatialBlock> _blocks = [];
     private readonly Dictionary<CellKey, HashSet<long>> _cells = [];
     private readonly HashSet<long> _largeBlocks = [];
+    private readonly Func<ushort, ConvexBlockShape> _shapeResolver;
 
     private readonly record struct CellKey(long X, long Y, long Z);
 
@@ -43,7 +44,8 @@ public sealed class SpatialBlockWorld
 
     public SpatialBlockWorld(
         float cellSize = DefaultCellSize,
-        int maximumCellsPerBlock = DefaultMaximumCellsPerBlock)
+        int maximumCellsPerBlock = DefaultMaximumCellsPerBlock,
+        Func<ushort, ConvexBlockShape>? shapeResolver = null)
     {
         if (!float.IsFinite(cellSize) || cellSize <= 0f)
             throw new ArgumentOutOfRangeException(nameof(cellSize));
@@ -52,6 +54,8 @@ public sealed class SpatialBlockWorld
 
         CellSize = cellSize;
         MaximumCellsPerBlock = maximumCellsPerBlock;
+        _shapeResolver = shapeResolver
+            ?? (static _ => ConvexBlockShapeLibrary.Get(BlockShapeKind.Box));
     }
 
     /// <summary>Размер ячейки broadphase-индекса. Он не ограничивает размеры самих блоков.</summary>
@@ -59,6 +63,9 @@ public sealed class SpatialBlockWorld
 
     /// <summary>Максимальное число hash-grid ячеек на один экземпляр до помещения в overflow-список.</summary>
     public int MaximumCellsPerBlock { get; }
+
+    /// <summary>Поставщик convex-геометрии по prototype BlockId; staging worlds должны наследовать тот же resolver.</summary>
+    public Func<ushort, ConvexBlockShape> ShapeResolver => _shapeResolver;
 
     public int Count => _blocks.Count;
 
@@ -79,7 +86,7 @@ public sealed class SpatialBlockWorld
             || !TryGetCellRange(block.Geometry, out CellRange range))
             return false;
 
-        if (rejectOverlaps && FindOverlaps(block.Geometry, block.InstanceId, range).Count != 0)
+        if (rejectOverlaps && FindOverlaps(block, range).Count != 0)
             return false;
 
         _blocks.Add(block.InstanceId, block);
@@ -95,14 +102,14 @@ public sealed class SpatialBlockWorld
             || !TryGetCellRange(geometry, out CellRange newRange))
             return false;
 
-        if (rejectOverlaps && FindOverlaps(geometry, instanceId, newRange).Count != 0)
+        SpatialBlock updated = current with { Geometry = geometry };
+        if (rejectOverlaps && FindOverlaps(updated, newRange).Count != 0)
             return false;
 
         if (!TryGetCellRange(current.Geometry, out CellRange oldRange))
             throw new InvalidOperationException("Существующая геометрия блока перестала соответствовать spatial index.");
 
         RemoveFromIndex(instanceId, oldRange);
-        SpatialBlock updated = current with { Geometry = geometry };
         _blocks[instanceId] = updated;
         AddToIndex(instanceId, newRange);
         return true;
@@ -174,7 +181,7 @@ public sealed class SpatialBlockWorld
         foreach (long id in candidates.Order())
         {
             SpatialBlock candidate = _blocks[id];
-            if (!candidate.Geometry.ContainsPoint(point))
+            if (!_shapeResolver(candidate.Block.Id).ContainsPoint(candidate.Geometry, point))
                 continue;
 
             block = candidate;
@@ -194,13 +201,22 @@ public sealed class SpatialBlockWorld
         if (!IsFinite(min) || !IsFinite(max))
             return [];
 
+        ConvexBlockShape queryShape = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
         HashSet<long> candidates = CollectCandidates(min, max);
         return candidates
             .Select(id => _blocks[id])
-            .Where(block => block.Geometry.Overlaps(geometry))
+            .Where(block => ConvexBlockCollision.Overlaps(
+                queryShape, geometry, _shapeResolver(block.Block.Id), block.Geometry))
             .OrderBy(block => block.InstanceId)
             .ToArray();
     }
+
+    /// <summary>Проверяет площадь контакта реальных граней двух shape-instance.</summary>
+    public bool TouchesFace(SpatialBlock first, SpatialBlock second, float tolerance = 1e-4f) =>
+        ConvexBlockCollision.TouchesFace(
+            _shapeResolver(first.Block.Id), first.Geometry,
+            _shapeResolver(second.Block.Id), second.Geometry,
+            tolerance);
 
     /// <summary>
     /// Ищет ближайшее пересечение луча с ориентированными блоками. Origin/direction заданы
@@ -239,7 +255,8 @@ public sealed class SpatialBlockWorld
                 continue;
 
             SpatialBlock block = _blocks[id];
-            if (!TryIntersectRay(block.Geometry, origin, direction, maximumDistance,
+            if (!_shapeResolver(block.Block.Id).TryRaycast(
+                    block.Geometry, origin, direction, maximumDistance,
                     out float distance, out Vector3 normal))
                 continue;
 
@@ -271,20 +288,20 @@ public sealed class SpatialBlockWorld
         _largeBlocks.Clear();
     }
 
-    private List<SpatialBlock> FindOverlaps(
-        BlockInstanceGeometry geometry,
-        long ignoredInstanceId,
-        CellRange range)
+    private List<SpatialBlock> FindOverlaps(SpatialBlock candidate, CellRange range)
     {
         HashSet<long> candidates = CollectCandidates(range);
         var overlaps = new List<SpatialBlock>();
+        ConvexBlockShape candidateShape = _shapeResolver(candidate.Block.Id);
         foreach (long id in candidates)
         {
-            if (id == ignoredInstanceId)
+            if (id == candidate.InstanceId)
                 continue;
 
             SpatialBlock existing = _blocks[id];
-            if (existing.Geometry.Overlaps(geometry))
+            if (ConvexBlockCollision.Overlaps(
+                candidateShape, candidate.Geometry,
+                _shapeResolver(existing.Block.Id), existing.Geometry))
                 overlaps.Add(existing);
         }
 
