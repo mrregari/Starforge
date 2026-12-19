@@ -1669,6 +1669,190 @@ public sealed class ShipBuilderScene
             Add(ghost);
     }
 
+    private void AddSpatialMoveGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            return;
+
+        Matrix4x4 structureMatrix = Ship.WorldMatrix;
+        Vector3 pivot = anchor.Geometry.Center;
+        float length = GetSpatialMoveGizmoLength(pivot, structureMatrix);
+        float thickness = Math.Clamp(length * 0.035f, 0.045f, 0.18f);
+
+        AddAxis(BlockRotationAxis.X, Vector3.UnitX, new Vector4(0.95f, 0.18f, 0.16f, 1f));
+        AddAxis(BlockRotationAxis.Y, Vector3.UnitY, new Vector4(0.2f, 0.9f, 0.28f, 1f));
+        AddAxis(BlockRotationAxis.Z, Vector3.UnitZ, new Vector4(0.2f, 0.48f, 1f, 1f));
+
+        void AddAxis(BlockRotationAxis axis, Vector3 direction, Vector4 color)
+        {
+            if (_spatialMoveGizmoDragging && _spatialMoveGizmoAxis == axis)
+                color = Vector4.One;
+
+            Vector3 barScale = axis switch
+            {
+                BlockRotationAxis.X => new Vector3(length, thickness, thickness),
+                BlockRotationAxis.Y => new Vector3(thickness, length, thickness),
+                _ => new Vector3(thickness, thickness, length)
+            };
+            Vector3 barCenter = pivot + direction * (length * 0.5f);
+            Matrix4x4 barModel = Matrix4x4.CreateScale(barScale)
+                * Matrix4x4.CreateTranslation(barCenter)
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = barModel * viewProjection,
+                Color = color,
+                LightTint = new Vector4(LightDirection, 1f),
+            });
+
+            float tipSize = thickness * 2.5f;
+            Matrix4x4 tipModel = Matrix4x4.CreateScale(tipSize)
+                * Matrix4x4.CreateTranslation(pivot + direction * length)
+                * structureMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = tipModel * viewProjection,
+                Color = color,
+                LightTint = new Vector4(LightDirection, 1f),
+            });
+        }
+    }
+
+    private float GetSpatialMoveGizmoLength(Vector3 pivot, Matrix4x4 structureMatrix)
+    {
+        Vector3 worldPivot = Vector3.Transform(pivot, structureMatrix);
+        float cameraDistance = Vector3.Distance(Camera.Position, worldPivot);
+        return Math.Clamp(cameraDistance * 0.12f, 1.25f, 5f);
+    }
+
+    private bool TryBeginSpatialMoveGizmoDrag()
+    {
+        if (!CanUseSpatialMoveGizmo
+            || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
+            || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+            return false;
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (rayDirection.LengthSquared() < 1e-10f)
+            return false;
+        rayDirection = Vector3.Normalize(rayDirection);
+
+        Vector3 pivot = anchor.Geometry.Center;
+        float length = GetSpatialMoveGizmoLength(pivot, Ship.WorldMatrix);
+        float hitRadius = Math.Max(0.08f, length * 0.055f);
+        (BlockRotationAxis Axis, Vector3 Direction)[] axes =
+        [
+            (BlockRotationAxis.X, Vector3.UnitX),
+            (BlockRotationAxis.Y, Vector3.UnitY),
+            (BlockRotationAxis.Z, Vector3.UnitZ)
+        ];
+
+        bool found = false;
+        BlockRotationAxis selectedAxis = BlockRotationAxis.X;
+        float nearestDistance = float.PositiveInfinity;
+        foreach ((BlockRotationAxis axis, Vector3 direction) in axes)
+        {
+            if (!ShipBuilderGizmoMath.TryRaycastAxisSegment(
+                rayOrigin, rayDirection, pivot, direction, length, hitRadius, out float distance)
+                || distance >= nearestDistance)
+                continue;
+
+            found = true;
+            nearestDistance = distance;
+            selectedAxis = axis;
+        }
+
+        if (!found)
+            return false;
+
+        Vector3 axisVector = GetRotationAxisVector(selectedAxis);
+        Vector3 cameraUp = Vector3.TransformNormal(Camera.Up, inverseWorld);
+        Vector3 planeNormal = Vector3.Cross(axisVector, cameraUp);
+        if (planeNormal.LengthSquared() < 1e-8f)
+        {
+            Vector3 cameraRight = Vector3.TransformNormal(Camera.Right, inverseWorld);
+            planeNormal = Vector3.Cross(axisVector, cameraRight);
+        }
+
+        if (planeNormal.LengthSquared() < 1e-8f)
+            return false;
+        planeNormal = Vector3.Normalize(planeNormal);
+
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection, pivot, planeNormal,
+            out Vector3 startPoint, out _))
+            return false;
+
+        _spatialMoveGizmoAxis = selectedAxis;
+        _spatialMoveGizmoPivot = pivot;
+        _spatialMoveGizmoPlaneNormal = planeNormal;
+        _spatialMoveGizmoStartCoordinate = Vector3.Dot(startPoint - pivot, axisVector);
+        _spatialMoveGizmoOffset = Vector3.Zero;
+        _spatialMoveGizmoDragging = true;
+        return true;
+    }
+
+    private void UpdateSpatialMoveGizmoDrag()
+    {
+        if (!Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+        {
+            CancelSpatialMoveGizmo();
+            return;
+        }
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection,
+            _spatialMoveGizmoPivot,
+            _spatialMoveGizmoPlaneNormal,
+            out Vector3 currentPoint,
+            out _))
+            return;
+
+        Vector3 axis = GetRotationAxisVector(_spatialMoveGizmoAxis);
+        float currentCoordinate = Vector3.Dot(currentPoint - _spatialMoveGizmoPivot, axis);
+        float rawOffset = currentCoordinate - _spatialMoveGizmoStartCoordinate;
+        float snappedOffset = ShipBuilderGizmoMath.SnapOffset(rawOffset, _spatialMoveSnap);
+        _spatialMoveGizmoOffset = axis * snappedOffset;
+    }
+
+    private void CompleteSpatialMoveGizmoDrag()
+    {
+        Vector3 offset = _spatialMoveGizmoOffset;
+        long[] instanceIds = _selectedSpatialBlocks.Order().ToArray();
+        if (offset.LengthSquared() < 1e-8f || instanceIds.Length == 0)
+        {
+            CancelSpatialMoveGizmo();
+            return;
+        }
+
+        bool accepted = _networkClient is not null
+            ? _networkClient.SendMoveSpatialBlocks(instanceIds, offset)
+            : Ship.TryExecuteBuilderEdit(() => Ship.TryMoveSpatialBlocks(instanceIds, offset));
+
+        if (accepted)
+        {
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine(
+                $"Перенос OBB-группы через gizmo подтверждён: {instanceIds.Length} блок(ов), смещение {FormatDimensions(offset)} м, snap {_spatialMoveSnap:0.##} м.");
+        }
+        else
+        {
+            Console.WriteLine("Перенос OBB-группы отклонён сервером или проверкой геометрии.");
+        }
+
+        CancelSpatialMoveGizmo();
+    }
+
+    private void CancelSpatialMoveGizmo()
+    {
+        _spatialMoveGizmoDragging = false;
+        _spatialMoveGizmoOffset = Vector3.Zero;
+    }
+
     private void MoveSelection()
     {
         if (_selectedSpatialBlocks.Count > 0)
