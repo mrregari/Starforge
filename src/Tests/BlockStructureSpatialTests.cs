@@ -169,6 +169,58 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void StructureAnalysisReportsLegacyBoundsVolumeCenterAndInertia()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "hull"));
+
+        StructureStats stats = structure.Stats;
+        Assert.Equal(12f, stats.TotalMass, 5);
+        Assert.Equal(2f, stats.TotalVolume, 5);
+        Assert.Equal(new Vector3(1f / 6f, 0f, 0f), stats.CenterOfMass);
+        Assert.Equal(new Vector3(-0.5f), stats.BoundsMin);
+        Assert.Equal(new Vector3(1.5f, 0.5f, 0.5f), stats.BoundsMax);
+        Assert.Equal(new Vector3(2f, 1f, 1f), stats.BoundsSize);
+        Assert.Equal(2d, stats.InertiaTensor.Ixx, 5);
+        Assert.Equal(11d / 3d, stats.InertiaTensor.Iyy, 5);
+        Assert.Equal(11d / 3d, stats.InertiaTensor.Izz, 5);
+        Assert.Equal(0d, stats.InertiaTensor.Ixy, 5);
+        Assert.Equal(0d, stats.InertiaTensor.Ixz, 5);
+        Assert.Equal(0d, stats.InertiaTensor.Iyz, 5);
+        Assert.Equal(1f, stats.HullIntegrityRatio, 5);
+    }
+
+    [Fact]
+    public void StructureAnalysisIncludesRotatedObbBoundsAndProductsOfInertia()
+    {
+        var structure = CreateStructure();
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 4f);
+        var placement = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(
+                Vector3.UnitX,
+                new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+                orientation));
+
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out _));
+        StructureStats stats = structure.Stats;
+        float expectedExtent = MathF.Cos(MathF.PI / 4f)
+            + MathF.Sin(MathF.PI / 4f) * 0.125f;
+
+        Assert.Equal(11f, stats.TotalMass, 5);
+        Assert.Equal(1.5f, stats.TotalVolume, 5);
+        Assert.Equal(new Vector3(1f / 11f, 0f, 0f), stats.CenterOfMass);
+        Assert.Equal(2f, stats.BoundsSize.X, 5);
+        Assert.Equal(expectedExtent * 2f, stats.BoundsSize.Y, 5);
+        Assert.Equal(expectedExtent * 2f, stats.BoundsSize.Z, 5);
+        Assert.True(stats.InertiaTensor.Ixx > 0d);
+        Assert.True(stats.InertiaTensor.Iyy > 0d);
+        Assert.True(stats.InertiaTensor.Izz > 0d);
+        Assert.True(stats.InertiaTensor.Iyz < 0d);
+    }
+
+    [Fact]
     public void VariableBlockCanTouchCoreFaceAndScalesMassAndHealthByVolume()
     {
         var structure = CreateStructure();

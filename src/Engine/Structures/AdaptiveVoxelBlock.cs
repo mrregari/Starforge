@@ -60,6 +60,14 @@ public readonly record struct VoxelDamageResult(
 /// is expanded. Axes are split independently, so thin and non-uniform blocks do not get needlessly sliced
 /// along an axis that has already reached the minimum fragment size. This is data, not an ECS entity per voxel.
 /// </summary>
+/// <summary>Физические свойства сохранившейся voxel-геометрии одного legacy-блока.</summary>
+public readonly record struct AdaptiveVoxelMassProperties(
+    float Mass,
+    Vector3 CenterOfMass,
+    StructureInertiaTensor InertiaTensor,
+    Vector3 BoundsMin,
+    Vector3 BoundsMax);
+
 public sealed class AdaptiveVoxelBlock
 {
     public const int MaximumSupportedDepth = 8;
@@ -173,6 +181,56 @@ public sealed class AdaptiveVoxelBlock
     public AdaptiveVoxelBlockSnapshot CaptureSnapshot() => new(
         Size, Material, MinimumFragmentSize, MaximumDepth, MaximumNodeCount,
         SubdivisionBudget, CaptureNode(_root));
+
+    /// <summary>
+    /// Вычисляет массу, центр масс, тензор инерции и границы только сохранившихся voxel-листьев.
+    /// Тензор возвращается относительно центра масс блока, в его локальных осях.
+    /// </summary>
+    public AdaptiveVoxelMassProperties CalculateMassProperties()
+    {
+        Vector3 centerOfMass = CenterOfMass;
+        double totalMass = 0d;
+        StructureInertiaTensor inertia = StructureInertiaTensor.Zero;
+        Vector3 boundsMin = new(float.PositiveInfinity);
+        Vector3 boundsMax = new(float.NegativeInfinity);
+        bool hasBounds = false;
+
+        void Visit(Node node)
+        {
+            if (node.Removed)
+                return;
+
+            if (node.Children is { } children)
+            {
+                foreach (Node child in children)
+                    Visit(child);
+                return;
+            }
+
+            Vector3 leafSize = node.Size * Size;
+            Vector3 leafMin = node.Min * Size;
+            Vector3 leafMax = leafMin + leafSize;
+            Vector3 leafCenter = leafMin + leafSize * 0.5f;
+            double leafMass = (double)leafSize.X * leafSize.Y * leafSize.Z * Material.Density;
+            if (leafMass <= 0d)
+                return;
+
+            inertia += StructureInertiaTensor.ForBox(leafMass, leafSize)
+                .AddParallelAxis(leafMass, leafCenter - centerOfMass);
+            totalMass += leafMass;
+            boundsMin = hasBounds ? Vector3.Min(boundsMin, leafMin) : leafMin;
+            boundsMax = hasBounds ? Vector3.Max(boundsMax, leafMax) : leafMax;
+            hasBounds = true;
+        }
+
+        Visit(_root);
+        return new AdaptiveVoxelMassProperties(
+            (float)totalMass,
+            centerOfMass,
+            inertia,
+            hasBounds ? boundsMin : Vector3.Zero,
+            hasBounds ? boundsMax : Vector3.Zero);
+    }
 
     public static AdaptiveVoxelBlock RestoreSnapshot(
         AdaptiveVoxelBlockSnapshot snapshot,

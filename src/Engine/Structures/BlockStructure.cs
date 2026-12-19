@@ -12,7 +12,15 @@ public readonly record struct StructureStats(
     float TotalMass,
     Vector3 CenterOfMass,
     int TotalHealth,
-    int MaxHealth);
+    int MaxHealth,
+    float TotalVolume,
+    Vector3 BoundsMin,
+    Vector3 BoundsMax,
+    StructureInertiaTensor InertiaTensor)
+{
+    public Vector3 BoundsSize => BoundsMax - BoundsMin;
+    public float HullIntegrityRatio => MaxHealth > 0 ? (float)TotalHealth / MaxHealth : 0f;
+}
 
 public enum DamageOutcome
 {
@@ -2298,7 +2306,23 @@ public partial class BlockStructure : SceneObject
         long health = 0;
         long maxHealth = 0;
         double totalMass = 0d;
+        double totalVolume = 0d;
         double weightedX = 0d, weightedY = 0d, weightedZ = 0d;
+        var massContributors = new List<(
+            double Mass,
+            Vector3 Center,
+            StructureInertiaTensor Inertia)>(_spatialWorld.Count);
+
+        Vector3 boundsMin = new(float.PositiveInfinity);
+        Vector3 boundsMax = new(float.NegativeInfinity);
+        bool hasBounds = false;
+
+        void IncludeBounds(Vector3 min, Vector3 max)
+        {
+            boundsMin = hasBounds ? Vector3.Min(boundsMin, min) : min;
+            boundsMax = hasBounds ? Vector3.Max(boundsMax, max) : max;
+            hasBounds = true;
+        }
 
         foreach (SpatialBlock spatialBlock in _spatialWorld.GetAll())
         {
@@ -2306,23 +2330,57 @@ public partial class BlockStructure : SceneObject
             if (definition is null)
                 continue;
 
-            double volume = spatialBlock.Geometry.Dimensions.Volume;
+            BlockInstanceGeometry geometry = spatialBlock.Geometry;
+            double volume = geometry.Dimensions.Volume;
             double mass = definition.Mass * volume;
-            Vector3 localCenter = spatialBlock.Geometry.Center;
+            Vector3 localCenter = geometry.Center;
+            StructureInertiaTensor localInertia =
+                StructureInertiaTensor.ForBox(mass, geometry.Dimensions.Value)
+                    .Rotated(geometry.Orientation);
 
             if (_legacyCellBySpatialId.TryGetValue(spatialBlock.InstanceId, out int cellIndex)
                 && _adaptiveBlocks.TryGetValue(cellIndex, out AdaptiveVoxelBlock? adaptive))
             {
-                mass = adaptive.Mass;
-                localCenter += adaptive.CenterOfMass - new Vector3(0.5f);
+                AdaptiveVoxelMassProperties adaptiveProperties = adaptive.CalculateMassProperties();
+                mass = adaptiveProperties.Mass;
+                volume = adaptive.RemainingVolume;
+                localCenter += Vector3.Transform(
+                    adaptiveProperties.CenterOfMass - adaptive.Size * 0.5f,
+                    geometry.Orientation);
+                localInertia = adaptiveProperties.InertiaTensor.Rotated(geometry.Orientation);
+
+                // Ограничивающий AABB строится только по сохранившимся voxel-листьям,
+                // а не по исходному целому габариту уже повреждённого блока.
+                for (int corner = 0; corner < 8; corner++)
+                {
+                    Vector3 localPoint = new(
+                        (corner & 1) == 0 ? adaptiveProperties.BoundsMin.X : adaptiveProperties.BoundsMax.X,
+                        (corner & 2) == 0 ? adaptiveProperties.BoundsMin.Y : adaptiveProperties.BoundsMax.Y,
+                        (corner & 4) == 0 ? adaptiveProperties.BoundsMin.Z : adaptiveProperties.BoundsMax.Z);
+                    localPoint -= adaptive.Size * 0.5f;
+                    Vector3 worldPoint = geometry.Center
+                        + Vector3.Transform(localPoint, geometry.Orientation);
+                    IncludeBounds(worldPoint, worldPoint);
+                }
+            }
+            else
+            {
+                (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+                IncludeBounds(min, max);
             }
 
-            totalMass += mass;
-            weightedX += localCenter.X * mass;
-            weightedY += localCenter.Y * mass;
-            weightedZ += localCenter.Z * mass;
+            totalVolume += volume;
+            if (mass > 0d)
+            {
+                totalMass += mass;
+                weightedX += localCenter.X * mass;
+                weightedY += localCenter.Y * mass;
+                weightedZ += localCenter.Z * mass;
+                massContributors.Add((mass, localCenter, localInertia));
+            }
+
             health += spatialBlock.Block.Health;
-            maxHealth += ScaleMaximumHealth(definition, spatialBlock.Geometry);
+            maxHealth += ScaleMaximumHealth(definition, geometry);
         }
 
         int blockCount = _spatialWorld.Count;
@@ -2334,13 +2392,31 @@ public partial class BlockStructure : SceneObject
                 (float)(weightedZ / totalMass))
             : Vector3.Zero;
 
+        StructureInertiaTensor inertiaTensor = StructureInertiaTensor.Zero;
+        foreach (var contributor in massContributors)
+        {
+            inertiaTensor += contributor.Inertia.AddParallelAxis(
+                contributor.Mass,
+                contributor.Center - centerOfMass);
+        }
+
+        if (!hasBounds)
+        {
+            boundsMin = Vector3.Zero;
+            boundsMax = Vector3.Zero;
+        }
+
         Stats = new StructureStats(
             blockCount,
             disconnectedCount,
             (float)totalMass,
             centerOfMass,
             (int)Math.Clamp(health, 0L, int.MaxValue),
-            (int)Math.Clamp(maxHealth, 0L, int.MaxValue));
+            (int)Math.Clamp(maxHealth, 0L, int.MaxValue),
+            (float)totalVolume,
+            boundsMin,
+            boundsMax,
+            inertiaTensor);
     }
 
     private void SynchronizeLegacyGrid()
