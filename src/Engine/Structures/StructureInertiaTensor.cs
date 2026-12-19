@@ -83,6 +83,65 @@ public readonly record struct StructureInertiaTensor(
             Element(1, 2));
     }
 
+    /// <summary>
+    /// Решает уравнение Эйлера для углового ускорения в локальных осях тела:
+    /// I · alpha = torque. Возвращает false для сингулярного, неопределённого
+    /// или численно неустойчивого тензора.
+    /// </summary>
+    public bool TrySolve(Vector3 torque, out Vector3 angularAcceleration)
+    {
+        angularAcceleration = Vector3.Zero;
+        if (!IsFinite(torque)
+            || !double.IsFinite(Ixx) || !double.IsFinite(Iyy) || !double.IsFinite(Izz)
+            || !double.IsFinite(Ixy) || !double.IsFinite(Ixz) || !double.IsFinite(Iyz))
+            return false;
+
+        double scale = Math.Max(
+            Math.Max(Math.Abs(Ixx), Math.Abs(Iyy)),
+            Math.Max(Math.Max(Math.Abs(Izz), Math.Abs(Ixy)),
+                Math.Max(Math.Abs(Ixz), Math.Abs(Iyz))));
+        if (!double.IsFinite(scale) || scale <= 0d)
+            return false;
+
+        // Проверяем положительную определённость по критерию Сильвестра.
+        // Относительные пороги не зависят от единиц массы и масштаба корабля.
+        double tolerance = 1e-12d;
+        double firstMinor = Ixx;
+        double secondMinor = Ixx * Iyy - Ixy * Ixy;
+        double determinant =
+            Ixx * (Iyy * Izz - Iyz * Iyz)
+            - Ixy * (Ixy * Izz - Iyz * Ixz)
+            + Ixz * (Ixy * Iyz - Iyy * Ixz);
+
+        if (!double.IsFinite(firstMinor) || !double.IsFinite(secondMinor)
+            || !double.IsFinite(determinant)
+            || firstMinor <= scale * tolerance
+            || secondMinor <= scale * scale * tolerance
+            || determinant <= scale * scale * scale * tolerance)
+            return false;
+
+        // Симметричная матрица: вычисляем её adjugate и умножаем на torque.
+        double c11 = Iyy * Izz - Iyz * Iyz;
+        double c12 = Ixz * Iyz - Ixy * Izz;
+        double c13 = Ixy * Iyz - Ixz * Iyy;
+        double c22 = Ixx * Izz - Ixz * Ixz;
+        double c23 = Ixy * Ixz - Ixx * Iyz;
+        double c33 = Ixx * Iyy - Ixy * Ixy;
+
+        double x = (c11 * torque.X + c12 * torque.Y + c13 * torque.Z) / determinant;
+        double y = (c12 * torque.X + c22 * torque.Y + c23 * torque.Z) / determinant;
+        double z = (c13 * torque.X + c23 * torque.Y + c33 * torque.Z) / determinant;
+
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)
+            || Math.Abs(x) > float.MaxValue
+            || Math.Abs(y) > float.MaxValue
+            || Math.Abs(z) > float.MaxValue)
+            return false;
+
+        angularAcceleration = new Vector3((float)x, (float)y, (float)z);
+        return IsFinite(angularAcceleration);
+    }
+
     /// <summary>Добавляет вклад параллельного переноса от центра масс тела к новому центру отсчёта.</summary>
     public StructureInertiaTensor AddParallelAxis(double mass, Vector3 offset)
     {
@@ -112,6 +171,9 @@ public readonly record struct StructureInertiaTensor(
             left.Iyz + right.Iyz);
 
     private static bool IsPositiveFinite(float value) => float.IsFinite(value) && value > 0f;
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     private static bool IsFinite(Quaternion value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y)
