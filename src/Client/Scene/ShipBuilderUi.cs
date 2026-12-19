@@ -57,6 +57,18 @@ public static class ShipBuilderUi
             ImGui.Text($"DISCONNECTED {stats.DisconnectedCount}");
             ImGui.Separator();
 
+            Vector3 bounds = stats.BoundsSize;
+            Vector3 center = stats.CenterOfMass;
+            StructureInertiaTensor inertia = stats.InertiaTensor;
+            ImGui.Text("SHIP ANALYSIS"u8);
+            ImGui.Text($"VOLUME   {stats.TotalVolume:0.00} m3");
+            ImGui.Text($"BOUNDS   {bounds.X:0.00} x {bounds.Y:0.00} x {bounds.Z:0.00} m");
+            ImGui.Text($"CENTER   {center.X:0.00}, {center.Y:0.00}, {center.Z:0.00} m");
+            ImGui.Text($"IXX/IYY  {inertia.Ixx:0.00} / {inertia.Iyy:0.00}");
+            ImGui.Text($"IZZ      {inertia.Izz:0.00} kg*m2");
+            ImGui.Text($"IXY/XZ/YZ {inertia.Ixy:0.00} / {inertia.Ixz:0.00} / {inertia.Iyz:0.00}");
+            ImGui.Separator();
+
             ImGui.Text("ACTIVE BLOCK"u8);
             ImGui.Text($"{scene.SelectedBlock.Name}");
             ImGui.Text($"ID     {scene.SelectedBlock.PrototypeId}");
