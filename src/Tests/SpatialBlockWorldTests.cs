@@ -83,6 +83,27 @@ public sealed class SpatialBlockWorldTests
     }
 
     [Fact]
+    public void ChangingPrototypeShapeRejectsNewVolumeOverlapAtomically()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        var world = new SpatialBlockWorld(shapeResolver: blockId =>
+            blockId == 2 ? wedge : box);
+
+        SpatialBlock fixedBox = CreateBlock(1, Vector3.Zero, Vector3.One);
+        SpatialBlock wedgeBlock = CreateBlock(2, new Vector3(0.5f, 0.5f, 0f), Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.True(world.TryAdd(fixedBox));
+        Assert.True(world.TryAdd(wedgeBlock));
+
+        Assert.False(world.TrySetBlock(2, new Block(1, 100)));
+        Assert.True(world.TryGet(2, out SpatialBlock unchanged));
+        Assert.Equal((ushort)2, unchanged.Block.Id);
+    }
+
+    [Fact]
     public void ConvexShapeFacesDetermineRealStructuralContact()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
