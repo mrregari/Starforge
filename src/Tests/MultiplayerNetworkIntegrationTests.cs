@@ -465,6 +465,14 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.NotEqual(Guid.Empty, firstPlayerId);
         await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await using (TestPeer duplicate = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, identityKey))
+        {
+            Assert.False(duplicate.Handshake.Accepted);
+            Assert.Contains("уже подключена", duplicate.Handshake.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
         await first.DisposeAsync();
 
         await using TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey);
