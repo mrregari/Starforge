@@ -426,6 +426,7 @@ public sealed class TcpGameServer(
             BlockStructure builderWorld;
             SectorRuntime gameplayRuntime;
             Entity scout;
+            SectorSnapshot[]? loginSectorSnapshots = null;
             try
             {
                 BuilderRoomSnapshot? savedRoom = _builderRoomStore is null
@@ -476,7 +477,17 @@ public sealed class TcpGameServer(
                             new Vector3((clientId - 1) * 12f, 0f, 0f);
                         gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
                     }
+
+                    if (_sectorRuntimes.PersistenceEnabled)
+                    {
+                        // Фиксируем стартовый корабль/восстановленное состояние до успешного handshake.
+                        // Заодно сохраняем очищенные от устаревших копий сектора после reconciliation.
+                        loginSectorSnapshots = _sectorRuntimes.CaptureSnapshots();
+                    }
                 }
+
+                if (loginSectorSnapshots is not null)
+                    await _sectorRuntimes.SaveSnapshotsAsync(loginSectorSnapshots, serverToken);
             }
             catch (Exception exception) when (
                 exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
