@@ -224,6 +224,42 @@ public sealed class SpatialBlockWorld
             _shapeResolver(second.Block.Id), second.Geometry,
             tolerance);
 
+    /// <summary>Проверяет контакт реальной грани нового прототипа с существующим экземпляром.</summary>
+    public bool TouchesFace(
+        ushort firstBlockId,
+        BlockInstanceGeometry firstGeometry,
+        SpatialBlock second,
+        float tolerance = 1e-4f) =>
+        ConvexBlockCollision.TouchesFace(
+            _shapeResolver(firstBlockId), firstGeometry,
+            _shapeResolver(second.Block.Id), second.Geometry,
+            tolerance);
+
+    /// <summary>Проверяет и возвращает точные пересечения нового прототипа с существующей геометрией.</summary>
+    public IReadOnlyList<SpatialBlock> QueryIntersecting(
+        ushort queryBlockId,
+        BlockInstanceGeometry geometry,
+        IReadOnlySet<long>? excludedInstanceIds = null)
+    {
+        if (queryBlockId == 0 || !geometry.IsValid)
+            return [];
+
+        (Vector3 min, Vector3 max) = geometry.GetAxisAlignedBounds();
+        if (!IsFinite(min) || !IsFinite(max))
+            return [];
+
+        HashSet<long> candidates = CollectCandidates(min, max);
+        ConvexBlockShape queryShape = _shapeResolver(queryBlockId);
+        return candidates
+            .Where(id => excludedInstanceIds?.Contains(id) != true)
+            .Select(id => _blocks[id])
+            .Where(block => ConvexBlockCollision.Overlaps(
+                queryShape, geometry,
+                _shapeResolver(block.Block.Id), block.Geometry))
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+    }
+
     /// <summary>Ищет пересечения кандидатов с query-block, используя форму самого запроса.</summary>
     public IReadOnlyList<SpatialBlock> QueryIntersecting(SpatialBlock query)
     {
