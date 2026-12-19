@@ -232,6 +232,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == firstEntityId) == true,
             NetworkTimeout);
         Assert.Contains(enteredNewInterestSet.Entities!, entity => entity.EntityId == firstEntityId);
+        Assert.Contains(enteredNewInterestSet.RemoteShips!, ship => ship.EntityId == firstEntityId);
 
         // An unknown map coordinate must not create a sector implicitly.
         await second.SendAsync(new ClientSectorTransition(
@@ -441,6 +442,89 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(firstSpatialId, remote.InstanceId);
         Assert.Equal(2f, remote.SizeX, 4);
         Assert.Equal(2.5f, remote.CenterX, 4);
+    }
+
+    [Fact]
+    public async Task RemoteShipGeometry_RecoveryRequestResetsDeltaBaselineAndLiveDamageReplicates()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer first = await TestPeer.ConnectAsync(server);
+        await using TestPeer second = await TestPeer.ConnectAsync(server);
+
+        await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long firstEntityId = firstEntities.ControlledEntityId;
+
+        await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long secondEntityId = secondEntities.ControlledEntityId;
+        Assert.NotEqual(firstEntityId, secondEntityId);
+
+        // A newly visible ship is always introduced by a full geometry baseline.
+        ServerMessage joined = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
+            NetworkTimeout);
+        RemoteShipState initial = Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
+        Assert.Equal(2, initial.Blocks.Length);
+
+        // Explicit recovery must return a complete snapshot and establish a fresh
+        // per-client baseline before subsequent geometry deltas are emitted.
+        await first.SendAsync(new ClientRemoteShipSnapshotRequest(
+            NetworkMessageTypes.RequestRemoteShipSnapshot,
+            RequestId: 220,
+            EntityId: secondEntityId,
+            KnownGeometryRevision: initial.GeometryRevision));
+        ServerMessage recovered = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.RemoteShipSnapshot && message.RequestId == 220,
+            NetworkTimeout);
+        RemoteShipState recoveredShip = Assert.Single(recovered.RemoteShips!, ship => ship.EntityId == secondEntityId);
+        Assert.Equal(initial.GeometryRevision, recoveredShip.GeometryRevision);
+        Assert.Equal(initial.Blocks, recoveredShip.Blocks);
+
+        // Leave the private Builder room before applying gameplay damage.
+        await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage publishResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
+            NetworkTimeout);
+        Assert.Contains("опубликован", publishResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        ushort initialHealth = server.Content.Blocks.Find(hullId)!.MaxHealth;
+        await second.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 221,
+            OriginX: 4f,
+            OriginY: 0f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0));
+
+        ServerMessage damageResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 221,
+            NetworkTimeout);
+        Assert.True(damageResult.Accepted, damageResult.Message);
+        ServerMessage ownerWorldDelta = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Contains(ownerWorldDelta.Blocks!, block =>
+            block.X == 5 && block.Y == 4 && block.Z == 4
+            && block.BlockId == hullId && block.Health < initialHealth);
+
+        // The peer must receive a delta based on the recovered revision, not a stale baseline.
+        ServerMessage liveDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShipDeltas?.Any(delta =>
+                    delta.EntityId == secondEntityId
+                    && delta.BlockChanges.Any(block =>
+                        block.X == 5 && block.Y == 4 && block.Z == 4
+                        && block.BlockId == hullId && block.Health < initialHealth)) == true,
+            NetworkTimeout);
+        RemoteShipGeometryDelta damageDelta = Assert.Single(
+            liveDamage.RemoteShipDeltas!, delta => delta.EntityId == secondEntityId);
+        Assert.Equal(recoveredShip.GeometryRevision, damageDelta.BaseGeometryRevision);
+        Assert.True(damageDelta.GeometryRevision > damageDelta.BaseGeometryRevision);
     }
 
     [Fact]
