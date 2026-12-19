@@ -55,6 +55,25 @@ public static class ShipBuilderGizmoMath
         return float.IsFinite(angleRadians);
     }
 
+    /// <summary>Привязывает произвольный угол к четвертям оборота и возвращает эквивалентное число шагов -2..2.</summary>
+    public static int SnapQuarterTurns(float angleRadians)
+    {
+        if (!float.IsFinite(angleRadians))
+            throw new ArgumentOutOfRangeException(nameof(angleRadians));
+
+        float wrapped = MathF.IEEERemainder(angleRadians, MathF.Tau);
+        int turns = (int)MathF.Round(
+            wrapped / (MathF.PI * 0.5f),
+            MidpointRounding.AwayFromZero);
+
+        if (turns > 2)
+            turns -= 4;
+        else if (turns < -2)
+            turns += 4;
+
+        return turns;
+    }
+
     /// <summary>Пересекает луч с плоскостью и возвращает точку и положительное расстояние вдоль луча.</summary>
     public static bool TryIntersectRayPlane(
         Vector3 rayOrigin,

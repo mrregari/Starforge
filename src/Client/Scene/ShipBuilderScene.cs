@@ -33,7 +33,7 @@ public enum ShipBuilderTool
     Paste,
     /// <summary>Единый инструмент преобразования: режим перемещения или вращения.</summary>
     Transform,
-    /// <summary>Совместимость со старым выбором инструмента вращения.</summary>
+    /// <summary>Поворачивает выделенную группу вокруг выбранной оси сетки.</summary>
     Rotate,
 }
 
@@ -120,6 +120,12 @@ public sealed class ShipBuilderScene
     private Vector3 _spatialMoveGizmoPlaneNormal;
     private float _spatialMoveGizmoStartCoordinate;
     private Vector3 _spatialMoveGizmoOffset;
+    private bool _legacyMoveGizmoDragging;
+    private BlockRotationAxis _legacyMoveGizmoAxis;
+    private Vector3 _legacyMoveGizmoPivot;
+    private Vector3 _legacyMoveGizmoPlaneNormal;
+    private float _legacyMoveGizmoStartCoordinate;
+    private Vector3 _legacyMoveGizmoOffset;
     private float _spatialRotationSnapDegrees = 15f;
     private bool _transformRotateMode;
     private bool _spatialRotationGizmoDragging;
@@ -128,6 +134,12 @@ public sealed class ShipBuilderScene
     private Vector3 _spatialRotationGizmoPreviousVector;
     private float _spatialRotationGizmoAccumulatedAngle;
     private float _spatialRotationGizmoAngle;
+    private bool _legacyRotationGizmoDragging;
+    private BlockRotationAxis _legacyRotationGizmoAxis;
+    private Vector3 _legacyRotationGizmoPivot;
+    private Vector3 _legacyRotationGizmoPreviousVector;
+    private float _legacyRotationGizmoAccumulatedAngle;
+    private int _legacyRotationGizmoQuarterTurns;
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
@@ -179,8 +191,8 @@ public sealed class ShipBuilderScene
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
-        Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
-        Console.WriteLine("Rotate: OBB — перетаскивай кольца X/Y/Z с угловым snap; legacy-сетка — кнопка оси и ЛКМ (90°).");
+        Console.WriteLine("Transform: выбери режим Move или Rotate; перетаскивай X/Y/Z gizmo для legacy-grid и OBB-групп.");
+        Console.WriteLine("Legacy-grid использует шаг перемещения 1 ячейка и поворот 90°; OBB — метрический и угловой snap.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
@@ -225,7 +237,21 @@ public sealed class ShipBuilderScene
             || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
+    public bool CanUseLegacyMoveGizmo => Mode == ClientGameMode.Builder
+        && (ActiveTool == ShipBuilderTool.Move
+            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
+        && _selectedBlocks.Count > 0
+        && _selectedSpatialBlocks.Count == 0;
+    public bool CanUseLegacyRotationGizmo => Mode == ClientGameMode.Builder
+        && (ActiveTool == ShipBuilderTool.Rotate
+            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
+        && _selectedBlocks.Count > 0
+        && _selectedSpatialBlocks.Count == 0;
+    public bool CanUseMoveGizmo => CanUseSpatialMoveGizmo || CanUseLegacyMoveGizmo;
+    public bool CanUseRotationGizmo => CanUseSpatialRotationGizmo || CanUseLegacyRotationGizmo;
     public bool TransformRotateMode => _transformRotateMode;
+    public float LegacyMoveSnap => 1f;
+    public float LegacyRotationSnapDegrees => 90f;
     public float SpatialRotationSnapDegrees => _spatialRotationSnapDegrees;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
@@ -237,6 +263,8 @@ public sealed class ShipBuilderScene
             return;
         CancelSpatialMoveGizmo();
         CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
         _rotationAxis = axis;
         SetTransformRotateMode(true);
     }
@@ -249,6 +277,8 @@ public sealed class ShipBuilderScene
 
         CancelSpatialMoveGizmo();
         CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
         _transformRotateMode = rotate;
         ActiveTool = ShipBuilderTool.Transform;
     }
@@ -288,9 +318,15 @@ public sealed class ShipBuilderScene
         }
 
         if (tool != ShipBuilderTool.Transform || _transformRotateMode)
+        {
             CancelSpatialMoveGizmo();
+            CancelLegacyMoveGizmo();
+        }
         if (tool != ShipBuilderTool.Transform || !_transformRotateMode)
+        {
             CancelSpatialRotationGizmo();
+            CancelLegacyRotationGizmo();
+        }
 
         if (tool == ShipBuilderTool.Paste)
         {
@@ -399,6 +435,8 @@ public sealed class ShipBuilderScene
     {
         CancelSpatialMoveGizmo();
         CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
         _spatialSelectionAnchor = 0;
@@ -574,9 +612,20 @@ public sealed class ShipBuilderScene
                 UpdateSpatialRotationGizmoDrag();
             else
             {
-                // Учитываем последний cursor event, пришедший вместе с отпусканием ЛКМ.
                 UpdateSpatialRotationGizmoDrag();
                 CompleteSpatialRotationGizmoDrag();
+            }
+        }
+        else if (_legacyRotationGizmoDragging)
+        {
+            if (uiWantsMouse || !CanUseLegacyRotationGizmo)
+                CancelLegacyRotationGizmo();
+            else if (input.IsLeftMouseDown)
+                UpdateLegacyRotationGizmoDrag();
+            else
+            {
+                UpdateLegacyRotationGizmoDrag();
+                CompleteLegacyRotationGizmoDrag();
             }
         }
         else if (_spatialMoveGizmoDragging)
@@ -587,9 +636,20 @@ public sealed class ShipBuilderScene
                 UpdateSpatialMoveGizmoDrag();
             else
             {
-                // Учитываем последний cursor event, пришедший вместе с отпусканием ЛКМ.
                 UpdateSpatialMoveGizmoDrag();
                 CompleteSpatialMoveGizmoDrag();
+            }
+        }
+        else if (_legacyMoveGizmoDragging)
+        {
+            if (uiWantsMouse || !CanUseLegacyMoveGizmo)
+                CancelLegacyMoveGizmo();
+            else if (input.IsLeftMouseDown)
+                UpdateLegacyMoveGizmoDrag();
+            else
+            {
+                UpdateLegacyMoveGizmoDrag();
+                CompleteLegacyMoveGizmoDrag();
             }
         }
 
@@ -682,17 +742,19 @@ public sealed class ShipBuilderScene
                 case ShipBuilderTool.Transform:
                     if (_transformRotateMode)
                     {
-                        if (!TryBeginSpatialRotationGizmoDrag() && _selectedSpatialBlocks.Count == 0)
+                        if (!TryBeginSpatialRotationGizmoDrag()
+                            && !TryBeginLegacyRotationGizmoDrag()
+                            && _selectedSpatialBlocks.Count == 0)
                             RotateSelection();
                     }
-                    else if (!TryBeginSpatialMoveGizmoDrag())
+                    else if (!TryBeginSpatialMoveGizmoDrag() && !TryBeginLegacyMoveGizmoDrag())
                     {
                         MoveSelection();
                     }
                     break;
 
                 case ShipBuilderTool.Move:
-                    if (!TryBeginSpatialMoveGizmoDrag())
+                    if (!TryBeginSpatialMoveGizmoDrag() && !TryBeginLegacyMoveGizmoDrag())
                         MoveSelection();
                     break;
 
@@ -701,7 +763,9 @@ public sealed class ShipBuilderScene
                     break;
 
                 case ShipBuilderTool.Rotate:
-                    if (!TryBeginSpatialRotationGizmoDrag() && _selectedSpatialBlocks.Count == 0)
+                    if (!TryBeginSpatialRotationGizmoDrag()
+                        && !TryBeginLegacyRotationGizmoDrag()
+                        && _selectedSpatialBlocks.Count == 0)
                         RotateSelection();
                     break;
             }
@@ -1065,10 +1129,17 @@ public sealed class ShipBuilderScene
 
         if (CanUseSpatialMoveGizmo)
             AddSpatialMoveGizmo(viewProjection, items);
-        else if (CanUseSpatialRotationGizmo)
+        else if (CanUseLegacyMoveGizmo)
+            AddLegacyMoveGizmo(viewProjection, items);
+
+        if (CanUseSpatialRotationGizmo)
         {
             AddSpatialRotationPreview(viewProjection, items);
             AddSpatialRotationGizmo(viewProjection, items);
+        }
+        else if (CanUseLegacyRotationGizmo)
+        {
+            AddLegacyRotationGizmo(viewProjection, items);
         }
 
         // ECS-сущности игрового мира не попадают в личную строительную комнату.
@@ -1649,16 +1720,45 @@ public sealed class ShipBuilderScene
             if (_selectedBlocks.Count == 0)
                 return;
 
-            var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();
+            var pivot = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks
+                .OrderBy(block => block.Z).ThenBy(block => block.Y).ThenBy(block => block.X).First();
             var rotateSources = _selectedBlocks.ToArray();
-            _ghostPreviewValid = Ship.CanRotateBlocks(rotateSources, pivot, _rotationAxis, 1);
+            BlockRotationAxis previewAxis = _legacyRotationGizmoDragging ? _legacyRotationGizmoAxis : _rotationAxis;
+            int previewTurns = _legacyRotationGizmoDragging ? _legacyRotationGizmoQuarterTurns : 1;
+            if (previewTurns == 0)
+                return;
+            _ghostPreviewValid = Ship.CanRotateBlocks(rotateSources, pivot, previewAxis, previewTurns);
             foreach (var source in rotateSources)
             {
-                if (!BlockStructure.TryGetRotatedCell(source, pivot, _rotationAxis, 1, out var destination))
+                if (!BlockStructure.TryGetRotatedCell(source, pivot, previewAxis, previewTurns, out var destination))
                     continue;
                 Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
                 if (!block.IsAir)
                     _ghostPreview.Add((destination.X, destination.Y, destination.Z, block.Id));
+            }
+            return;
+        }
+
+        if (_legacyMoveGizmoDragging && _selectedBlocks.Count > 0)
+        {
+            int previewDeltaX = (int)MathF.Round(_legacyMoveGizmoOffset.X);
+            int previewDeltaY = (int)MathF.Round(_legacyMoveGizmoOffset.Y);
+            int previewDeltaZ = (int)MathF.Round(_legacyMoveGizmoOffset.Z);
+            if (previewDeltaX == 0 && previewDeltaY == 0 && previewDeltaZ == 0)
+                return;
+
+            var previewSources = _selectedBlocks.ToArray();
+            _ghostPreviewValid = Ship.CanMoveBlocks(
+                previewSources, previewDeltaX, previewDeltaY, previewDeltaZ);
+            foreach (var source in previewSources)
+            {
+                Block block = Ship.Grid.GetBlock(source.X, source.Y, source.Z);
+                if (!block.IsAir)
+                    _ghostPreview.Add((
+                        source.X + previewDeltaX,
+                        source.Y + previewDeltaY,
+                        source.Z + previewDeltaZ,
+                        block.Id));
             }
             return;
         }
@@ -1767,11 +1867,24 @@ public sealed class ShipBuilderScene
 
     private void AddSpatialMoveGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
     {
-        if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
-            return;
+        if (TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            AddMoveGizmoAtPivot(anchor.Geometry.Center, _spatialMoveGizmoDragging, _spatialMoveGizmoAxis, viewProjection, items);
+    }
 
+    private void AddLegacyMoveGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (TryGetLegacySelectionAnchor(out _, out SpatialBlock anchor))
+            AddMoveGizmoAtPivot(anchor.Geometry.Center, _legacyMoveGizmoDragging, _legacyMoveGizmoAxis, viewProjection, items);
+    }
+
+    private void AddMoveGizmoAtPivot(
+        Vector3 pivot,
+        bool dragging,
+        BlockRotationAxis draggingAxis,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
         Matrix4x4 structureMatrix = Ship.WorldMatrix;
-        Vector3 pivot = anchor.Geometry.Center;
         float length = GetSpatialMoveGizmoLength(pivot, structureMatrix);
         float thickness = Math.Clamp(length * 0.035f, 0.045f, 0.18f);
 
@@ -1781,7 +1894,7 @@ public sealed class ShipBuilderScene
 
         void AddAxis(BlockRotationAxis axis, Vector3 direction, Vector4 color)
         {
-            if (_spatialMoveGizmoDragging && _spatialMoveGizmoAxis == axis)
+            if (dragging && draggingAxis == axis)
                 color = Vector4.One;
 
             Vector3 barScale = axis switch
@@ -1816,11 +1929,24 @@ public sealed class ShipBuilderScene
 
     private void AddSpatialRotationGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
     {
-        if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
-            return;
+        if (TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            AddRotationGizmoAtPivot(anchor.Geometry.Center, _spatialRotationGizmoDragging, _spatialRotationGizmoAxis, viewProjection, items);
+    }
 
+    private void AddLegacyRotationGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (TryGetLegacySelectionAnchor(out _, out SpatialBlock anchor))
+            AddRotationGizmoAtPivot(anchor.Geometry.Center, _legacyRotationGizmoDragging, _legacyRotationGizmoAxis, viewProjection, items);
+    }
+
+    private void AddRotationGizmoAtPivot(
+        Vector3 pivot,
+        bool dragging,
+        BlockRotationAxis draggingAxis,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
         Matrix4x4 structureMatrix = Ship.WorldMatrix;
-        Vector3 pivot = anchor.Geometry.Center;
         float radius = GetSpatialMoveGizmoLength(pivot, structureMatrix);
         float thickness = Math.Clamp(radius * 0.035f, 0.045f, 0.16f);
         const int segmentCount = 48;
@@ -1840,7 +1966,7 @@ public sealed class ShipBuilderScene
             Vector3 normal,
             Vector4 color)
         {
-            if (_spatialRotationGizmoDragging && _spatialRotationGizmoAxis == axis)
+            if (dragging && draggingAxis == axis)
                 color = Vector4.One;
 
             for (int i = 0; i < segmentCount; i++)
@@ -2175,6 +2301,299 @@ public sealed class ShipBuilderScene
     {
         _spatialMoveGizmoDragging = false;
         _spatialMoveGizmoOffset = Vector3.Zero;
+    }
+
+    private bool TryBeginLegacyMoveGizmoDrag()
+    {
+        if (!CanUseLegacyMoveGizmo
+            || !TryGetLegacySelectionAnchor(out _, out SpatialBlock anchor)
+            || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+            return false;
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (rayDirection.LengthSquared() < 1e-10f)
+            return false;
+        rayDirection = Vector3.Normalize(rayDirection);
+
+        Vector3 pivot = anchor.Geometry.Center;
+        float length = GetSpatialMoveGizmoLength(pivot, Ship.WorldMatrix);
+        float hitRadius = Math.Max(0.08f, length * 0.055f);
+        (BlockRotationAxis Axis, Vector3 Direction)[] axes =
+        [
+            (BlockRotationAxis.X, Vector3.UnitX),
+            (BlockRotationAxis.Y, Vector3.UnitY),
+            (BlockRotationAxis.Z, Vector3.UnitZ)
+        ];
+
+        bool found = false;
+        BlockRotationAxis selectedAxis = BlockRotationAxis.X;
+        float nearestDistance = float.PositiveInfinity;
+        foreach ((BlockRotationAxis axis, Vector3 direction) in axes)
+        {
+            if (!ShipBuilderGizmoMath.TryRaycastAxisSegment(
+                rayOrigin, rayDirection, pivot, direction, length, hitRadius, out float distance)
+                || distance >= nearestDistance)
+                continue;
+
+            found = true;
+            nearestDistance = distance;
+            selectedAxis = axis;
+        }
+
+        if (!found)
+            return false;
+
+        Vector3 planeNormal = Vector3.TransformNormal(Camera.Forward, inverseWorld);
+        if (planeNormal.LengthSquared() < 1e-8f)
+            return false;
+        planeNormal = Vector3.Normalize(planeNormal);
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection, pivot, planeNormal, out Vector3 startPoint, out _))
+            return false;
+
+        _legacyMoveGizmoAxis = selectedAxis;
+        _legacyMoveGizmoPivot = pivot;
+        _legacyMoveGizmoPlaneNormal = planeNormal;
+        _legacyMoveGizmoStartCoordinate = Vector3.Dot(
+            startPoint - pivot, GetRotationAxisVector(selectedAxis));
+        _legacyMoveGizmoOffset = Vector3.Zero;
+        _legacyMoveGizmoDragging = true;
+        return true;
+    }
+
+    private void UpdateLegacyMoveGizmoDrag()
+    {
+        if (!Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+        {
+            CancelLegacyMoveGizmo();
+            return;
+        }
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection,
+            _legacyMoveGizmoPivot,
+            _legacyMoveGizmoPlaneNormal,
+            out Vector3 currentPoint,
+            out _))
+            return;
+
+        Vector3 axis = GetRotationAxisVector(_legacyMoveGizmoAxis);
+        float coordinate = Vector3.Dot(currentPoint - _legacyMoveGizmoPivot, axis);
+        float snappedOffset = ShipBuilderGizmoMath.SnapOffset(
+            coordinate - _legacyMoveGizmoStartCoordinate, LegacyMoveSnap);
+        _legacyMoveGizmoOffset = axis * snappedOffset;
+    }
+
+    private void CompleteLegacyMoveGizmoDrag()
+    {
+        int deltaX = (int)MathF.Round(_legacyMoveGizmoOffset.X);
+        int deltaY = (int)MathF.Round(_legacyMoveGizmoOffset.Y);
+        int deltaZ = (int)MathF.Round(_legacyMoveGizmoOffset.Z);
+        bool hasAnchor = TryGetLegacySelectionAnchor(out var anchorCell, out _);
+        var sources = _selectedBlocks.OrderBy(block => block.Z)
+            .ThenBy(block => block.Y)
+            .ThenBy(block => block.X)
+            .ToArray();
+
+        if (sources.Length == 0 || !hasAnchor || (deltaX == 0 && deltaY == 0 && deltaZ == 0))
+        {
+            CancelLegacyMoveGizmo();
+            return;
+        }
+
+        bool accepted;
+        if (_networkClient is not null)
+        {
+            accepted = _networkClient.SendMoveBlocks(sources, deltaX, deltaY, deltaZ, out long requestId);
+            if (accepted)
+            {
+                _pendingMoves[requestId] = new PendingMove(sources, deltaX, deltaY, deltaZ);
+                // Старые grid-координаты перестанут быть верными после server ACK.
+                _selectedBlocks.Clear();
+            }
+        }
+        else
+        {
+            accepted = Ship.TryExecuteBuilderEdit(() => Ship.TryMoveBlocks(sources, deltaX, deltaY, deltaZ));
+            if (accepted)
+            {
+                _selectedBlocks.Clear();
+                foreach (var source in sources)
+                    _selectedBlocks.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ));
+                _selectionAnchor = (
+                    anchorCell.X + deltaX,
+                    anchorCell.Y + deltaY,
+                    anchorCell.Z + deltaZ);
+                PrintStats();
+            }
+        }
+
+        Console.WriteLine(accepted
+            ? $"Legacy-группа перемещена gizmo: {sources.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ}) ячеек."
+            : "Перемещение legacy-группы отклонено: проверь границы, коллизии и связность.");
+
+        CancelLegacyMoveGizmo();
+    }
+
+    private void CancelLegacyMoveGizmo()
+    {
+        _legacyMoveGizmoDragging = false;
+        _legacyMoveGizmoOffset = Vector3.Zero;
+    }
+
+    private bool TryBeginLegacyRotationGizmoDrag()
+    {
+        if (!CanUseLegacyRotationGizmo
+            || !TryGetLegacySelectionAnchor(out _, out SpatialBlock anchor)
+            || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+            return false;
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (rayDirection.LengthSquared() < 1e-10f)
+            return false;
+        rayDirection = Vector3.Normalize(rayDirection);
+
+        Vector3 pivot = anchor.Geometry.Center;
+        float radius = GetSpatialMoveGizmoLength(pivot, Ship.WorldMatrix);
+        float hitTolerance = Math.Max(0.12f, radius * 0.1f);
+        (BlockRotationAxis Axis, Vector3 Normal)[] rings =
+        [
+            (BlockRotationAxis.X, Vector3.UnitX),
+            (BlockRotationAxis.Y, Vector3.UnitY),
+            (BlockRotationAxis.Z, Vector3.UnitZ)
+        ];
+
+        bool found = false;
+        BlockRotationAxis selectedAxis = BlockRotationAxis.X;
+        Vector3 selectedVector = Vector3.Zero;
+        float nearestDistance = float.PositiveInfinity;
+        foreach ((BlockRotationAxis axis, Vector3 normal) in rings)
+        {
+            if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+                rayOrigin, rayDirection, pivot, normal, out Vector3 point, out float distance)
+                || distance >= nearestDistance)
+                continue;
+
+            Vector3 radial = point - pivot;
+            radial -= normal * Vector3.Dot(radial, normal);
+            float radialLength = radial.Length();
+            if (radialLength < 1e-5f || MathF.Abs(radialLength - radius) > hitTolerance)
+                continue;
+
+            found = true;
+            nearestDistance = distance;
+            selectedAxis = axis;
+            selectedVector = radial / radialLength;
+        }
+
+        if (!found)
+            return false;
+
+        _legacyRotationGizmoAxis = selectedAxis;
+        _legacyRotationGizmoPivot = pivot;
+        _legacyRotationGizmoPreviousVector = selectedVector;
+        _legacyRotationGizmoAccumulatedAngle = 0f;
+        _legacyRotationGizmoQuarterTurns = 0;
+        _legacyRotationGizmoDragging = true;
+        return true;
+    }
+
+    private void UpdateLegacyRotationGizmoDrag()
+    {
+        if (!Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+        {
+            CancelLegacyRotationGizmo();
+            return;
+        }
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        Vector3 axis = GetRotationAxisVector(_legacyRotationGizmoAxis);
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection, _legacyRotationGizmoPivot, axis,
+            out Vector3 currentPoint, out _))
+            return;
+
+        Vector3 currentVector = currentPoint - _legacyRotationGizmoPivot;
+        currentVector -= axis * Vector3.Dot(currentVector, axis);
+        if (!ShipBuilderGizmoMath.TryGetSignedAngle(
+            _legacyRotationGizmoPreviousVector, currentVector, axis, out float deltaAngle))
+            return;
+
+        _legacyRotationGizmoAccumulatedAngle += deltaAngle;
+        _legacyRotationGizmoPreviousVector = Vector3.Normalize(currentVector);
+        _legacyRotationGizmoQuarterTurns =
+            ShipBuilderGizmoMath.SnapQuarterTurns(_legacyRotationGizmoAccumulatedAngle);
+    }
+
+    private void CompleteLegacyRotationGizmoDrag()
+    {
+        int quarterTurns = _legacyRotationGizmoQuarterTurns;
+        BlockRotationAxis axis = _legacyRotationGizmoAxis;
+        bool hasAnchor = TryGetLegacySelectionAnchor(out var pivot, out _);
+        var sources = _selectedBlocks.OrderBy(block => block.Z)
+            .ThenBy(block => block.Y)
+            .ThenBy(block => block.X)
+            .ToArray();
+
+        if (sources.Length == 0 || !hasAnchor || quarterTurns == 0 || !sources.Contains(pivot))
+        {
+            CancelLegacyRotationGizmo();
+            return;
+        }
+
+        var rotated = new List<(int X, int Y, int Z)>(sources.Length);
+        foreach (var source in sources)
+        {
+            if (!BlockStructure.TryGetRotatedCell(source, pivot, axis, quarterTurns, out var destination))
+            {
+                CancelLegacyRotationGizmo();
+                return;
+            }
+            rotated.Add(destination);
+        }
+
+        bool accepted;
+        if (_networkClient is not null)
+        {
+            accepted = _networkClient.SendRotateBlocks(sources, pivot, axis, quarterTurns, out long requestId);
+            if (accepted)
+            {
+                _pendingRotations[requestId] = new PendingRotation(sources, pivot, axis, quarterTurns);
+                // После вращения координаты выбранных legacy-ячеек изменятся.
+                _selectedBlocks.Clear();
+            }
+        }
+        else
+        {
+            accepted = Ship.TryExecuteBuilderEdit(() => Ship.TryRotateBlocks(sources, pivot, axis, quarterTurns));
+            if (accepted)
+            {
+                _selectedBlocks.Clear();
+                foreach (var destination in rotated)
+                    _selectedBlocks.Add(destination);
+                _selectionAnchor = pivot;
+                PrintStats();
+            }
+        }
+
+        Console.WriteLine(accepted
+            ? $"Legacy-группа повернута gizmo: {sources.Length} блок(ов), ось {axis}, {quarterTurns * 90}°."
+            : "Поворот legacy-группы отклонён: проверь границы, коллизии и связность.");
+
+        CancelLegacyRotationGizmo();
+    }
+
+    private void CancelLegacyRotationGizmo()
+    {
+        _legacyRotationGizmoDragging = false;
+        _legacyRotationGizmoPreviousVector = Vector3.Zero;
+        _legacyRotationGizmoAccumulatedAngle = 0f;
+        _legacyRotationGizmoQuarterTurns = 0;
     }
 
     private void MoveSelection()
@@ -2514,7 +2933,27 @@ public sealed class ShipBuilderScene
             && Ship.TryGetSpatialBlock(anchorId, out anchor);
     }
 
-    private bool TryGetSpatialTargetFace(
+    private bool TryGetLegacySelectionAnchor(
+        out (int X, int Y, int Z) cell,
+        out SpatialBlock anchor)
+    {
+        cell = default;
+        anchor = default;
+        if (_selectedBlocks.Count == 0 || _selectedSpatialBlocks.Count != 0)
+            return false;
+
+        cell = _selectedBlocks.Contains(_selectionAnchor)
+            ? _selectionAnchor
+            : _selectedBlocks
+                .OrderBy(block => block.Z)
+                .ThenBy(block => block.Y)
+                .ThenBy(block => block.X)
+                .First();
+
+        return Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out anchor);
+    }
+
+        private bool TryGetSpatialTargetFace(
         out BlockInstanceGeometry targetGeometry,
         out Vector3 hitPoint,
         out Vector3 outwardNormal)
@@ -2821,6 +3260,9 @@ public sealed class ShipBuilderScene
 
         RefreshActiveStructures();
         CancelSpatialMoveGizmo();
+        CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
         _spatialPlacementEnabled = false;
