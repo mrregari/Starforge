@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Последняя слитая кодовая база master:** `609915e77b682a88dc95c21bc2e248dc82534435` (PR #110 merged; автоматическая TLS-идентичность, автоматические ключи сохранений и проверяемое первое доверие клиента; CI run #406: Release Build, 314/314 тестов). В работе — PR #111: стартовое меню авторизации, локальные профили с независимыми ECDSA-ключами и запуск нескольких отдельных клиентов с одного устройства. CI PR #111: Release Build успешен, 319/319 тестов пройдены, 0 ошибок и 0 пропусков. Интерактивный Vulkan smoke test меню ожидает ручной проверки. PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
+**Последняя слитая кодовая база master:** `3ccb3ee35e413b904bfd9c8cc9cac309401f687f` (PR #110 и #111 merged: автоматическая TLS-идентичность/ключи сохранений, локальные профили и запуск нескольких клиентов; CI PR #111: Release Build, 319/319 тестов). PR #112 с ACME/Let's Encrypt остаётся открытым. В работе — PR #113: gridless spatial Builder, точная привязка размещения к грани опорного блока, перенос размеров опоры и Size gizmo. Ручная Vulkan/ImGui-проверка интерфейса остаётся обязательной после CI. PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#109 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#111 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, локальные профили, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master. PR #112/#113 остаются отдельными открытыми изменениями.
 
 ---
 
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `653447ea8de466d73b083a184717294fb1104160`. PR #31–#109 входят в `master`, включая общий контракт `shipActuator`, allocator 6DOF и активное торможение (protocol v27). CI PR #109: Release Build, 301/301 тест, 0 ошибок и 0 пропусков. PR #110 добавляет автоматическое управление TLS/ключами; CI #405: 314/314 тестов, 0 ошибок и 0 пропусков.
+Проверенная кодовая база: `master` на commit `3ccb3ee35e413b904bfd9c8cc9cac309401f687f`. PR #31–#111 входят в `master`, включая allocator 6DOF/активное торможение (protocol v27), автоматическую TLS-идентичность и локальные профили. PR #112 (ACME TLS) и PR #113 (gridless Builder) не входят в master.
 
 ## Уже реализовано
 
@@ -236,7 +236,7 @@ Starforge — многопользовательская космическая 
 
 **Правило:** личная строительная комната остаётся изолированной. Совместное редактирование опубликованных кораблей, если оно появится, будет отдельной серверной системой прав и репликации.
 
-**Статус:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, масштабируемые блоки и convex shapes с физикой/рендером реализованы. Wedge/CornerWedge/BeveledBox доступны в Example-моде (PR #101–#102). Остаются ручная Vulkan UX-проверка и чертежи/шаблоны с версионированием; convex adaptive fracture отложен.
+**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, масштабируемые пространственные блоки и convex shapes с физикой/рендером реализованы. Wedge/CornerWedge/BeveledBox доступны в Example-моде (PR #101–#102). **В PR #113:** переход Builder на gridless spatial workflow; старые grid-backed blocks сохраняются для совместимости и автоматически переводятся в spatial instance при первом resize/move/rotate. Добавляются face-aligned placement, match-support-size и отдельный Size gizmo. Остаются CI, ручная Vulkan UX-проверка и чертежи/шаблоны с версионированием; convex adaptive fracture отложен.
 
 ## Этап VI. Игровой персонаж и экипаж
 
