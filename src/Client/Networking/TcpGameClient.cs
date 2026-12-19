@@ -45,7 +45,11 @@ public sealed class TcpGameClient : IDisposable
         _receiveTask = ReceiveLoopAsync(token);
     }
 
-    public static async Task<TcpGameClient> ConnectAsync(string host, int port, string contentHash, string serverCertificateSha256)
+    public static async Task<TcpGameClient> ConnectAsync(
+        string host,
+        int port,
+        string contentHash,
+        string? serverCertificateSha256 = null)
     {
         var client = new TcpClient { NoDelay = true };
         StreamReader? reader = null;
@@ -57,8 +61,26 @@ public sealed class TcpGameClient : IDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await client.ConnectAsync(host, port, timeout.Token);
 
+            var pinStore = new ServerCertificatePinStore();
+            string? expectedServerPin = string.IsNullOrWhiteSpace(serverCertificateSha256)
+                ? null
+                : serverCertificateSha256;
+
             tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false,
-                (_, certificate, _, errors) => CertificatePin.Validate(certificate, serverCertificateSha256, errors));
+                (_, certificate, _, errors) =>
+                {
+                    if (certificate is null)
+                        return false;
+
+                    // При первом подключении GetOrTrust требует сверить отпечаток
+                    // с консолью сервера. При последующих используется сохранённый pin.
+                    string presentedPin = CertificatePin.Compute(certificate);
+                    if (!CertificatePin.Validate(certificate, presentedPin, errors))
+                        return false;
+
+                    expectedServerPin ??= pinStore.GetOrTrust(host, port, presentedPin);
+                    return CertificatePin.Validate(certificate, expectedServerPin, errors);
+                });
             await tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = host,
