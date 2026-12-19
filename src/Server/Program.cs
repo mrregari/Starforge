@@ -42,7 +42,7 @@ else
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
-await using var networkServer = new TcpGameServer(
+var networkServer = new TcpGameServer(
     IPAddress.Any,
     7777,
     content,
@@ -79,4 +79,5 @@ while (running)
 }
 
 Console.WriteLine("Сервер остановлен.");
+await networkServer.DisposeAsync();
 tlsCertificate?.Dispose();
