@@ -33,11 +33,11 @@
 - ЛКМ выполняет действие активного инструмента.
 - Shift + ЛКМ выделяет связанную группу; Ctrl + ЛКМ добавляет/снимает элементы выделения.
 - Remove удаляет текущее выделение, а если его нет — блок под курсором.
-- Copy сохраняет выбранную группу в буфер. Для OBB-блоков сохраняются размеры, относительное положение и quaternion-ориентация относительно якорного блока; legacy-grid группа продолжает использовать целочисленные смещения.
+- Copy сохраняет выбранную группу в буфер. Для OBB-блоков сохраняются размеры, относительное положение и quaternion-ориентация; legacy-grid группа сохраняет целочисленные смещения. PR #93 добавил единый mixed clipboard: legacy и свободные OBB-блоки копируются относительно общего legacy anchor.
 - Ctrl+V показывает предпросмотр вставки; для OBB-группы корневой блок выравнивается по целевой грани, а остальные блоки восстанавливают свои относительные положения и ориентации.
 - Transform/Move переносит группу через общие 3D X/Y/Z handles. Для legacy-grid смещение привязано к целым ячейкам; для OBB доступен настраиваемый метрический snap (по умолчанию 0.25 м). Ghost-preview и серверная проверка коллизий/связности остаются обязательными. Старое перемещение по грани сохраняется как fallback, если handle не выбран.
 - Старые сочетания MMB, Delete, Ctrl+C/Ctrl+V сохранены.
-- Сетевые удаления и вставки идут через серверные batch-команды. Move/Rotate OBB-групп отправляются отдельными командами с InstanceId; клиент не применяет их оптимистично и ждёт подтверждённый snapshot/delta. PR #86/#87 добавили смешанные `moveMixedBlocks`/`rotateMixedBlocks` (protocol v23/v24); PR #91 добавляет `placeMixedBlocks` (protocol v25) для одной атомарной вставки legacy+OBB.
+- Сетевые удаления и вставки идут через серверные batch-команды. Move/Rotate OBB-групп отправляются отдельными командами с InstanceId; клиент не применяет их оптимистично и ждёт авторитетный WorldDelta. PR #86/#87 добавили mixed `moveMixedBlocks`/`rotateMixedBlocks` (protocol v23/v24); PR #93 добавил mixed `placeMixedBlocks` (protocol v25) для одной атомарной вставки legacy+OBB.
 
 ### Undo/Redo (stacked PR #62)
 
@@ -56,13 +56,13 @@
 - [x] Смешанный legacy+OBB Move — PR #86 в master: общая BlockStructure-транзакция, protocol v23 и keyboard Move из смешанного выделения; CI 227/227.
 - [x] Смешанный legacy+OBB Rotate — PR #87 в master: общая BlockStructure-транзакция вокруг центра выбранной legacy-ячейки, protocol v24 и keyboard Rotate; CI 229/229.
 - [x] Mixed Move/Rotate gizmo drag и ghost preview — PR #89 в master; общий pivot привязан к legacy anchor; CI 229/229.
-- [~] Mixed clipboard copy/paste — PR #91: общий legacy anchor, относительные OBB-позиции/ориентации, общий ghost preview, одна серверная команда protocol v25 и одна Undo/Redo транзакция. CI ожидается.
+- [x] Mixed clipboard Copy/Paste — PR #93 в master: общий legacy anchor, OBB-позиции/ориентации в ship-local координатах, общий ghost preview, одна серверная команда protocol v25 и одна Undo/Redo транзакция; TCP/TLS success/rejection tests; CI 232/232.
 - [ ] Ручной Vulkan UX-тест всего mixed Transform и clipboard.
 - [ ] Треугольные, клиновидные и скошенные формы; чертежи, шаблоны, зеркалирование и анализ корабля.
 
 ### OBB-группы (текущее состояние master)
 
-- Copy сохраняет группу свободных OBB-блоков относительно активного якоря: Prototype/Block ID, размеры, relative center и relative quaternion. PR #91 добавляет единый mixed clipboard для legacy+OBB; legacy grid blocks сохраняют ID и относительные cell offsets, OBB — размеры и относительную ship-local геометрию.
+- Copy сохраняет группу свободных OBB-блоков относительно активного якоря: Block ID, размеры, relative center и relative quaternion. PR #93 добавил единый mixed clipboard для legacy+OBB: legacy grid blocks сохраняют ID и относительные cell offsets, OBB — размеры и относительную ship-local геометрию.
 - Ctrl+V размещает корневой OBB на выбранной грани legacy или freeform блока и восстанавливает остальные блоки относительно его новой ориентации.
 - Move рассчитывает смещение якорного блока так, чтобы его грань прилегла к указанной поверхности; все выбранные блоки смещаются как единая группа.
 - Rotate для OBB-групп использует кольца X/Y/Z вокруг центра anchor-блока: угол произвольный, по умолчанию snap 15°, диапазон шага 1–180°. Preview вращает центры и quaternion-ориентации вместе и окрашивается по результату проверки геометрии.
