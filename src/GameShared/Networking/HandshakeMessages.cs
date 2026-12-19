@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 24;
+    public const int Version = 25;
 }
 
 public static class NetworkMessageTypes
@@ -21,6 +21,7 @@ public static class NetworkMessageTypes
     public const string RotateMixedBlocks = "rotateMixedBlocks";
     public const string RotateBlocks = "rotateBlocks";
     public const string PlaceSpatialBlocks = "placeSpatialBlocks";
+    public const string PlaceMixedBlocks = "placeMixedBlocks";
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
@@ -287,6 +288,24 @@ public sealed record ClientSpatialBlockPlaceCommand(
         && RequestId > 0
         && Placements is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
         && Placements.All(placement => placement.IsValid);
+}
+
+/// <summary>Атомарная вставка смешанной группы legacy-ячеек и свободных OBB-блоков.</summary>
+public sealed record ClientMixedBlockPlaceCommand(
+    string Type,
+    long RequestId,
+    BlockEdit[]? LegacyEdits,
+    SpatialBlockPlacementData[]? SpatialPlacements)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.PlaceMixedBlocks
+        && RequestId > 0
+        && LegacyEdits is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialPlacements is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && LegacyEdits.Length + SpatialPlacements.Length <= BlockStructure.MaximumBatchPlacementCount
+        && LegacyEdits.All(edit => edit.BlockId > 0)
+        && LegacyEdits.Select(edit => (edit.X, edit.Y, edit.Z)).Distinct().Count() == LegacyEdits.Length
+        && SpatialPlacements.All(placement => placement.IsValid);
 }
 
 /// <summary>Команда изменения размера одного свободного экземпляра; положение рассчитывает сервер.</summary>
