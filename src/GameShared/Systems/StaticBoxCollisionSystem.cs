@@ -44,6 +44,13 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     public int ColliderCount => _obstacles.Length;
 
+    /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
+    public float LastImpactClosingSpeed { get; private set; }
+    public float LastImpactEnergy { get; private set; }
+    public int LastImpactDamage { get; private set; }
+    public long LastImpactTargetBlockId { get; private set; }
+    public DamageOutcome LastImpactDamageOutcome { get; private set; }
+
     public void Update(EntityManager entities, float deltaSeconds)
     {
         ArgumentNullException.ThrowIfNull(entities);
@@ -51,6 +58,12 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
         if (deltaSeconds <= 1e-6f)
             return;
+
+        LastImpactClosingSpeed = 0f;
+        LastImpactEnergy = 0f;
+        LastImpactDamage = 0;
+        LastImpactTargetBlockId = 0;
+        LastImpactDamageOutcome = DamageOutcome.None;
 
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
@@ -90,7 +103,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                         transform, physics, structure, contactPoint, penetrationNormal);
 
                     transform.Position += penetrationNormal * (penetration + SkinWidth);
-                    ApplyImpactDamage(transform, structure, halfExtents, contactPoint,
+                    RecordImpactDamage(transform, structure, halfExtents, contactPoint,
                         penetrationNormal, closingSpeed);
                     continue;
                 }
@@ -117,7 +130,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     transform, physics, structure, impactPoint, normal);
 
                 transform.Position += normal * SkinWidth;
-                ApplyImpactDamage(transform, structure, halfExtents, impactPoint,
+                RecordImpactDamage(transform, structure, halfExtents, impactPoint,
                     normal, impactClosingSpeed);
 
                 remainingTime *= 1f - timeOfImpact;
@@ -352,7 +365,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             physics.LinearVelocity -= normal * inwardSpeed;
     }
 
-    private static void ApplyImpactDamage(
+    private void RecordImpactDamage(
         TransformComponent transform,
         BlockStructure structure,
         Vector3 halfExtents,
@@ -360,15 +373,46 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         Vector3 worldNormal,
         float closingSpeed)
     {
+        LastImpactClosingSpeed = closingSpeed;
+        LastImpactDamageOutcome = ApplyImpactDamage(
+            transform,
+            structure,
+            halfExtents,
+            worldContactPoint,
+            worldNormal,
+            closingSpeed,
+            out long targetId,
+            out int damage,
+            out float energy);
+        LastImpactTargetBlockId = targetId;
+        LastImpactDamage = damage;
+        LastImpactEnergy = energy;
+    }
+
+    private static DamageOutcome ApplyImpactDamage(
+        TransformComponent transform,
+        BlockStructure structure,
+        Vector3 halfExtents,
+        Vector3 worldContactPoint,
+        Vector3 worldNormal,
+        float closingSpeed,
+        out long targetInstanceId,
+        out int damage,
+        out float impactEnergy)
+    {
+        targetInstanceId = 0;
+        damage = 0;
+        impactEnergy = 0f;
+
         if (!float.IsFinite(closingSpeed) || closingSpeed < MinimumClosingSpeedForDamage
             || structure.IsDestroyed)
-            return;
+            return DamageOutcome.None;
 
-        float impactEnergy = 0.5f * structure.Stats.TotalMass * closingSpeed * closingSpeed;
+        impactEnergy = 0.5f * structure.Stats.TotalMass * closingSpeed * closingSpeed;
         if (!float.IsFinite(impactEnergy) || impactEnergy < CollisionDamageEnergyPerPoint)
-            return;
+            return DamageOutcome.None;
 
-        int damage = (int)Math.Clamp(
+        damage = (int)Math.Clamp(
             Math.Floor(impactEnergy / CollisionDamageEnergyPerPoint),
             1d,
             MaximumDamagePerImpact);
@@ -382,7 +426,6 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         // Коллайдер корабля — консервативный OBB, поэтому точка его контакта может попасть
         // в пустоту вогнутого корпуса. Ищем настоящий spatial-блок, который сильнее всего
         // выступает на сторону удара, а среди почти одинаковых граней выбираем ближайший.
-        long targetInstanceId = 0;
         Vector3 targetHitPoint = Vector3.Zero;
         float nearestSurfacePlane = float.PositiveInfinity;
         float nearestTangentialDistanceSquared = float.PositiveInfinity;
@@ -415,11 +458,11 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             targetHitPoint = surfacePoint + localNormal * 0.005f;
         }
 
-        if (targetInstanceId != 0)
-        {
-            _ = BlockConnectivitySystem.DamageSpatialBlock(
-                structure, targetInstanceId, targetHitPoint, damage);
-        }
+        if (targetInstanceId == 0)
+            return DamageOutcome.None;
+
+        return BlockConnectivitySystem.DamageSpatialBlock(
+            structure, targetInstanceId, targetHitPoint, damage);
     }
 
     private static bool IsFinite(Vector3 value) =>
