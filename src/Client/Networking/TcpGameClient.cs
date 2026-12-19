@@ -21,7 +21,7 @@ public sealed class TcpGameClient : IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly TcpClient _client;
     private readonly SslStream _transport;
-    private readonly StreamReader _reader;
+    private readonly BoundedLineReader _reader;
     private readonly StreamWriter _writer;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Channel<object> _outgoing = Channel.CreateBounded<object>(
@@ -35,7 +35,7 @@ public sealed class TcpGameClient : IDisposable
         new BoundedChannelOptions(2048)
         {
             FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
+            SingleReader = false,
             SingleWriter = false
         });
     private readonly Task _sendTask;
@@ -45,7 +45,7 @@ public sealed class TcpGameClient : IDisposable
     private int _disconnectReported;
     private int _disposed;
 
-    private TcpGameClient(TcpClient client, SslStream transport, StreamReader reader, StreamWriter writer)
+    private TcpGameClient(TcpClient client, SslStream transport, BoundedLineReader reader, StreamWriter writer)
     {
         _client = client;
         _transport = transport;
