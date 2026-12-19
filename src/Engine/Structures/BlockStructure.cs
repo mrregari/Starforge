@@ -1040,7 +1040,7 @@ public partial class BlockStructure : SceneObject
                 || (_legacySpatialIds.Contains(replacement.InstanceId)
                     && !promotedLegacyIds.Contains(replacement.InstanceId))
                 || !uniqueIds.Add(replacement.InstanceId)
-                || definition is null || definition.IsCore || !definition.CanResize
+                || definition is null || definition.IsCore
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
@@ -2802,7 +2802,7 @@ public partial class BlockStructure : SceneObject
         foreach (SpatialBlock replacement in replacements)
         {
             BlockDefinition? definition = Registry.Find(replacement.Block.Id);
-            if (definition is null || definition.IsCore || !definition.CanResize
+            if (definition is null || definition.IsCore
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
