@@ -47,6 +47,17 @@ else
     Console.WriteLine($"Для persistence задайте {SectorSaveKey.EnvironmentVariableName} (32 байта в Base64).");
 }
 
+FileBuilderRoomStore? builderRoomStore = null;
+if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(FileBuilderRoomStore.EnvironmentVariableName)))
+{
+    builderRoomStore = FileBuilderRoomStore.FromEnvironment(
+        Path.Combine(dataDirectory, "builders"));
+}
+else
+{
+    Console.WriteLine($"Для приватных Builder-сохранений задайте {FileBuilderRoomStore.EnvironmentVariableName} (32 байта в Base64).");
+}
+
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
 var networkServer = new TcpGameServer(
     IPAddress.Any,
@@ -56,7 +67,8 @@ var networkServer = new TcpGameServer(
     GalaxyRegistry.CreateDevelopmentRegistry(),
     identityRegistry,
     snapshotStore,
-    tlsCertificate);
+    tlsCertificate,
+    builderRoomStore);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
