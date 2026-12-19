@@ -94,15 +94,23 @@ public static class ShipBuilderUi
             }
 
             ImGui.Separator();
-            if (scene.CanUseSpatialMoveGizmo)
+            if (scene.CanUseMoveGizmo)
             {
                 ImGui.Separator();
-                ImGui.Text("SPATIAL MOVE GIZMO"u8);
-                float moveSnap = scene.SpatialMoveSnap;
-                if (ImGui.InputFloat("MOVE SNAP (m)", ref moveSnap))
-                    scene.SetSpatialMoveSnap(moveSnap);
+                ImGui.Text("UNIFIED MOVE GIZMO"u8);
+                if (scene.CanUseLegacyMoveGizmo)
+                {
+                    ImGui.Text("LEGACY GRID SNAP  1 CELL"u8);
+                }
+                else
+                {
+                    float moveSnap = scene.SpatialMoveSnap;
+                    if (ImGui.InputFloat("MOVE SNAP (m)", ref moveSnap))
+                        scene.SetSpatialMoveSnap(moveSnap);
+                }
                 ImGui.Text("DRAG X / Y / Z AXIS HANDLES"u8);
                 ImGui.Text("RELEASE TO COMMIT  |  RED = X, GREEN = Y, BLUE = Z"u8);
+                ImGui.Text("GREEN GHOST = VALID  |  RED = BLOCKED"u8);
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
@@ -148,30 +156,32 @@ public static class ShipBuilderUi
             ImGui.Separator();
             if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode)
             {
-                ImGui.Text("ROTATE LEGACY GRID GROUP 90°"u8);
+                ImGui.Text("ROTATION RINGS  |  X / Y / Z"u8);
+                if (ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
+                    scene.SetRotationAxis(BlockRotationAxis.X);
+                if (ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
+                    scene.SetRotationAxis(BlockRotationAxis.Y);
+                if (ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
+                    scene.SetRotationAxis(BlockRotationAxis.Z);
             }
-            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
-                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
-                scene.SetRotationAxis(BlockRotationAxis.X);
-            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
-                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
-                scene.SetRotationAxis(BlockRotationAxis.Y);
-            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
-                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
-                scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
-            ImGui.Text(scene.TransformRotateMode && scene.ActiveTool == ShipBuilderTool.Transform
-                ? "ROTATE: DRAG OBB RING OR CLICK LEGACY ROTATE AXIS"u8
-                : "MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
-            if (scene.CanUseSpatialRotationGizmo)
+            ImGui.Text("TRANSFORM: MOVE AXES OR ROTATION RINGS"u8);
+            if (scene.CanUseRotationGizmo)
             {
                 ImGui.Separator();
-                ImGui.Text("SPATIAL ROTATION GIZMO"u8);
-                float rotationSnap = scene.SpatialRotationSnapDegrees;
-                if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
-                    scene.SetSpatialRotationSnapDegrees(rotationSnap);
-                ImGui.Text("DRAG THE X / Y / Z RINGS TO ROTATE OBB GROUPS"u8);
-                ImGui.Text("GREEN PREVIEW = VALID  |  RED = BLOCKED"u8);
+                ImGui.Text("ROTATION SNAP"u8);
+                if (scene.CanUseLegacyRotationGizmo)
+                {
+                    ImGui.Text("LEGACY GRID  90°"u8);
+                }
+                else
+                {
+                    float rotationSnap = scene.SpatialRotationSnapDegrees;
+                    if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
+                        scene.SetSpatialRotationSnapDegrees(rotationSnap);
+                    ImGui.Text("OBB GROUPS SUPPORT ARBITRARY ANGLES"u8);
+                }
+                ImGui.Text("GREEN GHOST = VALID  |  RED = BLOCKED"u8);
                 ImGui.Text("RELEASE TO SEND ONE SERVER-VALIDATED EDIT"u8);
             }
             ImGui.Text("CTRL+V PREVIEW PASTE  |  LMB CONFIRM  |  DELETE REMOVE"u8);

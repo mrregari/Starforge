@@ -15,6 +15,26 @@ public sealed class ShipBuilderGizmoMathTests
         Assert.Equal(expected, ShipBuilderGizmoMath.SnapAngleRadians(angle, step), 5);
     }
 
+    [Theory]
+    [InlineData(1.5707964f, 1)]
+    [InlineData(-1.5707964f, -1)]
+    [InlineData(3.1415927f, 2)]
+    [InlineData(-3.1415927f, -2)]
+    [InlineData(4.712389f, -1)]
+    [InlineData(-4.712389f, 1)]
+    [InlineData(6.2831855f, 0)]
+    public void QuarterTurnSnapReturnsEquivalentGridRotation(float angleRadians, int expected)
+    {
+        Assert.Equal(expected, ShipBuilderGizmoMath.SnapQuarterTurns(angleRadians));
+    }
+
+    [Fact]
+    public void QuarterTurnSnapRejectsNonFiniteAngles()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => ShipBuilderGizmoMath.SnapQuarterTurns(float.NaN));
+    }
+
     [Fact]
     public void SignedAngleUsesTheRequestedAxisDirection()
     {
