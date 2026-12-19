@@ -56,6 +56,24 @@ public static class BlockConnectivitySystem
     }
 
     /// <summary>
+    /// Наносит урон конкретному пространственному блоку в локальной точке конструкции,
+    /// затем удаляет части, потерявшие связь с ядром.
+    /// </summary>
+    public static DamageOutcome DamageSpatialBlock(
+        BlockStructure structure,
+        long instanceId,
+        Vector3 localHitPoint,
+        float amount)
+    {
+        ArgumentNullException.ThrowIfNull(structure);
+        DamageOutcome outcome = structure.DamageSpatialBlock(instanceId, localHitPoint, amount);
+        if (outcome == DamageOutcome.Destroyed)
+            DestroyDisconnected(structure);
+
+        return outcome;
+    }
+
+    /// <summary>
     /// Applies a projectile/beam hit using the structure raycast and then removes sections disconnected by a destroyed block.
     /// </summary>
     public static DamageOutcome DamageBlockFromRay(
