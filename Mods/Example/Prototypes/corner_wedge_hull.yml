@@ -1,0 +1,11 @@
+id: example_corner_wedge_hull
+parent: block_hull
+name: Угловой клин
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "60"
+      color: "0.28,0.46,0.64"
+      sortOrder: "21"
+      shape: "cornerWedge"

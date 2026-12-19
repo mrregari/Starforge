@@ -1,0 +1,11 @@
+id: example_beveled_hull
+parent: block_hull
+name: Скошенный корпус
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "60"
+      color: "0.38,0.52,0.65"
+      sortOrder: "22"
+      shape: "beveledBox"
