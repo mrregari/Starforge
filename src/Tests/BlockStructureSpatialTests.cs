@@ -651,6 +651,27 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void MixedPastePreviewDoesNotMutateEitherGeometryStore()
+    {
+        var structure = CreateStructure();
+        var legacyPlacement = (
+            X: structure.Core.X + 1,
+            Y: structure.Core.Y,
+            Z: structure.Core.Z,
+            BlockId: structure.Registry.Get("hull").Id);
+        SpatialBlockPlacement spatialPlacement = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f));
+
+        int blockCountBefore = structure.SpatialBlockCount;
+        Assert.True(structure.CanPlaceMixedBlocks([legacyPlacement], [spatialPlacement]));
+
+        Assert.True(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
+        Assert.Equal(blockCountBefore, structure.SpatialBlockCount);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
     public void RejectedMixedPasteDoesNotPlaceLegacyHalf()
     {
         var structure = CreateStructure();
