@@ -519,7 +519,11 @@ public sealed class ShipBuilderScene
             else if (input.IsLeftMouseDown)
                 UpdateSpatialMoveGizmoDrag();
             else
+            {
+                // Учитываем последний cursor event, пришедший вместе с отпусканием ЛКМ.
+                UpdateSpatialMoveGizmoDrag();
                 CompleteSpatialMoveGizmoDrag();
+            }
         }
 
         UpdateGhostPreview(uiWantsMouse);
