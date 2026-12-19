@@ -293,6 +293,6 @@ public sealed class PlayerIdentityRegistry
     }
 
     private sealed record PendingChallenge(byte[] PublicKey, byte[] Nonce, DateTimeOffset ExpiresAtUtc);
-    private sealed record IdentityEntry(Guid PlayerId, string PublicKey);
-    private sealed record RegistryDocument(int Version, List<IdentityEntry>? Identities);
+    public sealed record IdentityEntry(Guid PlayerId, string PublicKey);
+    public sealed record RegistryDocument(int Version, List<IdentityEntry>? Identities);
 }
