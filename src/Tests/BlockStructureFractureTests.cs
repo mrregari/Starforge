@@ -72,7 +72,8 @@ public sealed class BlockStructureFractureTests
     public void LocalizedDamage_RemovesOnlyHitFragmentAndUpdatesStructureMassAndCenterOfMass()
     {
         var structure = CreateStructure(minimumFragmentSize: 0.5f);
-        Vector3 initialCenterOfMass = structure.Stats.CenterOfMass;
+        StructureStats initialStats = structure.Stats;
+        Vector3 initialCenterOfMass = initialStats.CenterOfMass;
 
         DamageOutcome outcome = structure.DamageBlock(
             0, 0, 0,
@@ -87,7 +88,9 @@ public sealed class BlockStructureFractureTests
         Assert.Equal(1.75f, hull.Mass, 5);
 
         Assert.Equal(13.75f, structure.Stats.TotalMass, 5);
+        Assert.Equal(2.875f, structure.Stats.TotalVolume, 5);
         Assert.NotEqual(initialCenterOfMass, structure.Stats.CenterOfMass);
+        Assert.NotEqual(initialStats.InertiaTensor, structure.Stats.InertiaTensor);
         Assert.Equal(288, structure.Stats.TotalHealth);
         Assert.Equal(300, structure.Stats.MaxHealth);
         Assert.Equal(3, structure.Stats.BlockCount);
