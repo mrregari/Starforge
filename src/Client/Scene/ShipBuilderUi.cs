@@ -143,8 +143,6 @@ public static class ShipBuilderUi
                 if (ImGui.Button($"{(scene.TransformRotateMode ? "> " : "")}ROTATE MODE"))
                     scene.SetTransformRotateMode(true);
             }
-            if (false && ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Move ? "> " : "")}MOVE"))
-                scene.SetBuilderTool(ShipBuilderTool.Move);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Paste ? "> " : "")}PASTE FROM CLIPBOARD"))
                 scene.BeginPastePreview();
             ImGui.Separator();
@@ -162,7 +160,9 @@ public static class ShipBuilderUi
                 && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
                 scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
-            ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
+            ImGui.Text(scene.TransformRotateMode && scene.ActiveTool == ShipBuilderTool.Transform
+                ? "ROTATE: DRAG OBB RING OR CLICK LEGACY ROTATE AXIS"u8
+                : "MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
             if (scene.CanUseSpatialRotationGizmo)
             {
                 ImGui.Separator();
