@@ -365,9 +365,10 @@ public sealed class MultiplayerNetworkIntegrationTests
             RequestId: 106,
             InstanceIds: [secondSpatialId],
             Operation: SpatialBlockTransformKind.Rotate,
-            X: 2.5f, Y: 0f, Z: 0f,
-            Axis: Engine.Structures.BlockRotationAxis.Z,
-            QuarterTurns: 1));
+            X: 3.75f, Y: 0.5f, Z: 1f,
+            Axis: Engine.Structures.BlockRotationAxis.X,
+            QuarterTurns: 0,
+            AngleRadians: MathF.PI / 6f));
         ServerMessage rotateResult = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 106,
             NetworkTimeout);
@@ -375,8 +376,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage rotateDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         SpatialBlockState rotated = Assert.Single(
             rotateDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
-        Assert.Equal(2f, rotated.CenterX, 4);
-        Assert.Equal(1.25f, rotated.CenterY, 4);
+        Assert.Equal(3.75f, rotated.CenterX, 4);
+        Assert.Equal(1f, rotated.CenterY, 4);
+        Assert.Equal(0.134f, rotated.CenterZ, 3);
 
         await first.SendAsync(new ClientSpatialBlockRemoveCommand(
             NetworkMessageTypes.RemoveSpatialBlocks,
@@ -400,8 +402,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(2, spatialUndoDelta.SpatialBlocks!.Length);
         SpatialBlockState restoredSpatial = Assert.Single(
             spatialUndoDelta.SpatialBlocks, block => block.InstanceId == secondSpatialId);
-        Assert.Equal(2f, restoredSpatial.CenterX, 4);
-        Assert.Equal(1.25f, restoredSpatial.CenterY, 4);
+        Assert.Equal(3.75f, restoredSpatial.CenterX, 4);
+        Assert.Equal(1f, restoredSpatial.CenterY, 4);
+        Assert.Equal(0.134f, restoredSpatial.CenterZ, 3);
 
         await first.SendAsync(new ClientBuilderHistoryCommand(
             NetworkMessageTypes.RedoBuilderEdit, RequestId: 109));

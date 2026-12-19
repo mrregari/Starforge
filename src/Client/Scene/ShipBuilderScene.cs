@@ -118,6 +118,13 @@ public sealed class ShipBuilderScene
     private Vector3 _spatialMoveGizmoPlaneNormal;
     private float _spatialMoveGizmoStartCoordinate;
     private Vector3 _spatialMoveGizmoOffset;
+    private float _spatialRotationSnapDegrees = 15f;
+    private bool _spatialRotationGizmoDragging;
+    private BlockRotationAxis _spatialRotationGizmoAxis;
+    private Vector3 _spatialRotationGizmoPivot;
+    private Vector3 _spatialRotationGizmoPreviousVector;
+    private float _spatialRotationGizmoAccumulatedAngle;
+    private float _spatialRotationGizmoAngle;
     private bool _ghostPreviewValid;
     private BlockRotationAxis _rotationAxis = BlockRotationAxis.Z;
     private (int X, int Y, int Z) _selectionAnchor;
@@ -170,7 +177,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
         Console.WriteLine("Move: выдели группу, выбери Move и нажми ЛКМ на целевой грани.");
-        Console.WriteLine("Rotate: выбери группу, укажи ось X/Y/Z в панели и нажми ЛКМ для поворота на 90°.");
+        Console.WriteLine("Rotate: OBB — перетаскивай кольца X/Y/Z с угловым snap; legacy-сетка — кнопка оси и ЛКМ (90°).");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
@@ -209,6 +216,11 @@ public sealed class ShipBuilderScene
         && ActiveTool == ShipBuilderTool.Move
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
+    public bool CanUseSpatialRotationGizmo => Mode == ClientGameMode.Builder
+        && ActiveTool == ShipBuilderTool.Rotate
+        && _selectedSpatialBlocks.Count > 0
+        && _selectedBlocks.Count == 0;
+    public float SpatialRotationSnapDegrees => _spatialRotationSnapDegrees;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
     public BlockRotationAxis RotationAxis => _rotationAxis;
@@ -218,8 +230,18 @@ public sealed class ShipBuilderScene
         if (!Enum.IsDefined(axis))
             return;
         CancelSpatialMoveGizmo();
+        CancelSpatialRotationGizmo();
         _rotationAxis = axis;
         ActiveTool = ShipBuilderTool.Rotate;
+    }
+
+    /// <summary>Задаёт шаг привязки поворота OBB-группы в градусах.</summary>
+    public void SetSpatialRotationSnapDegrees(float value)
+    {
+        if (!float.IsFinite(value) || value <= 0f)
+            return;
+
+        _spatialRotationSnapDegrees = Math.Clamp(value, 1f, 180f);
     }
 
     /// <summary>Задаёт шаг привязки перемещения свободной OBB-группы в метрах.</summary>
@@ -238,6 +260,8 @@ public sealed class ShipBuilderScene
 
         if (tool != ShipBuilderTool.Move)
             CancelSpatialMoveGizmo();
+        if (tool != ShipBuilderTool.Rotate)
+            CancelSpatialRotationGizmo();
 
         if (tool == ShipBuilderTool.Paste)
         {
@@ -345,6 +369,7 @@ public sealed class ShipBuilderScene
     public void ClearSelection()
     {
         CancelSpatialMoveGizmo();
+        CancelSpatialRotationGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
         _spatialSelectionAnchor = 0;
@@ -512,9 +537,22 @@ public sealed class ShipBuilderScene
         FindTarget();
 
         // Используем луч текущего кадра, а не позицию курсора из предыдущего кадра.
-        if (_spatialMoveGizmoDragging)
+        if (_spatialRotationGizmoDragging)
         {
-            if (uiWantsMouse)
+            if (uiWantsMouse || !CanUseSpatialRotationGizmo)
+                CancelSpatialRotationGizmo();
+            else if (input.IsLeftMouseDown)
+                UpdateSpatialRotationGizmoDrag();
+            else
+            {
+                // Учитываем последний cursor event, пришедший вместе с отпусканием ЛКМ.
+                UpdateSpatialRotationGizmoDrag();
+                CompleteSpatialRotationGizmoDrag();
+            }
+        }
+        else if (_spatialMoveGizmoDragging)
+        {
+            if (uiWantsMouse || !CanUseSpatialMoveGizmo)
                 CancelSpatialMoveGizmo();
             else if (input.IsLeftMouseDown)
                 UpdateSpatialMoveGizmoDrag();
@@ -622,7 +660,8 @@ public sealed class ShipBuilderScene
                     break;
 
                 case ShipBuilderTool.Rotate:
-                    RotateSelection();
+                    if (!TryBeginSpatialRotationGizmoDrag() && _selectedSpatialBlocks.Count == 0)
+                        RotateSelection();
                     break;
             }
         }
@@ -985,6 +1024,11 @@ public sealed class ShipBuilderScene
 
         if (CanUseSpatialMoveGizmo)
             AddSpatialMoveGizmo(viewProjection, items);
+        else if (CanUseSpatialRotationGizmo)
+        {
+            AddSpatialRotationPreview(viewProjection, items);
+            AddSpatialRotationGizmo(viewProjection, items);
+        }
 
         // ECS-сущности игрового мира не попадают в личную строительную комнату.
         if (Mode == ClientGameMode.Gameplay)
@@ -1720,6 +1764,238 @@ public sealed class ShipBuilderScene
                 LightTint = new Vector4(LightDirection, 1f),
             });
         }
+    }
+
+    private void AddSpatialRotationGizmo(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (!TryGetSpatialSelectionAnchor(out SpatialBlock anchor))
+            return;
+
+        Matrix4x4 structureMatrix = Ship.WorldMatrix;
+        Vector3 pivot = anchor.Geometry.Center;
+        float radius = GetSpatialMoveGizmoLength(pivot, structureMatrix);
+        float thickness = Math.Clamp(radius * 0.035f, 0.045f, 0.16f);
+        const int segmentCount = 48;
+        float segmentLength = MathF.Tau * radius / segmentCount * 1.2f;
+
+        AddRing(BlockRotationAxis.X, Vector3.UnitY, Vector3.UnitZ, Vector3.UnitX,
+            new Vector4(0.95f, 0.18f, 0.16f, 1f));
+        AddRing(BlockRotationAxis.Y, Vector3.UnitX, Vector3.UnitZ, Vector3.UnitY,
+            new Vector4(0.2f, 0.9f, 0.28f, 1f));
+        AddRing(BlockRotationAxis.Z, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
+            new Vector4(0.2f, 0.48f, 1f, 1f));
+
+        void AddRing(
+            BlockRotationAxis axis,
+            Vector3 firstBasis,
+            Vector3 secondBasis,
+            Vector3 normal,
+            Vector4 color)
+        {
+            if (_spatialRotationGizmoDragging && _spatialRotationGizmoAxis == axis)
+                color = Vector4.One;
+
+            for (int i = 0; i < segmentCount; i++)
+            {
+                float angle = MathF.Tau * i / segmentCount;
+                float cosine = MathF.Cos(angle);
+                float sine = MathF.Sin(angle);
+                Vector3 radial = firstBasis * cosine + secondBasis * sine;
+                Vector3 tangent = -firstBasis * sine + secondBasis * cosine;
+                Vector3 bitangent = Vector3.Normalize(Vector3.Cross(normal, tangent));
+                Vector3 center = pivot + radial * radius;
+
+                Matrix4x4 orientationMatrix = new(
+                    tangent.X, tangent.Y, tangent.Z, 0f,
+                    bitangent.X, bitangent.Y, bitangent.Z, 0f,
+                    normal.X, normal.Y, normal.Z, 0f,
+                    0f, 0f, 0f, 1f);
+                Quaternion orientation = Quaternion.CreateFromRotationMatrix(orientationMatrix);
+                Matrix4x4 model = Matrix4x4.CreateScale(segmentLength, thickness, thickness)
+                    * Matrix4x4.CreateFromQuaternion(orientation)
+                    * Matrix4x4.CreateTranslation(center)
+                    * structureMatrix;
+                items.Add(new DrawItem
+                {
+                    Mvp = model * viewProjection,
+                    Color = color,
+                    LightTint = new Vector4(LightDirection, 1f),
+                });
+            }
+        }
+    }
+
+    private void AddSpatialRotationPreview(Matrix4x4 viewProjection, List<DrawItem> items)
+    {
+        if (!_spatialRotationGizmoDragging
+            || MathF.Abs(_spatialRotationGizmoAngle) < 1e-5f
+            || !TryGetSpatialSelectionAnchor(out _))
+            return;
+
+        long[] ids = _selectedSpatialBlocks.Order().ToArray();
+        if (ids.Length == 0)
+            return;
+
+        Vector3 axis = GetRotationAxisVector(_spatialRotationGizmoAxis);
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(axis, _spatialRotationGizmoAngle);
+        bool valid = Ship.CanRotateSpatialBlocks(
+            ids, _spatialRotationGizmoPivot, _spatialRotationGizmoAxis, _spatialRotationGizmoAngle);
+        Vector3 previewColor = valid
+            ? new Vector3(0.18f, 0.95f, 0.34f)
+            : new Vector3(1f, 0.16f, 0.12f);
+
+        foreach (SpatialBlock block in Ship.EnumerateSpatialBlocks())
+        {
+            if (!_selectedSpatialBlocks.Contains(block.InstanceId))
+                continue;
+
+            BlockDefinition? definition = _registry.Find(block.Block.Id);
+            if (definition is null)
+                continue;
+
+            Vector3 center = _spatialRotationGizmoPivot
+                + Vector3.Transform(block.Geometry.Center - _spatialRotationGizmoPivot, rotation);
+            Quaternion orientation = Quaternion.Normalize(rotation * block.Geometry.Orientation);
+            Matrix4x4 model = Matrix4x4.CreateScale(block.Geometry.Dimensions.Value)
+                * Matrix4x4.CreateFromQuaternion(orientation)
+                * Matrix4x4.CreateTranslation(center)
+                * Ship.WorldMatrix;
+            items.Add(new DrawItem
+            {
+                Mvp = model * viewProjection,
+                Color = new Vector4(Vector3.Lerp(definition.Color, previewColor, 0.78f), 0.38f),
+                LightTint = new Vector4(LightDirection, 0.12f),
+                MeshId = -1,
+            });
+        }
+    }
+
+    private bool TryBeginSpatialRotationGizmoDrag()
+    {
+        if (!CanUseSpatialRotationGizmo
+            || !TryGetSpatialSelectionAnchor(out SpatialBlock anchor)
+            || !Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+            return false;
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        if (rayDirection.LengthSquared() < 1e-10f)
+            return false;
+        rayDirection = Vector3.Normalize(rayDirection);
+
+        Vector3 pivot = anchor.Geometry.Center;
+        float radius = GetSpatialMoveGizmoLength(pivot, Ship.WorldMatrix);
+        float hitTolerance = Math.Max(0.12f, radius * 0.1f);
+        (BlockRotationAxis Axis, Vector3 Normal)[] rings =
+        [
+            (BlockRotationAxis.X, Vector3.UnitX),
+            (BlockRotationAxis.Y, Vector3.UnitY),
+            (BlockRotationAxis.Z, Vector3.UnitZ)
+        ];
+
+        bool found = false;
+        BlockRotationAxis selectedAxis = BlockRotationAxis.X;
+        Vector3 selectedVector = Vector3.Zero;
+        float nearestDistance = float.PositiveInfinity;
+        foreach ((BlockRotationAxis axis, Vector3 normal) in rings)
+        {
+            if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+                rayOrigin, rayDirection, pivot, normal, out Vector3 point, out float distance)
+                || distance >= nearestDistance)
+                continue;
+
+            Vector3 radial = point - pivot;
+            radial -= normal * Vector3.Dot(radial, normal);
+            float radialLength = radial.Length();
+            if (radialLength < 1e-5f || MathF.Abs(radialLength - radius) > hitTolerance)
+                continue;
+
+            found = true;
+            nearestDistance = distance;
+            selectedAxis = axis;
+            selectedVector = radial / radialLength;
+        }
+
+        if (!found)
+            return false;
+
+        _spatialRotationGizmoAxis = selectedAxis;
+        _spatialRotationGizmoPivot = pivot;
+        _spatialRotationGizmoPreviousVector = selectedVector;
+        _spatialRotationGizmoAccumulatedAngle = 0f;
+        _spatialRotationGizmoAngle = 0f;
+        _spatialRotationGizmoDragging = true;
+        return true;
+    }
+
+    private void UpdateSpatialRotationGizmoDrag()
+    {
+        if (!Matrix4x4.Invert(Ship.WorldMatrix, out Matrix4x4 inverseWorld))
+        {
+            CancelSpatialRotationGizmo();
+            return;
+        }
+
+        Vector3 rayOrigin = Vector3.Transform(_interactionRayOrigin, inverseWorld);
+        Vector3 rayDirection = Vector3.TransformNormal(_interactionRayDirection, inverseWorld);
+        Vector3 axis = GetRotationAxisVector(_spatialRotationGizmoAxis);
+        if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
+            rayOrigin, rayDirection, _spatialRotationGizmoPivot, axis,
+            out Vector3 currentPoint, out _))
+            return;
+
+        Vector3 currentVector = currentPoint - _spatialRotationGizmoPivot;
+        currentVector -= axis * Vector3.Dot(currentVector, axis);
+        if (!ShipBuilderGizmoMath.TryGetSignedAngle(
+            _spatialRotationGizmoPreviousVector, currentVector, axis, out float deltaAngle))
+            return;
+
+        _spatialRotationGizmoAccumulatedAngle += deltaAngle;
+        _spatialRotationGizmoPreviousVector = Vector3.Normalize(currentVector);
+        float snapRadians = _spatialRotationSnapDegrees * (MathF.PI / 180f);
+        float snappedAngle = ShipBuilderGizmoMath.SnapAngleRadians(
+            _spatialRotationGizmoAccumulatedAngle, snapRadians);
+        _spatialRotationGizmoAngle = MathF.IEEERemainder(snappedAngle, MathF.Tau);
+    }
+
+    private void CompleteSpatialRotationGizmoDrag()
+    {
+        float angleRadians = _spatialRotationGizmoAngle;
+        Vector3 pivot = _spatialRotationGizmoPivot;
+        BlockRotationAxis axis = _spatialRotationGizmoAxis;
+        long[] ids = _selectedSpatialBlocks.Order().ToArray();
+        if (ids.Length == 0 || MathF.Abs(angleRadians) < 1e-5f)
+        {
+            CancelSpatialRotationGizmo();
+            return;
+        }
+
+        bool accepted = _networkClient is not null
+            ? _networkClient.SendRotateSpatialBlocks(ids, pivot, axis, angleRadians)
+            : Ship.TryExecuteBuilderEdit(() => Ship.TryRotateSpatialBlocks(ids, pivot, axis, angleRadians));
+
+        if (accepted)
+        {
+            if (_networkClient is null)
+                PrintStats();
+            Console.WriteLine(
+                $"Поворот OBB-группы отправлен: {ids.Length} блок(ов), ось {axis}, " +
+                $"{angleRadians * (180f / MathF.PI):0.##}° (snap {_spatialRotationSnapDegrees:0.##}°).");
+        }
+        else
+        {
+            Console.WriteLine("Поворот OBB-группы отклонён: коллизия, потеря связности или некорректная геометрия.");
+        }
+
+        CancelSpatialRotationGizmo();
+    }
+
+    private void CancelSpatialRotationGizmo()
+    {
+        _spatialRotationGizmoDragging = false;
+        _spatialRotationGizmoPreviousVector = Vector3.Zero;
+        _spatialRotationGizmoAccumulatedAngle = 0f;
+        _spatialRotationGizmoAngle = 0f;
     }
 
     private float GetSpatialMoveGizmoLength(Vector3 pivot, Matrix4x4 structureMatrix)

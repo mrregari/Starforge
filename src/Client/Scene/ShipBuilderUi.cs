@@ -139,7 +139,7 @@ public static class ShipBuilderUi
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Paste ? "> " : "")}PASTE FROM CLIPBOARD"))
                 scene.BeginPastePreview();
             ImGui.Separator();
-            ImGui.Text("ROTATE SELECTED GROUP 90°"u8);
+            ImGui.Text("ROTATE LEGACY GRID GROUP 90°"u8);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
                 scene.SetRotationAxis(BlockRotationAxis.X);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
@@ -148,6 +148,17 @@ public static class ShipBuilderUi
                 scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
             ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
+            if (scene.CanUseSpatialRotationGizmo)
+            {
+                ImGui.Separator();
+                ImGui.Text("SPATIAL ROTATION GIZMO"u8);
+                float rotationSnap = scene.SpatialRotationSnapDegrees;
+                if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
+                    scene.SetSpatialRotationSnapDegrees(rotationSnap);
+                ImGui.Text("DRAG THE X / Y / Z RINGS TO ROTATE OBB GROUPS"u8);
+                ImGui.Text("GREEN PREVIEW = VALID  |  RED = BLOCKED"u8);
+                ImGui.Text("RELEASE TO SEND ONE SERVER-VALIDATED EDIT"u8);
+            }
             ImGui.Text("CTRL+V PREVIEW PASTE  |  LMB CONFIRM  |  DELETE REMOVE"u8);
         }
         ImGui.End();

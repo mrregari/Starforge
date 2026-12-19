@@ -318,16 +318,29 @@ public partial class BlockStructure : SceneObject
         && CanReplaceSpatialGeometry(replacements)
         && TryReplaceSpatialBlocks(replacements);
 
-    /// <summary>Проверяет поворот выбранной группы вокруг точки в локальных координатах корабля.</summary>
+    /// <summary>Проверяет поворот выбранной группы вокруг точки в локальных координатах корабля кратно 90°.</summary>
     public bool CanRotateSpatialBlocks(
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
         TryBuildSpatialRotation(instanceIds, pivot, axis, quarterTurns, out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements);
+
+    /// <summary>Проверяет произвольный поворот выбранной группы вокруг точки в локальных координатах корабля.</summary>
+    public bool CanRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, float angleRadians) =>
+        TryBuildSpatialRotation(instanceIds, pivot, axis, angleRadians, out SpatialBlock[] replacements)
         && CanReplaceSpatialGeometry(replacements);
 
     /// <summary>Атомарно поворачивает группу вокруг указанной точки на кратный 90° угол.</summary>
     public bool TryRotateSpatialBlocks(
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
         TryBuildSpatialRotation(instanceIds, pivot, axis, quarterTurns, out SpatialBlock[] replacements)
+        && CanReplaceSpatialGeometry(replacements)
+        && TryReplaceSpatialBlocks(replacements);
+
+    /// <summary>Атомарно поворачивает группу вокруг указанной точки на произвольный угол в радианах.</summary>
+    public bool TryRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, float angleRadians) =>
+        TryBuildSpatialRotation(instanceIds, pivot, axis, angleRadians, out SpatialBlock[] replacements)
         && CanReplaceSpatialGeometry(replacements)
         && TryReplaceSpatialBlocks(replacements);
 
@@ -1925,8 +1938,25 @@ public partial class BlockStructure : SceneObject
         out SpatialBlock[] replacements)
     {
         replacements = [];
+        if (quarterTurns is < -3 or > 3 or 0)
+            return false;
+
+        return TryBuildSpatialRotation(
+            instanceIds, pivot, axis, quarterTurns * (MathF.PI / 2f), out replacements);
+    }
+
+    private bool TryBuildSpatialRotation(
+        IReadOnlyList<long> instanceIds,
+        Vector3 pivot,
+        BlockRotationAxis axis,
+        float angleRadians,
+        out SpatialBlock[] replacements)
+    {
+        replacements = [];
         if (!IsFiniteVector(pivot) || !Enum.IsDefined(axis)
-            || quarterTurns is < -3 or > 3 or 0)
+            || !float.IsFinite(angleRadians)
+            || MathF.Abs(angleRadians) < 1e-5f
+            || MathF.Abs(angleRadians) >= MathF.Tau)
             return false;
 
         Vector3 axisVector = axis switch
@@ -1936,7 +1966,7 @@ public partial class BlockStructure : SceneObject
             BlockRotationAxis.Z => Vector3.UnitZ,
             _ => Vector3.Zero
         };
-        Quaternion rotation = Quaternion.CreateFromAxisAngle(axisVector, quarterTurns * (MathF.PI / 2f));
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(axisVector, angleRadians);
         return TryBuildSpatialTransform(
             instanceIds,
             block => new BlockInstanceGeometry(
