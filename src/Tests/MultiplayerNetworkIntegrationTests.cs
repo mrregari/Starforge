@@ -541,8 +541,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             // Новый TcpGameServer и новые FileBuilderRoomStore/PlayerIdentityRegistry
             // читают те же дисковые данные после полного завершения предыдущего процесса.
             await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
-            await using (TestPeer afterRestart = await TestPeer.ConnectAsync(restarted, identityKey))
             {
+                await using TestPeer afterRestart = await TestPeer.ConnectAsync(restarted, identityKey);
                 Assert.Equal(playerId, afterRestart.Handshake.PlayerId);
                 ServerMessage restoredWorld = await afterRestart.ReadExpectedAsync(
                     NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
