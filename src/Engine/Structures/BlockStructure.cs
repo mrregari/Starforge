@@ -347,6 +347,14 @@ public partial class BlockStructure : SceneObject
             if (IsDestroyed)
                 return false;
 
+            BuilderEditSnapshot before = CaptureBuilderEditSnapshot();
+            bool Rollback()
+            {
+                if (!TryApplyBuilderEditSnapshot(before))
+                    throw new InvalidOperationException("Не удалось откатить смешанное перемещение legacy/OBB.");
+                return false;
+            }
+
             var sourceSet = new HashSet<(int X, int Y, int Z)>();
             var destinationSet = new HashSet<(int X, int Y, int Z)>();
             var moves = new List<(
@@ -427,10 +435,13 @@ public partial class BlockStructure : SceneObject
             }
 
             if (!TryReplaceSpatialBlocks(spatialReplacements))
-                return false;
+                return Rollback();
 
             Recalculate();
-            return !IsDestroyed && Stats.DisconnectedCount == 0;
+            if (IsDestroyed || Stats.DisconnectedCount != 0)
+                return Rollback();
+
+            return true;
         });
     }
 
