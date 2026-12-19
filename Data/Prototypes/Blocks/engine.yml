@@ -8,7 +8,13 @@ components:
       maxHealth: "20"
       color: "0.95,0.55,0.15"
       sortOrder: "20"
+      maneuveringTorque: "30" # Временная совместимость старого прямого управления вращением.
+  - type: shipActuator
+    properties:
+      role: "MainEngine"
       maxThrust: "120"
-      maneuveringTorque: "30"
       powerDraw: "20"
-      thrustDirection: "0,0,-1" # Направление силы двигателя в локальных осях блока (нос корабля — -Z).
+      thrustDirection: "0,0,-1"
+      heatOutput: "4"
+      responseTimeSeconds: "0.12"
+      priority: "50"

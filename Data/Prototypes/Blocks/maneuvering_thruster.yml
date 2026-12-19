@@ -1,0 +1,19 @@
+id: block_maneuvering_thruster
+parent: base_ship_block
+name: Маневровый двигатель
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "14"
+      color: "0.30,0.70,0.95"
+      sortOrder: "22"
+  - type: shipActuator
+    properties:
+      role: "ManeuveringThruster"
+      maxThrust: "36"
+      powerDraw: "8"
+      thrustDirection: "0,0,-1"
+      heatOutput: "1.5"
+      responseTimeSeconds: "0.06"
+      priority: "20"

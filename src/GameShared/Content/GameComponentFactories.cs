@@ -19,6 +19,7 @@ public static class GameComponentFactories
         var registry = new ComponentFactoryRegistry();
         registry.Register("transform", CreateTransform);
         registry.Register("shipBlock", CreateShipBlock);
+        registry.Register("shipActuator", CreateShipActuator);
         registry.Register("physics", CreatePhysics);
         registry.Register("shipControl", CreateShipControl);
         configure?.Invoke(registry);
@@ -67,6 +68,36 @@ public static class GameComponentFactories
             mass, maxHealth, isCore, buildable, color, sortOrder,
             canResize, minSize, maxSize, shape,
             maxThrust, maneuveringTorque, powerDraw, powerOutput, thrustDirection);
+    }
+
+    private static ShipActuatorComponent CreateShipActuator(IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("shipActuator", properties);
+        ShipActuatorRole role = reader.EnumValue("role", ShipActuatorRole.MainEngine);
+        float maxThrust = reader.Single("maxThrust", 0f);
+        Vector3 thrustDirection = reader.ReadVector3("thrustDirection", -Vector3.UnitZ);
+        float maxTorque = reader.Single("maxTorque", 0f);
+        Vector3 torqueDirection = reader.ReadVector3("torqueDirection", Vector3.UnitY);
+        float powerDraw = reader.Single("powerDraw", 0f);
+        float heatOutput = reader.Single("heatOutput", 0f);
+        float responseTimeSeconds = reader.Single("responseTimeSeconds", 0f);
+        float maxGimbalAngleDegrees = reader.Single("maxGimbalAngleDegrees", 0f);
+        float maxAngularMomentum = reader.Single("maxAngularMomentum", 0f);
+        int priority = reader.Int32("priority", 100);
+        reader.ThrowIfUnknown();
+
+        return new ShipActuatorComponent(
+            role,
+            maxThrust,
+            thrustDirection,
+            maxTorque,
+            torqueDirection,
+            powerDraw,
+            heatOutput,
+            responseTimeSeconds,
+            maxGimbalAngleDegrees,
+            maxAngularMomentum,
+            priority);
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)
