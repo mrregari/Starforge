@@ -2052,31 +2052,73 @@ public partial class BlockStructure : SceneObject
     public bool Raycast(Vector3 worldOrigin, Vector3 worldDirection, float reach, out BlockRaycastHit hit)
     {
         hit = default;
-        if (!float.IsFinite(reach) || reach < 0f || !ToGridRay(worldOrigin, worldDirection, out Vector3 origin, out Vector3 direction)) return false;
+        if (!float.IsFinite(reach) || reach < 0f
+            || !ToGridRay(worldOrigin, worldDirection, out Vector3 origin, out Vector3 direction))
+            return false;
+
+        Vector3 gridCenter = new(Grid.SizeX * 0.5f, Grid.SizeY * 0.5f, Grid.SizeZ * 0.5f);
+        Vector3 structureOrigin = origin - gridCenter;
         float travelled = 0f;
         const float advanceEpsilon = 1e-4f;
         while (travelled <= reach)
         {
             Vector3 rayOrigin = origin + direction * travelled;
             float remaining = reach - travelled;
-            if (!Grid.Raycast(rayOrigin, direction, remaining, out BlockRaycastHit cellHit)) return false;
+            if (!Grid.Raycast(rayOrigin, direction, remaining, out BlockRaycastHit cellHit))
+                return false;
+
             int index = Index(cellHit.X, cellHit.Y, cellHit.Z);
             if (!_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock? adaptive))
             {
-                hit = cellHit with { Point = origin + direction * (travelled + cellHit.Distance), Distance = travelled + cellHit.Distance };
-                return true;
+                // Grid.Raycast находит ячейку как полный unit-box. Проверяем точную convex-форму
+                // прототипа: луч может пройти через пустую часть bounding cube клина.
+                long spatialId = _legacySpatialIdsByCell[index];
+                if (spatialId != 0
+                    && _spatialWorld.TryGet(spatialId, out SpatialBlock spatial)
+                    && _spatialWorld.ShapeResolver(spatial.Block.Id).TryRaycast(
+                        spatial.Geometry, structureOrigin, direction, reach,
+                        out float shapeDistance, out Vector3 shapeNormal)
+                    && shapeDistance >= travelled - RayHitPointTolerance
+                    && shapeDistance <= reach)
+                {
+                    hit = new BlockRaycastHit(
+                        cellHit.X,
+                        cellHit.Y,
+                        cellHit.Z,
+                        origin + direction * shapeDistance,
+                        shapeNormal,
+                        shapeDistance,
+                        cellHit.Block);
+                    return true;
+                }
+
+                float shapeCellExit = CellExitDistance(rayOrigin, direction, cellHit.X, cellHit.Y, cellHit.Z);
+                if (!float.IsFinite(shapeCellExit) || shapeCellExit < 0f)
+                    return false;
+                travelled += MathF.Max(cellHit.Distance, shapeCellExit) + advanceEpsilon;
+                continue;
             }
+
+            // Adaptive voxel tree пока остаётся собственной точной геометрией для Box-прототипов.
             Vector3 blockOrigin = rayOrigin - new Vector3(cellHit.X, cellHit.Y, cellHit.Z);
-            if (AdaptiveVoxelRaycast.TryRaycast(adaptive, blockOrigin, direction, remaining, out _, out Vector3 localNormal, out float localDistance))
+            if (AdaptiveVoxelRaycast.TryRaycast(
+                adaptive, blockOrigin, direction, remaining,
+                out _, out Vector3 localNormal, out float localDistance))
             {
                 float totalDistance = travelled + localDistance;
-                hit = new BlockRaycastHit(cellHit.X, cellHit.Y, cellHit.Z, origin + direction * totalDistance, localNormal, totalDistance, cellHit.Block);
+                hit = new BlockRaycastHit(
+                    cellHit.X, cellHit.Y, cellHit.Z,
+                    origin + direction * totalDistance,
+                    localNormal, totalDistance, cellHit.Block);
                 return true;
             }
+
             float exitDistance = CellExitDistance(rayOrigin, direction, cellHit.X, cellHit.Y, cellHit.Z);
-            if (!float.IsFinite(exitDistance) || exitDistance < 0f) return false;
+            if (!float.IsFinite(exitDistance) || exitDistance < 0f)
+                return false;
             travelled += MathF.Max(cellHit.Distance, exitDistance) + advanceEpsilon;
         }
+
         return false;
     }
 
