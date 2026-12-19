@@ -87,6 +87,7 @@ public sealed class ShipBuilderScene
     private SectorCoordinates? _controlledSector;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
+    private readonly Dictionary<long, long> _remoteShipSnapshotRequests = [];
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private ShipControlState? _lastSentShipInput;
     private ClientGameMode? _pendingModeChange;
@@ -610,6 +611,14 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                foreach (long entityId in _remoteShipSnapshotRequests
+                    .Where(request => request.Value == message.RequestId)
+                    .Select(request => request.Key)
+                    .ToArray())
+                {
+                    _remoteShipSnapshotRequests.Remove(entityId);
+                }
+
                 if (message.Accepted && _pendingMoves.Remove(message.RequestId, out PendingMove? pendingMove))
                 {
                     if (!Ship.TryMoveBlocks(pendingMove.Sources, pendingMove.DeltaX, pendingMove.DeltaY, pendingMove.DeltaZ))
@@ -648,6 +657,17 @@ public sealed class ShipBuilderScene
                 continue;
             }
 
+            if (message.Type == NetworkMessageTypes.RemoteShipSnapshot)
+            {
+                ApplyRemoteShipSnapshots(message.RemoteShips);
+                if (message.RemoteShips is not null)
+                {
+                    foreach (RemoteShipState snapshot in message.RemoteShips)
+                        _remoteShipSnapshotRequests.Remove(snapshot.EntityId);
+                }
+                continue;
+            }
+
             if (message.Type == NetworkMessageTypes.EntitySnapshot)
             {
                 if (message.Entities is null
@@ -670,6 +690,7 @@ public sealed class ShipBuilderScene
 
                 _networkEntities.Clear();
                 _remoteShipStates.Clear();
+                _remoteShipSnapshotRequests.Clear();
                 foreach (EntityTransformState state in message.Entities)
                 {
                     if (!state.IsValid)
@@ -705,6 +726,7 @@ public sealed class ShipBuilderScene
                     {
                         _networkEntities.Remove(entityId);
                         _remoteShipStates.Remove(entityId);
+                        _remoteShipSnapshotRequests.Remove(entityId);
                     }
                 }
 
@@ -728,6 +750,7 @@ public sealed class ShipBuilderScene
                 }
 
                 ApplyRemoteShipSnapshots(message.RemoteShips);
+                ApplyRemoteShipGeometryDeltas(message.RemoteShipDeltas);
                 _entityRevision = message.EntityRevision;
                 continue;
             }
@@ -833,39 +856,55 @@ public sealed class ShipBuilderScene
 
         foreach (RemoteShipState snapshot in snapshots)
         {
-            if (snapshot.EntityId <= 0
-                || snapshot.SizeX <= 0 || snapshot.SizeY <= 0 || snapshot.SizeZ <= 0
-                || snapshot.Blocks is null || snapshot.Blocks.Length == 0
-                || snapshot.Blocks.Length > 4096
-                || (long)snapshot.SizeX * snapshot.SizeY * snapshot.SizeZ > 1_000_000
-                || (snapshot.SpatialBlocks?.Length ?? 0) > BlockStructure.MaximumSpatialBlockCount)
-                continue;
-
-            bool valid = snapshot.Blocks.All(block =>
+            if (!RemoteShipGeometrySynchronizer.IsValidSnapshot(snapshot, _registry))
             {
-                BlockDefinition? definition = _registry.Find(block.BlockId);
-                return block.X >= 0 && block.X < snapshot.SizeX
-                    && block.Y >= 0 && block.Y < snapshot.SizeY
-                    && block.Z >= 0 && block.Z < snapshot.SizeZ
-                    && block.BlockId != 0 && block.Health > 0
-                    && definition is not null && block.Health <= definition.MaxHealth;
-            });
+                Console.WriteLine($"Отклонён snapshot геометрии корабля #{snapshot.EntityId}: некорректные данные.");
+                continue;
+            }
 
-            SpatialBlockState[] spatial = snapshot.SpatialBlocks ?? [];
-            var spatialIds = new HashSet<long>();
-            valid &= spatial.All(block =>
-                block.TryToSpatialBlock(_registry, out SpatialBlock instance)
-                && spatialIds.Add(instance.InstanceId)
-                && _registry.Find(instance.Block.Id) is BlockDefinition definition
-                && instance.Block.Health <= Math.Clamp(
-                    (int)Math.Round(
-                        definition.MaxHealth * instance.Geometry.Dimensions.Volume,
-                        MidpointRounding.AwayFromZero),
-                    1,
-                    ushort.MaxValue));
-
-            if (valid)
+            if (!_remoteShipStates.TryGetValue(snapshot.EntityId, out RemoteShipState? current)
+                || current.GeometryRevision <= snapshot.GeometryRevision)
+            {
                 _remoteShipStates[snapshot.EntityId] = snapshot;
+            }
+
+            // Даже если ответ оказался старее уже применённого состояния, актуальная база у клиента есть.
+            _remoteShipSnapshotRequests.Remove(snapshot.EntityId);
+        }
+    }
+
+    private void ApplyRemoteShipGeometryDeltas(RemoteShipGeometryDelta[]? deltas)
+    {
+        if (deltas is null)
+            return;
+
+        foreach (RemoteShipGeometryDelta delta in deltas)
+        {
+            _remoteShipStates.TryGetValue(delta.EntityId, out RemoteShipState? current);
+            RemoteShipGeometryApplyStatus status = RemoteShipGeometrySynchronizer.TryApplyDelta(
+                current, delta, _registry, out RemoteShipState? updated);
+
+            if (status == RemoteShipGeometryApplyStatus.Applied && updated is not null)
+            {
+                _remoteShipStates[delta.EntityId] = updated;
+                continue;
+            }
+
+            Console.WriteLine(
+                $"Геометрия корабля #{delta.EntityId} рассинхронизирована ({status}); запрашиваю полный snapshot.");
+            RequestRemoteShipSnapshot(delta.EntityId, current?.GeometryRevision ?? 0);
+        }
+    }
+
+    private void RequestRemoteShipSnapshot(long entityId, long knownGeometryRevision)
+    {
+        if (_remoteShipSnapshotRequests.ContainsKey(entityId))
+            return;
+
+        if (_networkClient is not null
+            && _networkClient.SendRemoteShipSnapshotRequest(entityId, knownGeometryRevision, out long requestId))
+        {
+            _remoteShipSnapshotRequests[entityId] = requestId;
         }
     }
 
