@@ -2690,12 +2690,26 @@ public partial class BlockStructure : SceneObject
                 _legacyCellBySpatialId.Add(instanceId, index);
                 _legacySpatialIds.Add(instanceId);
             }
+            else if (!_spatialWorld.TryGet(instanceId, out _))
+            {
+                // Undo/Redo can restore the legacy InstanceId after its promoted OBB was
+                // removed from spatial storage. Recreate that exact ID rather than allocating
+                // a new one, so selection and references remain stable across history.
+                if (!_spatialWorld.TryAdd(new SpatialBlock(instanceId, block, geometry)))
+                    throw new InvalidOperationException(
+                        $"Could not restore legacy block {instanceId} at ({x},{y},{z}) without overlap.");
+                _legacyCellBySpatialId[instanceId] = index;
+                _legacySpatialIds.Add(instanceId);
+                _nextSpatialInstanceId = Math.Max(_nextSpatialInstanceId, instanceId);
+            }
             else
             {
                 if (!_spatialWorld.TryUpdateGeometry(instanceId, geometry)
                     || !_spatialWorld.TrySetBlock(instanceId, block))
                     throw new InvalidOperationException(
                         $"Could not synchronize legacy block at ({x},{y},{z}) with spatial storage.");
+                _legacyCellBySpatialId[instanceId] = index;
+                _legacySpatialIds.Add(instanceId);
             }
 
             if ((x, y, z) == Core && Registry.Find(block.Id)?.IsCore == true)
