@@ -4,6 +4,7 @@ using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
 using GameShared.Systems;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -939,6 +940,12 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(fixedDefinition.Id, published.Block.Id);
         Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, published.Geometry.Orientation)), 0.99999f, 1f);
         Assert.Equal(0, gameplay.Stats.DisconnectedCount);
+
+        ShipStructureSnapshot saved = SectorSnapshotService.CaptureBuilderRoom(builder);
+        BlockStructure restored = SectorSnapshotService.RestoreBuilderRoom(saved, registry, "restored");
+        Assert.True(restored.TryGetSpatialBlock(ids[0], out SpatialBlock restoredBlock));
+        Assert.Equal(fixedDefinition.Id, restoredBlock.Block.Id);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, restoredBlock.Geometry.Orientation)), 0.99999f, 1f);
     }
 
     [Fact]
