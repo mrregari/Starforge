@@ -20,16 +20,30 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-// Старый PFX можно перенести без смены сертификата. После первого запуска эти две
-// переменные больше не требуются: сертификат и закрытый ключ сохраняются локально.
-string? legacyCertificatePath = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH");
-string? legacyCertificatePassword = Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD");
-using X509Certificate2 tlsCertificate = TlsServerCertificateStore.LoadOrCreate(
+// Публичный сервер может автоматически получать и обновлять доверенный CA сертификат через ACME.
+// Для localhost/LAN без публичного DNS сохраняется self-signed + проверяемый pin.
+AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
+using var tlsCertificateProvider = new TlsServerCertificateProvider(
     dataDirectory,
-    legacyCertificatePath,
-    legacyCertificatePassword);
-string tlsFingerprint = CertificatePin.Compute(tlsCertificate);
-Console.WriteLine($"TLS включён автоматически. SHA-256 отпечаток для первого доверия: {tlsFingerprint}");
+    allowExpiredForRenewal: acmeOptions is not null);
+
+AcmeCertificateManager? acmeCertificateManager = null;
+using var acmeRenewalCancellation = new CancellationTokenSource();
+Task? acmeRenewalTask = null;
+
+if (acmeOptions is not null)
+{
+    acmeCertificateManager = new AcmeCertificateManager(dataDirectory, acmeOptions, tlsCertificateProvider);
+    await acmeCertificateManager.InitializeAsync();
+    Console.WriteLine($"TLS ACME включён для {acmeOptions.Domain}. " +
+        $"Сертификат действует до {tlsCertificateProvider.CurrentCertificate.NotAfter.ToUniversalTime():u}.");
+    acmeRenewalTask = acmeCertificateManager.RunRenewalLoopAsync(acmeRenewalCancellation.Token);
+}
+else
+{
+    string tlsFingerprint = CertificatePin.Compute(tlsCertificateProvider.CurrentCertificate);
+    Console.WriteLine($"TLS локального сервера включён. SHA-256 отпечаток для первого доверия: {tlsFingerprint}");
+}
 
 string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
     ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
@@ -81,8 +95,9 @@ var networkServer = new TcpGameServer(
     GalaxyRegistry.CreateDevelopmentRegistry(),
     identityRegistry,
     snapshotStore,
-    tlsCertificate,
-    builderRoomStore);
+    tlsCertificateProvider.CurrentCertificate,
+    builderRoomStore,
+    tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
@@ -112,6 +127,12 @@ while (running)
 }
 
 Console.WriteLine("Сервер остановлен.");
+acmeRenewalCancellation.Cancel();
+if (acmeRenewalTask is not null)
+{
+    try { await acmeRenewalTask; }
+    catch (OperationCanceledException) { }
+}
 await networkServer.DisposeAsync();
 snapshotStore.Dispose();
 builderRoomStore.Dispose();
