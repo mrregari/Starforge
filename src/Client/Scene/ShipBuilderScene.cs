@@ -2690,6 +2690,36 @@ public sealed class ShipBuilderScene
             rotated.Add(destination);
         }
 
+        if (_selectedSpatialBlocks.Count > 0)
+        {
+            long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+            bool mixedAccepted = _networkClient is not null
+                ? _networkClient.SendRotateMixedBlocks(sources, spatialIds, pivot, axis, quarterTurns)
+                : Ship.TryRotateMixedBlocks(sources, spatialIds, pivot, axis, quarterTurns);
+
+            if (mixedAccepted)
+            {
+                if (_networkClient is null)
+                {
+                    _selectedBlocks.Clear();
+                    foreach (var destination in rotated)
+                        _selectedBlocks.Add(destination);
+                    _selectionAnchor = pivot;
+                    PrintStats();
+                }
+                else
+                {
+                    ClearSelection();
+                }
+            }
+
+            Console.WriteLine(mixedAccepted
+                ? $"Смешанная группа повернута gizmo: {sources.Length + spatialIds.Length} блок(ов), ось {axis}, {quarterTurns * 90}°."
+                : "Смешанный поворот gizmo отклонён: проверь коллизии и связность.");
+            CancelLegacyRotationGizmo();
+            return;
+        }
+
         bool accepted;
         if (_networkClient is not null)
         {
