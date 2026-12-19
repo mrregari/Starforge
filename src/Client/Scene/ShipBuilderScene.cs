@@ -2736,6 +2736,59 @@ public sealed class ShipBuilderScene
 
     private void RotateSelection()
     {
+        if (_selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
+        {
+            var mixedPivot = _selectedBlocks.Contains(_selectionAnchor)
+                ? _selectionAnchor
+                : _selectedBlocks.OrderBy(block => block.Z)
+                    .ThenBy(block => block.Y)
+                    .ThenBy(block => block.X)
+                    .First();
+            var legacySources = _selectedBlocks.OrderBy(block => block.Z)
+                .ThenBy(block => block.Y)
+                .ThenBy(block => block.X)
+                .ToArray();
+            long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+            var rotatedLegacy = new List<(int X, int Y, int Z)>(legacySources.Length);
+            foreach (var source in legacySources)
+            {
+                if (!BlockStructure.TryGetRotatedCell(source, mixedPivot, _rotationAxis, 1, out var destination))
+                {
+                    Console.WriteLine("Не удалось вычислить смешанный поворот.");
+                    return;
+                }
+                rotatedLegacy.Add(destination);
+            }
+
+            bool mixedAccepted = _networkClient is not null
+                ? _networkClient.SendRotateMixedBlocks(
+                    legacySources, spatialIds, mixedPivot, _rotationAxis, 1)
+                : Ship.TryRotateMixedBlocks(
+                    legacySources, spatialIds, mixedPivot, _rotationAxis, 1);
+            if (!mixedAccepted)
+            {
+                Console.WriteLine("Смешанный поворот отклонён: проверь pivot, коллизии и связность всей конструкции.");
+                return;
+            }
+
+            if (_networkClient is null)
+            {
+                _selectedBlocks.Clear();
+                foreach (var cell in rotatedLegacy)
+                    _selectedBlocks.Add(cell);
+                _selectionAnchor = mixedPivot;
+                PrintStats();
+            }
+            else
+            {
+                ClearSelection();
+            }
+
+            Console.WriteLine(
+                $"Смешанная группа повернута: {legacySources.Length + spatialIds.Length} блок(ов), ось {_rotationAxis}, 90°.");
+            return;
+        }
+
         if (_selectedSpatialBlocks.Count > 0)
         {
             if (_selectedBlocks.Count > 0 || !TryGetSpatialSelectionAnchor(out SpatialBlock spatialAnchor))
