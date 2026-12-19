@@ -1771,14 +1771,10 @@ public sealed class ShipBuilderScene
             return false;
 
         Vector3 axisVector = GetRotationAxisVector(selectedAxis);
-        Vector3 cameraUp = Vector3.TransformNormal(Camera.Up, inverseWorld);
-        Vector3 planeNormal = Vector3.Cross(axisVector, cameraUp);
-        if (planeNormal.LengthSquared() < 1e-8f)
-        {
-            Vector3 cameraRight = Vector3.TransformNormal(Camera.Right, inverseWorld);
-            planeNormal = Vector3.Cross(axisVector, cameraRight);
-        }
-
+        // Плоскость drag перпендикулярна направлению взгляда. Проекция точки на ось
+        // даёт устойчивое смещение в экранной плоскости; когда ось направлена прямо
+        // в камеру, её экранная проекция исчезает и ray/plane корректно не двигается.
+        Vector3 planeNormal = Vector3.TransformNormal(Camera.Forward, inverseWorld);
         if (planeNormal.LengthSquared() < 1e-8f)
             return false;
         planeNormal = Vector3.Normalize(planeNormal);
