@@ -1916,8 +1916,8 @@ public partial class BlockStructure : SceneObject
     /// <summary>
     /// Replaces this structure's block layout with a validated copy of another structure.
     /// Used when a player leaves the private builder and deploys their ship into gameplay.
-    /// Adaptive damage trees and per-block editor parameters are intentionally not copied:
-    /// builder edits currently operate on the compact block grid only.
+    /// Both legacy grid cells and freeform spatial instances are preserved; adaptive damage
+    /// trees and per-block editor parameters are copied through their dedicated snapshot paths.
     /// </summary>
     public bool TryReplaceContentsFrom(BlockStructure source)
     {
