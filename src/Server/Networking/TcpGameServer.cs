@@ -1098,8 +1098,16 @@ public sealed class TcpGameServer(
                     {
                         try
                         {
-                            // Подтверждение публикации клиенту будет отправлено только после записи.
+                            // Снимок хранит прежние скорости, но на время дисковой транзакции
+                            // физика останавливается, чтобы runtime не ушёл вперёд сохранённого состояния.
                             deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                                && physics is not null
+                                && sender.HasSuspendedMotion)
+                            {
+                                physics.LinearVelocity = Vector3.Zero;
+                                physics.AngularVelocity = Vector3.Zero;
+                            }
                         }
                         catch (Exception exception)
                         {
@@ -1209,6 +1217,14 @@ public sealed class TcpGameServer(
                     || !IsOwnedBy(ship, sender.PlayerId))
                 {
                     throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
+                }
+
+                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                    && physics is not null
+                    && sender.HasSuspendedMotion)
+                {
+                    physics.LinearVelocity = sender.SuspendedLinearVelocity;
+                    physics.AngularVelocity = sender.SuspendedAngularVelocity;
                 }
 
                 sender.HasSuspendedMotion = false;
