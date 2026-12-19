@@ -1,4 +1,5 @@
 using Engine.Entities;
+using System.Collections.Concurrent;
 using GameShared.Content;
 using GameShared.World;
 
@@ -60,6 +61,7 @@ public sealed class SectorRuntimeManager
     private readonly GameContent _content;
     private readonly FileSectorSnapshotStore? _snapshotStore;
     private readonly Dictionary<SectorId, SectorRuntime> _runtimes = [];
+    private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _snapshotSaveLocks = new();
 
     public SectorRuntimeManager(
         GalaxyRegistry galaxy,
@@ -152,11 +154,40 @@ public sealed class SectorRuntimeManager
 
         foreach (SectorSnapshot snapshot in snapshots)
         {
-            await _snapshotStore.SaveAsync(snapshot, cancellationToken);
-            if (_runtimes.TryGetValue(snapshot.SectorId, out SectorRuntime? runtime)
-                && snapshot.SavedAtUtc > runtime.LastSavedAtUtc)
+            SemaphoreSlim saveLock = _snapshotSaveLocks.GetOrAdd(
+                snapshot.SectorId,
+                static _ => new SemaphoreSlim(1, 1));
+            await saveLock.WaitAsync(cancellationToken);
+            try
             {
-                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+                SectorSnapshot durableSnapshot = snapshot;
+                if (_runtimes.TryGetValue(snapshot.SectorId, out SectorRuntime? runtime))
+                {
+                    long requestedMilliseconds = snapshot.SavedAtUtc.ToUnixTimeMilliseconds();
+                    long lastSavedMilliseconds = runtime.LastSavedAtUtc.ToUnixTimeMilliseconds();
+                    if (requestedMilliseconds <= lastSavedMilliseconds)
+                    {
+                        // Файловый формат хранит timestamp с точностью до миллисекунды.
+                        // Две реальные записи могут попасть в один ms; продвигаем следующую
+                        // версию, чтобы FileSectorSnapshotStore не принял её за старую.
+                        durableSnapshot = snapshot with
+                        {
+                            SavedAtUtc = DateTimeOffset.FromUnixTimeMilliseconds(
+                                checked(lastSavedMilliseconds + 1))
+                        };
+                    }
+                }
+
+                await _snapshotStore.SaveAsync(durableSnapshot, cancellationToken);
+                if (_runtimes.TryGetValue(snapshot.SectorId, out SectorRuntime? savedRuntime)
+                    && durableSnapshot.SavedAtUtc > savedRuntime.LastSavedAtUtc)
+                {
+                    savedRuntime.LastSavedAtUtc = durableSnapshot.SavedAtUtc;
+                }
+            }
+            finally
+            {
+                saveLock.Release();
             }
         }
     }
