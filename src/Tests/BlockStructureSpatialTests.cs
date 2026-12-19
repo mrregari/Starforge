@@ -494,6 +494,67 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void MixedLegacyAndSpatialMoveIsOneUndoableTransaction()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement support = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f),
+            new Vector3(4f, 1f, 1f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support], out long[] spatialIds));
+        Assert.Single(spatialIds);
+
+        var legacyCell = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+
+        Assert.True(structure.TryMoveMixedBlocks(
+            [legacyCell],
+            spatialIds,
+            Vector3.UnitX));
+
+        Assert.True(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.Grid.GetBlock(legacyCell.X + 1, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock moved));
+        Assert.Equal(new Vector3(1f, 1f, 0f), moved.Geometry.Center);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.Grid.GetBlock(legacyCell.X + 1, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock restored));
+        Assert.Equal(new Vector3(0f, 1f, 0f), restored.Geometry.Center);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.True(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.Grid.GetBlock(legacyCell.X + 1, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock redone));
+        Assert.Equal(new Vector3(1f, 1f, 0f), redone.Geometry.Center);
+    }
+
+    [Fact]
+    public void RejectedMixedMoveLeavesLegacyAndSpatialGeometryUntouched()
+    {
+        var structure = CreateStructure();
+        SpatialBlockPlacement support = MakePlacement(
+            structure,
+            new Vector3(0f, 1f, 0f),
+            new Vector3(4f, 1f, 1f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support], out _));
+        var legacyCell = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+
+        long invalidSpatialId = long.MaxValue;
+        Assert.False(structure.TryMoveMixedBlocks(
+            [legacyCell],
+            [invalidSpatialId],
+            Vector3.UnitX));
+
+        Assert.False(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.Grid.GetBlock(legacyCell.X + 1, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.CanUndoBuilderEdit);
+    }
+
+    [Fact]
     public void SpatialGroupMovePreservesGeometryAndRejectsOverlapOrDisconnection()
     {
         var structure = CreateStructure();

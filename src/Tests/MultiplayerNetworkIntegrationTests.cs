@@ -360,6 +360,20 @@ public sealed class MultiplayerNetworkIntegrationTests
             moveDelta.SpatialBlocks!, block => block.InstanceId == secondSpatialId);
         Assert.Equal(0.5f, moved.CenterY, 4);
 
+        // Mixed commands are routed through one server transaction and invalid legacy
+        // coordinates must reject the entire operation without moving the OBB member.
+        await first.SendAsync(new ClientMixedBlockMoveCommand(
+            NetworkMessageTypes.MoveMixedBlocks,
+            RequestId: 107,
+            LegacySources: [new BlockCell(-1, 0, 0)],
+            SpatialInstanceIds: [secondSpatialId],
+            DeltaX: 1, DeltaY: 0, DeltaZ: 0));
+        ServerMessage mixedMoveRejected = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 107,
+            NetworkTimeout);
+        Assert.False(mixedMoveRejected.Accepted);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
+
         await first.SendAsync(new ClientSpatialBlockTransformCommand(
             NetworkMessageTypes.TransformSpatialBlocks,
             RequestId: 106,

@@ -2598,6 +2598,64 @@ public sealed class ShipBuilderScene
 
     private void MoveSelection()
     {
+        if (_selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
+        {
+            if (_targetStructure != Ship || IsSpatialTargetActive
+                || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+            {
+                Console.WriteLine("Для смешанного переноса наведи курсор на грань legacy-сетки корабля.");
+                return;
+            }
+
+            var mixedAnchor = _selectedBlocks.Contains(_selectionAnchor)
+                ? _selectionAnchor
+                : _selectedBlocks.OrderBy(block => block.Z)
+                    .ThenBy(block => block.Y)
+                    .ThenBy(block => block.X)
+                    .First();
+            int mixedDeltaX = _target.X + (int)_target.Normal.X - mixedAnchor.X;
+            int mixedDeltaY = _target.Y + (int)_target.Normal.Y - mixedAnchor.Y;
+            int mixedDeltaZ = _target.Z + (int)_target.Normal.Z - mixedAnchor.Z;
+            if (mixedDeltaX == 0 && mixedDeltaY == 0 && mixedDeltaZ == 0)
+            {
+                Console.WriteLine("Смешанная группа уже находится в выбранной позиции.");
+                return;
+            }
+
+            var legacySources = _selectedBlocks.OrderBy(block => block.Z)
+                .ThenBy(block => block.Y)
+                .ThenBy(block => block.X)
+                .ToArray();
+            long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+            bool accepted = _networkClient is not null
+                ? _networkClient.SendMoveMixedBlocks(legacySources, spatialIds, mixedDeltaX, mixedDeltaY, mixedDeltaZ)
+                : Ship.TryMoveMixedBlocks(legacySources, spatialIds, new Vector3(mixedDeltaX, mixedDeltaY, mixedDeltaZ));
+
+            if (!accepted)
+            {
+                Console.WriteLine("Смешанное перемещение отклонено: проверь границы, коллизии и связность всей конструкции.");
+                return;
+            }
+
+            if (_networkClient is null)
+            {
+                _selectedBlocks.Clear();
+                foreach (var source in legacySources)
+                    _selectedBlocks.Add((source.X + mixedDeltaX, source.Y + mixedDeltaY, source.Z + mixedDeltaZ));
+                _selectionAnchor = (mixedAnchor.X + mixedDeltaX, mixedAnchor.Y + mixedDeltaY, mixedAnchor.Z + mixedDeltaZ);
+                PrintStats();
+            }
+            else
+            {
+                // Координаты legacy-ячеек обновятся из авторитетного снимка.
+                ClearSelection();
+            }
+
+            Console.WriteLine(
+                $"Смешанная группа перемещена: {legacySources.Length + spatialIds.Length} блок(ов), смещение ({mixedDeltaX}, {mixedDeltaY}, {mixedDeltaZ}).");
+            return;
+        }
+
         if (_selectedSpatialBlocks.Count > 0)
         {
             if (_selectedBlocks.Count > 0

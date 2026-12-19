@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `9589a4602d2b41acbea604a32f81a40f022f98ae` (PR #71–#84 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
+**Проверенная кодовая база master:** `9b768fcf75d403a2bbc58fa51d907e5f35c052c7` (PR #71–#84 merged). PR #86 открыт: mixed legacy+OBB move transaction, protocol v23; engine-only revision passed 227/227 tests, full network/UI revision is pending CI. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп: сетка перемещается с шагом 1 ячейка и поворачивается кратно 90°, OBB — с метрическим snap и произвольным углом. Остаются mixed legacy+OBB selection, единая атомарная транзакция смешанной группы и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
+Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86 (ещё не в master) добавляет атомарный mixed Move на уровне BlockStructure, одну сетевую команду protocol v23 и перенос смешанного выделения через Move tool. Остаются mixed gizmo drag, mixed rotation, общий clipboard и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -559,7 +559,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 85% | Move/Rotate gizmo теперь единый для каждого типа геометрии, но смешанные legacy+OBB группы, общий clipboard и совместная транзакция ещё не готовы |
-| Единый Transform Gizmo | 75% | Точка входа и режимы Move/Rotate готовы (PR #82); одинаковые X/Y/Z handles/rings работают для отдельного legacy-grid или OBB выделения (PR #84). Не готовы смешанное выделение, единая атомарная транзакция legacy+OBB и ручной Vulkan UX-тест |
+| Единый Transform Gizmo | 80% | PR #82/#84 объединили инструмент и handles; PR #86 добавляет атомарный mixed Move + сетевую команду + keyboard Move. Не готовы mixed gizmo drag, mixed rotation, clipboard и ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
@@ -598,7 +598,7 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - Rotation Gizmo (PR #78): кольца X/Y/Z, угловой snap 15° по умолчанию, произвольный угол, ghost preview с проверкой коллизий/связности и серверная атомарная транзакция (protocol v22).
 - Локальная геометрическая проверка — только preview. Сервер получает InstanceId группы, смещение или pivot/ось/угол и повторно проверяет коллизии и связность всей конструкции.
 - Состояния здоровья, размеры, InstanceId и ориентации сохраняются при Move/Rotate; клиент ждёт авторитетный snapshot/delta.
-- Ограничение текущего прохода: OBB-группы копируются/перемещаются/вращаются отдельно от legacy-grid выделения; смешанный clipboard пока не поддерживается.
+- PR #86 добавляет смешанный Move для выделенных legacy+OBB блоков через одну серверную транзакцию. Смешанный drag gizmo, Rotate и clipboard пока остаются отдельными задачами.
 - [x] Undo/Redo реализовано в PR #62 и находится в master: до 100 успешных транзакций, серверная авторитетность, Ctrl+Z/Ctrl+Y, восстановление legacy grid/OBB/adaptive-состояния и subdivision budget. CI после синхронизации с master: 169 тестов, 0 ошибок/пропусков.
 - [x] Стабильная PlayerId и серверная аутентификация завершены в PR #67–#69: TLS pinning, клиентский ECDSA P-256 ключ, одноразовый challenge-response, rate limiting и привязка PlayerId к ClientConnection.
 - [x] Builder persistence в PR #70 (master): AES-256-GCM, снимки по PlayerId, проверка владельца/ContentHash, немедленное сохранение, autosave, финальная запись и reconnect/restart integration-тест; Release Build и 194 теста успешны.

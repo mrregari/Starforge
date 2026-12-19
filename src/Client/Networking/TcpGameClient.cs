@@ -213,6 +213,31 @@ public sealed class TcpGameClient : IDisposable
         int deltaZ) =>
         SendMoveBlocks(sources, deltaX, deltaY, deltaZ, out _);
 
+    /// <summary>Отправляет одну серверную транзакцию для смешанной legacy/OBB-группы.</summary>
+    public bool SendMoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        int deltaX,
+        int deltaY,
+        int deltaZ)
+    {
+        if (_shutdown.IsCancellationRequested || legacySources is null || spatialInstanceIds is null
+            || legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        long requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientMixedBlockMoveCommand(
+            NetworkMessageTypes.MoveMixedBlocks,
+            requestId,
+            legacySources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            deltaX,
+            deltaY,
+            deltaZ);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Отправляет атомарный поворот группы и возвращает ID для локальной синхронизации.</summary>
     public bool SendRotateBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,
