@@ -17,9 +17,35 @@ The identity is a server-generated GUID bound to one ECDSA public key. A client 
 
 The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user. The private key belongs only on the client and must never be uploaded or logged.
 
+## TLS deployment configuration
+
+The server now requires TLS before it reads the JSON handshake. If no certificate is configured, it rejects incoming connections; there is no plaintext fallback.
+
+Create a certificate whose Subject Alternative Name contains the exact DNS name or IP address clients use to connect. For example, with OpenSSL:
+
+```bash
+openssl req -x509 -newkey rsa:3072 -sha256 -days 365 -nodes \
+  -keyout server.key -out server.crt -subj "/CN=game.example.net" \
+  -addext "subjectAltName=DNS:game.example.net"
+openssl pkcs12 -export -out server.pfx -inkey server.key -in server.crt
+openssl x509 -in server.crt -outform DER | openssl dgst -sha256
+```
+
+Configure the server:
+- `STARFORGE_TLS_CERT_PATH`: path to the PFX file.
+- `STARFORGE_TLS_CERT_PASSWORD`: PFX password.
+
+Configure every client:
+- `STARFORGE_SERVER_CERT_SHA256`: the certificate SHA-256 digest as 64 hexadecimal characters (the digest only, without the `SHA256=` prefix).
+
+The client accepts a self-signed certificate only when its digest exactly matches the configured pin, and still rejects a hostname mismatch. Distribute the pin to clients through a trusted channel separate from the game connection. Never obtain a first pin from the same untrusted network connection. Rotate certificates by distributing the new pin before changing the server certificate.
+
+Keep the PFX, private key and password out of the repository and logs. Back up the certificate and pin securely; losing the private key requires an explicit certificate rotation.
+
 ## Current implementation boundary
 
 `PlayerIdentityRegistry` currently implements:
+- TLS 1.2/1.3 transport on the server and client; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
 - ECDSA P-256 public-key validation;
 - challenge generation, expiry and one-time consumption;
 - signature verification using SHA-256 and fixed-width IEEE P1363 signatures;
