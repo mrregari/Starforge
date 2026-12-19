@@ -79,7 +79,7 @@ public sealed class AcmeCertificateManager(
     {
         IAcmeContext acme = await CreateAcmeContextAsync(cancellationToken);
         X509Certificate2 current = _certificateProvider.CurrentCertificate;
-        if (IsTrustedForDomain(current, _options.Domain, TlsServerCertificateStore.LoadIntermediates(_dataDirectory))
+        if (IsCurrentCertificateTrusted()
             && current.NotAfter.ToUniversalTime() - DateTime.UtcNow > RenewalWindow)
         {
             Console.WriteLine($"ACME TLS: сертификат для {_options.Domain} действителен до {current.NotAfter.ToUniversalTime():u}.");
@@ -90,8 +90,7 @@ public sealed class AcmeCertificateManager(
         {
             await IssueAndInstallAsync(acme, cancellationToken);
         }
-        catch when (IsTrustedForDomain(
-            current, _options.Domain, TlsServerCertificateStore.LoadIntermediates(_dataDirectory))
+        catch when (IsCurrentCertificateTrusted()
             && current.NotAfter.ToUniversalTime() > DateTime.UtcNow)
         {
             Console.Error.WriteLine(
@@ -108,11 +107,8 @@ public sealed class AcmeCertificateManager(
             try
             {
                 X509Certificate2 current = _certificateProvider.CurrentCertificate;
-                X509Certificate2Collection chain = TlsServerCertificateStore.LoadIntermediates(_dataDirectory);
-                bool due = !IsTrustedForDomain(current, _options.Domain, chain)
+                bool due = !IsCurrentCertificateTrusted()
                     || current.NotAfter.ToUniversalTime() - DateTime.UtcNow <= RenewalWindow;
-                foreach (X509Certificate2 certificate in chain)
-                    certificate.Dispose();
 
                 if (!due)
                     continue;
@@ -187,14 +183,14 @@ public sealed class AcmeCertificateManager(
                 IChallengeContext challenge = await authorization.Http(cancellationToken)
                     ?? throw new InvalidOperationException("ACME CA не предложил HTTP-01 challenge.");
 
-                if (challengeServerStarted: challengeLeases.Count == 0)
+                if (challengeLeases.Count == 0)
                     challengeServer.Start();
 
                 challengeLeases.Add(challengeServer.Publish(challenge.Token, challenge.KeyAuthz));
                 await challenge.Validate(cancellationToken);
             }
 
-            using IKey certificateKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
+            IKey certificateKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
             var certificateChain = await order.Generate(
                 new CsrInfo { CommonName = _options.Domain },
                 certificateKey,
@@ -234,6 +230,20 @@ public sealed class AcmeCertificateManager(
         {
             foreach (IDisposable lease in challengeLeases)
                 lease.Dispose();
+        }
+    }
+
+    private bool IsCurrentCertificateTrusted()
+    {
+        X509Certificate2Collection intermediates = TlsServerCertificateStore.LoadIntermediates(_dataDirectory);
+        try
+        {
+            return IsTrustedForDomain(_certificateProvider.CurrentCertificate, _options.Domain, intermediates);
+        }
+        finally
+        {
+            foreach (X509Certificate2 certificate in intermediates)
+                certificate.Dispose();
         }
     }
 
