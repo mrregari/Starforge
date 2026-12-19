@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 19;
+    public const int Version = 20;
 }
 
 public static class NetworkMessageTypes
@@ -355,7 +355,17 @@ public sealed record RemoteShipState(
     int SizeY,
     int SizeZ,
     BlockState[] Blocks,
-    SpatialBlockState[]? SpatialBlocks = null);
+    SpatialBlockState[]? SpatialBlocks = null,
+    long GeometryRevision = 0);
+
+/// <summary>Изменения геометрии уже известного корабля. BlockId=0 удаляет legacy-ячейку.</summary>
+public sealed record RemoteShipGeometryDelta(
+    long EntityId,
+    long BaseGeometryRevision,
+    long GeometryRevision,
+    BlockState[] BlockChanges,
+    SpatialBlockState[] SpatialBlockChanges,
+    long[] RemovedSpatialBlockIds);
 
 /// <summary>Сообщение сервера. Снимки имеют возрастающий Revision, чтобы клиент игнорировал устаревшие данные.</summary>
 public sealed record ServerMessage(
@@ -372,4 +382,5 @@ public sealed record ServerMessage(
     RemoteShipState[]? RemoteShips = null,
     SectorId? ControlledSectorId = null,
     SectorCoordinates? ControlledSectorCoordinates = null,
-    SpatialBlockState[]? SpatialBlocks = null);
+    SpatialBlockState[]? SpatialBlocks = null,
+    RemoteShipGeometryDelta[]? RemoteShipDeltas = null);

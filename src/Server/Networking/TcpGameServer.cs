@@ -1891,6 +1891,11 @@ public sealed class TcpGameServer(
         foreach (EntityTransformState state in states)
             connection.LastSentEntityStates.Add(state.EntityId, state);
 
+        RemoteShipState[] remoteShips = CreateRemoteShipSnapshots(connection, sectors);
+        connection.LastSentRemoteShipStates.Clear();
+        foreach (RemoteShipState ship in remoteShips)
+            connection.LastSentRemoteShipStates[ship.EntityId] = ship;
+
         connection.EntityRevision++;
         return new ServerMessage(
             NetworkMessageTypes.EntitySnapshot,
@@ -1898,7 +1903,7 @@ public sealed class TcpGameServer(
             Entities: states.ToArray(),
             RemovedEntityIds: Array.Empty<long>(),
             ControlledEntityId: connection.ControlledEntityId,
-            RemoteShips: CreateRemoteShipSnapshots(connection, sectors),
+            RemoteShips: remoteShips,
             ControlledSectorId: controlledSectorId,
             ControlledSectorCoordinates: controlledSectorCoordinates);
     }
@@ -1910,6 +1915,7 @@ public sealed class TcpGameServer(
         var changed = new List<EntityTransformState>();
         var newlyAddedIds = new HashSet<long>();
         var activeIds = new HashSet<long>();
+        var geometryDeltas = new List<RemoteShipGeometryDelta>();
 
         if (sectors.TryGetSector(connection.ControlledEntityId, out SectorId sector))
         {
@@ -1934,6 +1940,22 @@ public sealed class TcpGameServer(
                     changed.Add(state);
                     connection.LastSentEntityStates[state.EntityId] = state;
                 }
+
+                if (!newlyAddedIds.Contains(state.EntityId)
+                    && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
+                    && structure is not null
+                    && connection.LastSentRemoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? previousShip)
+                    && structure.Structure.GeometryRevision != previousShip.GeometryRevision)
+                {
+                    RemoteShipState? currentShip = TryCreateRemoteShipSnapshot(entity);
+                    if (currentShip is not null)
+                    {
+                        RemoteShipGeometryDelta? geometryDelta = CreateRemoteShipGeometryDelta(previousShip, currentShip);
+                        if (geometryDelta is not null)
+                            geometryDeltas.Add(geometryDelta);
+                        connection.LastSentRemoteShipStates[state.EntityId] = currentShip;
+                    }
+                }
             }
         }
 
@@ -1945,9 +1967,12 @@ public sealed class TcpGameServer(
         }
 
         foreach (long entityId in removed)
+        {
             connection.LastSentEntityStates.Remove(entityId);
+            connection.LastSentRemoteShipStates.Remove(entityId);
+        }
 
-        if (changed.Count == 0 && removed.Count == 0)
+        if (changed.Count == 0 && removed.Count == 0 && geometryDeltas.Count == 0)
             return null;
 
         connection.EntityRevision++;
@@ -1956,7 +1981,8 @@ public sealed class TcpGameServer(
             EntityRevision: connection.EntityRevision,
             Entities: changed.ToArray(),
             RemovedEntityIds: removed.ToArray(),
-            RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors));
+            RemoteShips: CreateRemoteShipSnapshotsForIds(newlyAddedIds, connection, sectors),
+            RemoteShipDeltas: geometryDeltas.ToArray());
     }
 
     private void BroadcastRemoteShipGeometry(ClientConnection owner)
@@ -1984,6 +2010,7 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
                 recipient.EntityRevision++;
                 var update = new ServerMessage(
                     NetworkMessageTypes.EntityDelta,
@@ -1998,6 +2025,51 @@ public sealed class TcpGameServer(
                 }
             }
         }
+    }
+
+    private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
+    private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
+        RemoteShipState previous,
+        RemoteShipState current)
+    {
+        if (previous.EntityId != current.EntityId
+            || previous.SizeX != current.SizeX
+            || previous.SizeY != current.SizeY
+            || previous.SizeZ != current.SizeZ
+            || current.GeometryRevision <= previous.GeometryRevision)
+            return null;
+
+        var previousBlocks = previous.Blocks.ToDictionary(block => (block.X, block.Y, block.Z));
+        var currentBlocks = current.Blocks.ToDictionary(block => (block.X, block.Y, block.Z));
+        var blockChanges = new List<BlockState>();
+        foreach (BlockState block in current.Blocks)
+            if (!previousBlocks.TryGetValue((block.X, block.Y, block.Z), out BlockState old) || old != block)
+                blockChanges.Add(block);
+        foreach (BlockState block in previous.Blocks)
+            if (!currentBlocks.ContainsKey((block.X, block.Y, block.Z)))
+                blockChanges.Add(new BlockState(block.X, block.Y, block.Z, 0, 0));
+
+        var previousSpatial = (previous.SpatialBlocks ?? []).ToDictionary(block => block.InstanceId);
+        var currentSpatial = (current.SpatialBlocks ?? []).ToDictionary(block => block.InstanceId);
+        SpatialBlockState[] spatialChanges = currentSpatial.Values
+            .Where(block => !previousSpatial.TryGetValue(block.InstanceId, out SpatialBlockState old) || old != block)
+            .OrderBy(block => block.InstanceId)
+            .ToArray();
+        long[] removedSpatialIds = previousSpatial.Keys
+            .Where(id => !currentSpatial.ContainsKey(id))
+            .Order()
+            .ToArray();
+
+        if (blockChanges.Count == 0 && spatialChanges.Length == 0 && removedSpatialIds.Length == 0)
+            return null;
+
+        return new RemoteShipGeometryDelta(
+            current.EntityId,
+            previous.GeometryRevision,
+            current.GeometryRevision,
+            blockChanges.OrderBy(block => block.Z).ThenBy(block => block.Y).ThenBy(block => block.X).ToArray(),
+            spatialChanges,
+            removedSpatialIds);
     }
 
     private RemoteShipState[] CreateRemoteShipSnapshots(
@@ -2074,7 +2146,8 @@ public sealed class TcpGameServer(
             world.Grid.SizeY,
             world.Grid.SizeZ,
             blocks.ToArray(),
-            spatialBlocks);
+            spatialBlocks,
+            world.GeometryRevision);
     }
 
     private static bool TryCreateEntityState(Entity entity, out EntityTransformState state)
@@ -2409,6 +2482,7 @@ public sealed class TcpGameServer(
         public Vector3 SuspendedAngularVelocity { get; set; }
         public bool HasSuspendedMotion { get; set; }
         public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
+        public Dictionary<long, RemoteShipState> LastSentRemoteShipStates { get; } = [];
 
         public bool TryQueueShipInput(ClientShipInput message)
         {
