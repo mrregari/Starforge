@@ -449,12 +449,17 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         ServerMessage remoteGeometry = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == firstEntityId
-                    && ship.SpatialBlocks?.Any(block => block.InstanceId == firstSpatialId) == true) == true,
+                && (message.RemoteShips?.Any(ship =>
+                        ship.EntityId == firstEntityId
+                        && ship.SpatialBlocks?.Any(block => block.InstanceId == firstSpatialId) == true) == true
+                    || message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == firstEntityId
+                        && delta.SpatialBlockChanges.Any(block => block.InstanceId == firstSpatialId)) == true),
             NetworkTimeout);
-        SpatialBlockState remote = Assert.Single(
-            remoteGeometry.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).SpatialBlocks!);
+        SpatialBlockState remote = remoteGeometry.RemoteShips?.FirstOrDefault(ship => ship.EntityId == firstEntityId) is RemoteShipState full
+            ? Assert.Single(full.SpatialBlocks!)
+            : Assert.Single(remoteGeometry.RemoteShipDeltas!.Single(delta => delta.EntityId == firstEntityId)
+                .SpatialBlockChanges);
         Assert.Equal(firstSpatialId, remote.InstanceId);
         Assert.Equal(2f, remote.SizeX, 4);
         Assert.Equal(2.5f, remote.CenterX, 4);
