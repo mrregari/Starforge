@@ -123,6 +123,13 @@ public sealed class ShipBuilderScene
     private bool _matchSupportSize;
     private float _spatialMoveSnap = 0.25f;
     private bool _spatialMoveGizmoDragging;
+    private bool _spatialScaleGizmoDragging;
+    private BlockRotationAxis _spatialScaleGizmoAxis;
+    private Vector3 _spatialScaleGizmoDirection;
+    private Vector3 _spatialScaleGizmoPivot;
+    private Vector3 _spatialScaleGizmoPlaneNormal;
+    private float _spatialScaleGizmoStartCoordinate;
+    private float _spatialScaleGizmoDelta;
     private BlockRotationAxis _spatialMoveGizmoAxis;
     private Vector3 _spatialMoveGizmoPivot;
     private Vector3 _spatialMoveGizmoPlaneNormal;
@@ -136,6 +143,7 @@ public sealed class ShipBuilderScene
     private Vector3 _legacyMoveGizmoOffset;
     private float _spatialRotationSnapDegrees = 15f;
     private bool _transformRotateMode;
+    private bool _transformScaleMode;
     private bool _spatialRotationGizmoDragging;
     private BlockRotationAxis _spatialRotationGizmoAxis;
     private Vector3 _spatialRotationGizmoPivot;
@@ -238,25 +246,32 @@ public sealed class ShipBuilderScene
     public float SpatialMoveSnap => _spatialMoveSnap;
     public bool CanUseSpatialMoveGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Move
-            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
+            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode && !_transformScaleMode)
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
     public bool CanUseSpatialRotationGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Rotate
-            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
+            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode && !_transformScaleMode)
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
+    public bool CanUseSpatialScaleGizmo => Mode == ClientGameMode.Builder
+        && ActiveTool == ShipBuilderTool.Transform
+        && _transformScaleMode
+        && _selectedSpatialBlocks.Count == 1
+        && _selectedBlocks.Count == 0
+        && CanResizeSelectedSpatialBlock;
     public bool CanUseLegacyMoveGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Move
-            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
+            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode && !_transformScaleMode)
         && _selectedBlocks.Count > 0;
     public bool CanUseLegacyRotationGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Rotate
-            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
+            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode && !_transformScaleMode)
         && _selectedBlocks.Count > 0;
     public bool CanUseMoveGizmo => CanUseSpatialMoveGizmo || CanUseLegacyMoveGizmo;
     public bool CanUseRotationGizmo => CanUseSpatialRotationGizmo || CanUseLegacyRotationGizmo;
     public bool TransformRotateMode => _transformRotateMode;
+    public bool TransformScaleMode => _transformScaleMode;
     public float LegacyMoveSnap => 1f;
     public float LegacyRotationSnapDegrees => 90f;
     public float SpatialRotationSnapDegrees => _spatialRotationSnapDegrees;
@@ -269,6 +284,7 @@ public sealed class ShipBuilderScene
         if (!Enum.IsDefined(axis))
             return;
         CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
         CancelSpatialRotationGizmo();
         CancelLegacyMoveGizmo();
         CancelLegacyRotationGizmo();
@@ -283,10 +299,28 @@ public sealed class ShipBuilderScene
             return;
 
         CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
         CancelSpatialRotationGizmo();
         CancelLegacyMoveGizmo();
         CancelLegacyRotationGizmo();
         _transformRotateMode = rotate;
+        _transformScaleMode = false;
+        ActiveTool = ShipBuilderTool.Transform;
+    }
+
+    /// <summary>Переключает Transform в режим изменения физических габаритов блока.</summary>
+    public void SetTransformScaleMode(bool scale)
+    {
+        if (Mode != ClientGameMode.Builder)
+            return;
+
+        CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
+        CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
+        _transformRotateMode = false;
+        _transformScaleMode = scale;
         ActiveTool = ShipBuilderTool.Transform;
     }
 
@@ -316,20 +350,23 @@ public sealed class ShipBuilderScene
         if (tool == ShipBuilderTool.Move)
         {
             _transformRotateMode = false;
+            _transformScaleMode = false;
             tool = ShipBuilderTool.Transform;
         }
         else if (tool == ShipBuilderTool.Rotate)
         {
             _transformRotateMode = true;
+            _transformScaleMode = false;
             tool = ShipBuilderTool.Transform;
         }
 
-        if (tool != ShipBuilderTool.Transform || _transformRotateMode)
+        if (tool != ShipBuilderTool.Transform || _transformRotateMode || _transformScaleMode)
         {
             CancelSpatialMoveGizmo();
+            CancelSpatialScaleGizmo();
             CancelLegacyMoveGizmo();
         }
-        if (tool != ShipBuilderTool.Transform || !_transformRotateMode)
+        if (tool != ShipBuilderTool.Transform || !_transformRotateMode && !_transformScaleMode)
         {
             CancelSpatialRotationGizmo();
             CancelLegacyRotationGizmo();
@@ -649,6 +686,18 @@ public sealed class ShipBuilderScene
                 CompleteLegacyRotationGizmoDrag();
             }
         }
+        else if (_spatialScaleGizmoDragging)
+        {
+            if (uiWantsMouse || !CanUseSpatialScaleGizmo)
+                CancelSpatialScaleGizmo();
+            else if (input.IsLeftMouseDown)
+                UpdateSpatialScaleGizmoDrag();
+            else
+            {
+                UpdateSpatialScaleGizmoDrag();
+                CompleteSpatialScaleGizmoDrag();
+            }
+        }
         else if (_spatialMoveGizmoDragging)
         {
             if (uiWantsMouse || !CanUseSpatialMoveGizmo)
@@ -756,6 +805,10 @@ public sealed class ShipBuilderScene
                             && !TryBeginLegacyRotationGizmoDrag()
                             && _selectedSpatialBlocks.Count == 0)
                             RotateSelection();
+                    }
+                    else if (_transformScaleMode)
+                    {
+                        TryBeginSpatialScaleGizmoDrag();
                     }
                     else if (!TryBeginSpatialMoveGizmoDrag() && !TryBeginLegacyMoveGizmoDrag())
                     {
@@ -1137,7 +1190,9 @@ public sealed class ShipBuilderScene
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
 
-        if (CanUseSpatialMoveGizmo)
+        if (CanUseSpatialScaleGizmo)
+            AddSpatialScaleGizmo(viewProjection, items);
+        else if (CanUseSpatialMoveGizmo)
             AddSpatialMoveGizmo(viewProjection, items);
         else if (CanUseLegacyMoveGizmo)
             AddLegacyMoveGizmo(viewProjection, items);
@@ -2168,12 +2223,13 @@ public sealed class ShipBuilderScene
         const int segmentCount = 48;
         float segmentLength = MathF.Tau * radius / segmentCount * 1.2f;
 
+        // Поворот использует отдельную палитру, чтобы не путать кольца с осями перемещения.
         AddRing(BlockRotationAxis.X, Vector3.UnitY, Vector3.UnitZ, Vector3.UnitX,
-            new Vector4(0.95f, 0.18f, 0.16f, 1f));
+            new Vector4(1f, 0.48f, 0.08f, 1f));
         AddRing(BlockRotationAxis.Y, Vector3.UnitX, Vector3.UnitZ, Vector3.UnitY,
-            new Vector4(0.2f, 0.9f, 0.28f, 1f));
+            new Vector4(0.72f, 0.28f, 1f, 1f));
         AddRing(BlockRotationAxis.Z, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ,
-            new Vector4(0.2f, 0.48f, 1f, 1f));
+            new Vector4(0.05f, 0.86f, 0.92f, 1f));
 
         void AddRing(
             BlockRotationAxis axis,
