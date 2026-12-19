@@ -2017,6 +2017,7 @@ public sealed class TcpGameServer(
                 }
 
                 recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
+                recipient.LastSentRemoteShipStates[snapshot.EntityId] = snapshot;
                 recipient.EntityRevision++;
                 var update = new ServerMessage(
                     NetworkMessageTypes.EntityDelta,
@@ -2033,7 +2034,6 @@ public sealed class TcpGameServer(
         }
     }
 
-    private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
     private static RemoteShipGeometryDelta? CreateRemoteShipGeometryDelta(
         RemoteShipState previous,
         RemoteShipState current)
