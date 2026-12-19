@@ -690,9 +690,10 @@ public sealed class MultiplayerNetworkIntegrationTests
         await using RunningServer server = RunningServer.Start();
         var heldConnections = new List<(TcpClient Client, SslStream Stream)>();
 
-        async Task<(TcpClient Client, SslStream Stream)> OpenTlsWithoutApplicationHandshakeAsync()
+        async Task<(TcpClient Client, SslStream Stream)> OpenTlsWithoutApplicationHandshakeAsync(IPAddress sourceAddress)
         {
-            var client = new TcpClient { NoDelay = true };
+            var client = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+            client.Client.Bind(new IPEndPoint(sourceAddress, 0));
             try
             {
                 using var timeout = new CancellationTokenSource(NetworkTimeout);
@@ -732,9 +733,15 @@ public sealed class MultiplayerNetworkIntegrationTests
             // send the application handshake. Each connection therefore holds a
             // handshake slot until the test closes it.
             for (int i = 0; i < 32; i++)
-                heldConnections.Add(await OpenTlsWithoutApplicationHandshakeAsync());
+            {
+                // The independent per-IP authentication window permits 20 attempts;
+                // use two loopback source addresses so this test isolates the 32-slot cap.
+                IPAddress sourceAddress = IPAddress.Parse(i < 20 ? "127.0.0.2" : "127.0.0.3");
+                heldConnections.Add(await OpenTlsWithoutApplicationHandshakeAsync(sourceAddress));
+            }
 
-            var overflowClient = new TcpClient { NoDelay = true };
+            var overflowClient = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+            overflowClient.Client.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.4"), 0));
             await overflowClient.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
             using (overflowClient)
             using (var overflowTransport = new SslStream(
