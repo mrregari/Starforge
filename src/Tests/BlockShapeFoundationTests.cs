@@ -1,0 +1,167 @@
+using System.Numerics;
+using Engine.Entities;
+using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Content;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class BlockShapeFoundationTests
+{
+    [Theory]
+    [InlineData(BlockShapeKind.Box, 1d)]
+    [InlineData(BlockShapeKind.Wedge, 0.5d)]
+    [InlineData(BlockShapeKind.CornerWedge, 1d / 6d)]
+    [InlineData(BlockShapeKind.BeveledBox, 5d / 6d)]
+    public void BuiltInShapesProduceClosedConvexGeometry(BlockShapeKind kind, double expectedVolume)
+    {
+        ConvexBlockShape shape = ConvexBlockShapeLibrary.Get(kind);
+
+        Assert.Equal(kind, shape.Kind);
+        Assert.True(shape.Vertices.Count >= 4);
+        Assert.True(shape.Faces.Count >= 4);
+        Assert.Equal(expectedVolume, shape.NormalizedVolume, 5);
+
+        foreach (Vector3 vertex in shape.Vertices)
+        {
+            Assert.InRange(vertex.X, -0.5f, 0.5f);
+            Assert.InRange(vertex.Y, -0.5f, 0.5f);
+            Assert.InRange(vertex.Z, -0.5f, 0.5f);
+            Assert.True(shape.ContainsNormalizedPoint(vertex));
+        }
+
+        foreach (ConvexShapeFace face in shape.Faces)
+        {
+            Assert.True(face.VertexIndices.Count >= 3);
+            Vector3 first = shape.Vertices[face.VertexIndices[0]];
+            Vector3 second = shape.Vertices[face.VertexIndices[1]];
+            Vector3 third = shape.Vertices[face.VertexIndices[2]];
+            Vector3 winding = Vector3.Cross(second - first, third - first);
+            Assert.True(Vector3.Dot(winding, face.Normal) > 0f);
+        }
+    }
+
+    [Theory]
+    [InlineData(BlockShapeKind.Box, true)]
+    [InlineData(BlockShapeKind.Wedge, true)]
+    [InlineData(BlockShapeKind.CornerWedge, false)]
+    [InlineData(BlockShapeKind.BeveledBox, true)]
+    public void ShapeContainmentUsesItsRealHalfSpaces(BlockShapeKind kind, bool containsCenter)
+    {
+        ConvexBlockShape shape = ConvexBlockShapeLibrary.Get(kind);
+
+        Assert.Equal(containsCenter, shape.ContainsNormalizedPoint(Vector3.Zero));
+    }
+
+    [Fact]
+    public void SupportPointReturnsTheFurthestShapeVertexInRequestedDirection()
+    {
+        foreach (BlockShapeKind kind in ConvexBlockShapeLibrary.SupportedKinds)
+        {
+            ConvexBlockShape shape = ConvexBlockShapeLibrary.Get(kind);
+            Vector3 direction = Vector3.Normalize(new Vector3(1f, 2f, -3f));
+            Vector3 support = shape.GetSupportPoint(direction);
+            float supportProjection = Vector3.Dot(support, direction);
+
+            Assert.Equal(
+                shape.Vertices.Max(vertex => Vector3.Dot(vertex, direction)),
+                supportProjection,
+                5);
+        }
+    }
+
+    [Fact]
+    public void ShapeBoundsAndSupportRespectInstanceScaleAndOrientation()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        var geometry = new BlockInstanceGeometry(
+            new Vector3(2f, 3f, 4f),
+            new BlockDimensions(new Vector3(2f, 1f, 0.5f)),
+            rotation);
+
+        (Vector3 min, Vector3 max) = wedge.GetAxisAlignedBounds(geometry);
+        Assert.Equal(new Vector3(1.5f, 2f, 3.75f), min);
+        Assert.Equal(new Vector3(2.5f, 4f, 4.25f), max);
+
+        Vector3 support = wedge.GetSupportPoint(geometry, Vector3.UnitX);
+        Assert.True(wedge.ContainsPoint(geometry, support));
+        Assert.Equal(max.X, support.X, 5);
+    }
+
+    [Fact]
+    public void ShipBlockPrototypeDefaultsToBoxAndCanDeclareShapeMetadata()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            name: Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "wedge"
+            """);
+        prototypes.LoadYaml("""
+            id: beveled_hull
+            name: Beveled Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "BeveledBox"
+            """);
+
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+
+        BlockDefinition core = registry.Get("core");
+        BlockDefinition hull = registry.Get("hull");
+        BlockDefinition beveled = registry.Get("beveled_hull");
+        Assert.Equal(BlockShapeKind.Box, core.Shape);
+        Assert.Equal(BlockShapeKind.Wedge, hull.Shape);
+        Assert.Equal(BlockShapeKind.BeveledBox, beveled.Shape);
+        Assert.Same(ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge), hull.ShapeGeometry);
+        Assert.Equal(0.5d, hull.ShapeGeometry.NormalizedVolume, 5);
+    }
+
+    [Fact]
+    public void UnknownShipBlockShapeIsRejectedDuringPrototypeValidation()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "pyramid"
+            """);
+
+        Assert.Throws<InvalidDataException>(() =>
+            GameComponentFactories.CreateDefault().ValidateAll(prototypes));
+    }
+}
