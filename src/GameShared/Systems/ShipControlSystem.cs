@@ -58,9 +58,10 @@ public sealed class ShipControlSystem : IEntitySystem
             if (inputLengthSquared > 1f)
                 requestedLocalThrust /= MathF.Sqrt(inputLengthSquared);
 
-            Vector3 localAcceleration = shipStructure is not null
-                ? shipStructure.GetAvailableThrust(requestedLocalThrust) / physics.Mass
-                : requestedLocalThrust * (MaximumThrust / physics.Mass);
+            ShipThrustWrench thrustWrench = shipStructure is not null
+                ? shipStructure.GetAvailableThrustWrench(requestedLocalThrust)
+                : new ShipThrustWrench(requestedLocalThrust * MaximumThrust, Vector3.Zero);
+            Vector3 localAcceleration = thrustWrench.Force / physics.Mass;
             Vector3 acceleration = Vector3.Transform(localAcceleration, transform.Rotation);
             Vector3 velocity = physics.LinearVelocity + acceleration * deltaSeconds;
 
@@ -72,10 +73,11 @@ public sealed class ShipControlSystem : IEntitySystem
             velocity *= MathF.Exp(-LinearDamping * deltaSeconds);
             physics.LinearVelocity = velocity;
 
-            // Ввод задаёт управляющий момент в локальных осях корпуса.
+            // Ручное вращение задаёт дополнительный управляющий момент.
+            // Момент от фактически созданной тяги уже входит в thrustWrench.Torque.
             // Для корабля с блочной конструкцией используем полный тензор инерции;
             // для прочих ECS-сущностей сохраняем прежнюю scalar fallback-модель.
-            Vector3 localTorque = new(
+            Vector3 localTorque = thrustWrench.Torque + new Vector3(
                 input.Pitch * maximumTorque,
                 input.Yaw * maximumTorque,
                 input.Roll * maximumTorque);
