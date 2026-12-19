@@ -63,6 +63,7 @@ public sealed class SectorRuntimeManager
     private readonly FileSectorSnapshotStore? _snapshotStore;
     private readonly ConcurrentDictionary<SectorId, SectorRuntime> _runtimes = new();
     private readonly ConcurrentDictionary<SectorId, Lazy<Task<SectorRuntime>>> _loadingCandidates = new();
+    private readonly SemaphoreSlim _sectorLoadSlots = new(4, 4);
     private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _snapshotSaveLocks = new();
 
     public SectorRuntimeManager(
@@ -108,11 +109,6 @@ public sealed class SectorRuntimeManager
     public IEnumerable<SectorRuntime> LoadedRuntimes => _runtimes.Values;
 
     /// <summary>
-    /// Возвращает загруженный runtime или создаёт его для зарегистрированного сектора.
-    /// При включённом persistence сначала полностью проверяет и восстанавливает snapshot.
-    /// Ошибка загрузки не заменяется пустым сектором, чтобы не скрыть повреждение сохранения.
-    /// </summary>
-    /// <summary>
     /// Синхронная обёртка для начальной загрузки сервера и уже загруженных runtime.
     /// На сетевом пути переходов использовать LoadSectorCandidateAsync.
     /// </summary>
@@ -128,6 +124,7 @@ public sealed class SectorRuntimeManager
         SectorId id,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!_galaxy.TryGet(id, out SectorDescriptor? descriptor) || descriptor is null)
             throw new KeyNotFoundException($"Сектор {id} отсутствует в GalaxyRegistry.");
 
@@ -142,7 +139,12 @@ public sealed class SectorRuntimeManager
 
         try
         {
-            return await loader.Value.WaitAsync(cancellationToken);
+            // Once a shared disk load starts, wait for it to finish even if this caller
+            // is cancelled. This prevents a server shutdown from disposing the snapshot
+            // store while an untracked shared load is still using it.
+            SectorRuntime candidate = await loader.Value;
+            cancellationToken.ThrowIfCancellationRequested();
+            return candidate;
         }
         catch
         {
@@ -178,18 +180,26 @@ public sealed class SectorRuntimeManager
 
     private async Task<SectorRuntime> LoadRuntimeCandidateAsync(SectorDescriptor descriptor)
     {
-        var runtime = new SectorRuntime(descriptor, _content);
-        if (_snapshotStore is not null)
+        await _sectorLoadSlots.WaitAsync();
+        try
         {
-            SectorSnapshot? snapshot = await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
-            if (snapshot is not null)
+            var runtime = new SectorRuntime(descriptor, _content);
+            if (_snapshotStore is not null)
             {
-                SectorSnapshotService.Restore(snapshot, runtime, _content);
-                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+                SectorSnapshot? snapshot = await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
+                if (snapshot is not null)
+                {
+                    SectorSnapshotService.Restore(snapshot, runtime, _content);
+                    runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+                }
             }
-        }
 
-        return runtime;
+            return runtime;
+        }
+        finally
+        {
+            _sectorLoadSlots.Release();
+        }
     }
 
     public bool TryGet(SectorId id, out SectorRuntime? runtime) =>
