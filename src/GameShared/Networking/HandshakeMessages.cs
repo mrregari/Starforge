@@ -322,6 +322,9 @@ public sealed record ClientSpatialBlockTransformCommand(
 /// Move использует общий целочисленный вектор (метры для OBB); Rotate использует pivot legacy-ячейки
 /// и кратный 90° поворот обеих частей группы вокруг одной локальной оси корабля.
 /// </summary>
+/// <summary>Сериализуемая координата legacy-grid ячейки для смешанных Transform-команд.</summary>
+public readonly record struct BlockCell(int X, int Y, int Z);
+
 public sealed record ClientMixedBlockTransformCommand(
     string Type,
     long RequestId,
