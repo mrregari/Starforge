@@ -24,7 +24,7 @@ namespace Starforge.Server.Networking;
 
 /// <summary>
 /// Авторитетный TCP-сервер. ECS-игровое пространство общее для подключённых игроков,
-/// а блочная модель и строительная комната пока остаются отдельными для каждой сессии.
+/// а приватная Builder-комната привязана к постоянному PlayerId и сохраняется отдельно.
 /// </summary>
 public sealed class TcpGameServer(
     IPAddress address,
@@ -34,7 +34,8 @@ public sealed class TcpGameServer(
     GalaxyRegistry galaxyRegistry,
     PlayerIdentityRegistry identityRegistry,
     FileSectorSnapshotStore? snapshotStore = null,
-    X509Certificate2? tlsCertificate = null) : IAsyncDisposable
+    X509Certificate2? tlsCertificate = null,
+    FileBuilderRoomStore? builderRoomStore = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 131_072;
@@ -46,6 +47,8 @@ public sealed class TcpGameServer(
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
+    private readonly HashSet<Guid> _onlinePlayerIds = [];
+    private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
@@ -55,12 +58,22 @@ public sealed class TcpGameServer(
     private long _nextClientId;
     private Task? _acceptTask;
     private Task? _autosaveTask;
+    private Task? _builderAutosaveTask;
 
     /// <summary>Фактический адрес TCP listener после Start(), включая назначенный ОС порт при port=0.</summary>
     public IPEndPoint LocalEndpoint => (IPEndPoint)_listener.LocalEndpoint;
     public GalaxyRegistry Galaxy => _galaxy;
     public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
     public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
+    public int ConnectedClientCount => _clients.Count;
+    public int ConnectedIdentityCount
+    {
+        get
+        {
+            lock (_simulationLock)
+                return _onlinePlayerIds.Count;
+        }
+    }
 
     public void Start()
     {
@@ -73,6 +86,16 @@ public sealed class TcpGameServer(
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
         _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        if (_builderRoomStore is not null)
+        {
+            _builderAutosaveTask = BuilderAutosaveLoopAsync(_shutdown.Token);
+            Console.WriteLine("Загрузка и автосохранение личных Builder-комнат включены (интервал 15 секунд).");
+        }
+        else
+        {
+            Console.WriteLine($"ВНИМАНИЕ: {FileBuilderRoomStore.EnvironmentVariableName} не задан; Builder persistence отключён.");
+        }
+
         _listener.Start();
         _acceptTask = AcceptLoopAsync(_shutdown.Token);
         if (_sectorRuntimes.PersistenceEnabled)
@@ -114,6 +137,83 @@ public sealed class TcpGameServer(
     {
         if (_authenticationFailures.TryGetValue(remoteAddress, out AuthenticationFailureWindow? window))
             window.RecordFailure(DateTimeOffset.UtcNow);
+    }
+
+    private async Task<bool> SaveBuilderRoomAsync(
+        ClientConnection connection,
+        CancellationToken cancellationToken)
+    {
+        if (_builderRoomStore is null)
+            return true;
+
+        try
+        {
+            BuilderRoomSnapshot snapshot;
+            lock (_simulationLock)
+            {
+                snapshot = BuilderRoomSnapshotService.Capture(
+                    connection.PlayerId,
+                    content.Hash,
+                    connection.BuilderWorld);
+            }
+
+            await _builderRoomStore.SaveAsync(snapshot, cancellationToken);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            Console.WriteLine($"Ошибка сохранения Builder игрока {connection.PlayerId}: {exception}");
+            return false;
+        }
+    }
+
+    private async Task BuilderAutosaveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+                BuilderRoomSnapshot[] snapshots;
+                lock (_simulationLock)
+                {
+                    var captured = new List<BuilderRoomSnapshot>(_clients.Count);
+                    foreach (ClientConnection connection in _clients.Values)
+                    {
+                        try
+                        {
+                            captured.Add(BuilderRoomSnapshotService.Capture(
+                                connection.PlayerId,
+                                content.Hash,
+                                connection.BuilderWorld));
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Автосохранение Builder игрока {connection.PlayerId} пропущено: {exception.Message}");
+                        }
+                    }
+                    snapshots = captured.ToArray();
+                }
+
+                foreach (BuilderRoomSnapshot snapshot in snapshots)
+                {
+                    try
+                    {
+                        await _builderRoomStore!.SaveAsync(snapshot, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        Console.WriteLine($"Ошибка автосохранения Builder игрока {snapshot.PlayerId}: {exception.Message}");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     private async Task AutosaveLoopAsync(CancellationToken cancellationToken)
@@ -186,6 +286,8 @@ public sealed class TcpGameServer(
         StreamWriter? writer = null;
         ClientConnection? connection = null;
         SslStream? tlsStream = null;
+        Guid reservedPlayerId = Guid.Empty;
+        bool playerIdentityReserved = false;
 
         try
         {
@@ -302,6 +404,55 @@ public sealed class TcpGameServer(
                 return;
             }
 
+            bool identityReserved;
+            lock (_simulationLock)
+                identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
+
+            if (!identityReserved)
+            {
+                var duplicate = new ServerHandshakeResponse(
+                    false,
+                    NetworkProtocol.Version,
+                    content.Hash,
+                    "Эта учётная запись уже подключена к серверу.");
+                await writer.WriteLineAsync(JsonSerializer.Serialize(duplicate, JsonOptions));
+                return;
+            }
+
+            reservedPlayerId = identity.PlayerId;
+            playerIdentityReserved = true;
+
+            BlockStructure gameplayWorld;
+            BlockStructure builderWorld;
+            try
+            {
+                gameplayWorld = createSandbox();
+                BuilderRoomSnapshot? savedRoom = _builderRoomStore is null
+                    ? null
+                    : await _builderRoomStore.LoadAsync(identity.PlayerId, serverToken);
+                builderWorld = savedRoom is null
+                    ? createSandbox()
+                    : BuilderRoomSnapshotService.Restore(
+                        savedRoom,
+                        identity.PlayerId,
+                        content.Hash,
+                        content.Blocks);
+                if (savedRoom is not null)
+                    Console.WriteLine($"Builder-комната игрока {identity.PlayerId} восстановлена.");
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
+            {
+                Console.WriteLine($"Не удалось восстановить Builder-комнату {identity.PlayerId}: {exception}");
+                var rejected = new ServerHandshakeResponse(
+                    false,
+                    NetworkProtocol.Version,
+                    content.Hash,
+                    "Личное сохранение Builder повреждено или несовместимо; оно не было перезаписано.");
+                await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
+                return;
+            }
+
             var response = new ServerHandshakeResponse(
                 true,
                 NetworkProtocol.Version,
@@ -310,11 +461,6 @@ public sealed class TcpGameServer(
                 identity.PlayerId);
             await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
-
-            // Строительная комната и блочная модель корабля пока индивидуальны.
-            // ECS-сущности находятся в общем авторитетном игровом мире.
-            BlockStructure gameplayWorld = createSandbox();
-            BlockStructure builderWorld = createSandbox();
 
             Entity scout;
             lock (_simulationLock)
@@ -510,17 +656,58 @@ public sealed class TcpGameServer(
         }
         finally
         {
+            BuilderRoomSnapshot? finalBuilderSnapshot = null;
             lock (_simulationLock)
             {
                 _clients.TryRemove(clientId, out _);
                 if (connection is not null)
                 {
+                    if (_builderRoomStore is not null)
+                    {
+                        try
+                        {
+                            finalBuilderSnapshot = BuilderRoomSnapshotService.Capture(
+                                connection.PlayerId,
+                                content.Hash,
+                                connection.BuilderWorld);
+                        }
+                        catch (Exception exception)
+                        {
+                            Console.WriteLine($"Не удалось создать финальный снимок Builder игрока {connection.PlayerId}: {exception.Message}");
+                        }
+                    }
+
                     // Удаление сущности будет видно остальным клиентам как EntityDelta.
                     connection.Runtime.Sectors.RemoveEntity(connection.ControlledEntityId);
                     connection.Entities.Remove(connection.ControlledEntityId);
                     _sectorRuntimes.DetachPlayer(connection.Runtime);
                     connection.Dispose();
                 }
+                else if (playerIdentityReserved)
+                {
+                    _onlinePlayerIds.Remove(reservedPlayerId);
+                }
+            }
+
+            if (finalBuilderSnapshot is not null && _builderRoomStore is not null)
+            {
+                try
+                {
+                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, CancellationToken.None);
+                    Console.WriteLine($"Builder-комната игрока {finalBuilderSnapshot.PlayerId} сохранена при отключении.");
+                }
+                catch (Exception exception) when (
+                    exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
+                {
+                    Console.WriteLine($"Ошибка финального сохранения Builder игрока {finalBuilderSnapshot.PlayerId}: {exception}");
+                }
+            }
+
+            if (connection is not null)
+            {
+                // Не допускаем повторный вход до завершения финального сохранения.
+                lock (_simulationLock)
+                    _onlinePlayerIds.Remove(connection.PlayerId);
             }
 
             if (connection is null)
@@ -779,9 +966,12 @@ public sealed class TcpGameServer(
         string message = "Команда не выполнена.";
         try
         {
-            accepted = sender.IsBuilderMode
-                ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
-                : TryExecuteCommand(sender, command, out message);
+            lock (_simulationLock)
+            {
+                accepted = sender.IsBuilderMode
+                    ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
+                    : TryExecuteCommand(sender, command, out message);
+            }
         }
         catch (ArgumentException exception)
         {
@@ -794,6 +984,8 @@ public sealed class TcpGameServer(
 
         if (accepted)
             sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         var result = new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -816,10 +1008,15 @@ public sealed class TcpGameServer(
     {
         string message = "Пакетное редактирование доступно только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         var result = new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -842,10 +1039,15 @@ public sealed class TcpGameServer(
     {
         string message = "Перенос доступен только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         var result = new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -888,10 +1090,15 @@ public sealed class TcpGameServer(
     {
         string message = "Поворот доступен только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -953,6 +1160,9 @@ public sealed class TcpGameServer(
                 sender.Revision++;
         }
 
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
             command.RequestId,
@@ -979,6 +1189,9 @@ public sealed class TcpGameServer(
             if (accepted)
                 sender.Revision++;
         }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -1036,6 +1249,9 @@ public sealed class TcpGameServer(
                 sender.Revision++;
         }
 
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
             command.RequestId,
@@ -1085,6 +1301,9 @@ public sealed class TcpGameServer(
                 sender.Revision++;
         }
 
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
             command.RequestId,
@@ -1131,6 +1350,9 @@ public sealed class TcpGameServer(
             if (accepted)
                 sender.Revision++;
         }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
 
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
@@ -1656,6 +1878,8 @@ public sealed class TcpGameServer(
 
         if (_autosaveTask is not null)
             await _autosaveTask;
+        if (_builderAutosaveTask is not null)
+            await _builderAutosaveTask;
 
         try
         {
@@ -1676,6 +1900,7 @@ public sealed class TcpGameServer(
         finally
         {
             snapshotStore?.Dispose();
+            _builderRoomStore?.Dispose();
             _shutdown.Dispose();
         }
     }

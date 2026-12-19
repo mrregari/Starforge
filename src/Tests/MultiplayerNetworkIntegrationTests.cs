@@ -13,6 +13,7 @@ using GameShared.Networking;
 using Starforge.Server.Security;
 using GameShared.World;
 using Starforge.Server.Networking;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -465,7 +466,16 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.NotEqual(Guid.Empty, firstPlayerId);
         await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await using (TestPeer duplicate = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, identityKey))
+        {
+            Assert.False(duplicate.Handshake.Accepted);
+            Assert.Contains("уже подключена", duplicate.Handshake.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
         await first.DisposeAsync();
+        await WaitForPlayerDisconnectAsync(server);
 
         await using TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey);
         Assert.Equal(firstPlayerId, reconnected.Handshake.PlayerId);
@@ -476,21 +486,158 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.NotEqual(firstPlayerId, differentPlayer.Handshake.PlayerId);
     }
 
+    [Fact]
+    public async Task BuilderRoom_PersistsAcrossReconnectAndFullServerRestart()
+    {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.BuilderNetworkTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Guid playerId = Guid.Empty;
+
+        try
+        {
+            await using (RunningServer server = RunningServer.Start(persistenceDirectory))
+            {
+                TestPeer first = await TestPeer.ConnectAsync(server, identityKey);
+                try
+                {
+                    playerId = first.Handshake.PlayerId;
+                    ServerMessage initialWorld = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    Assert.Equal(2, initialWorld.Blocks!.Length);
+
+                    ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+                    await first.SendAsync(new ClientBlockBatchCommand(
+                        NetworkMessageTypes.BatchEditBlocks,
+                        RequestId: 901,
+                        Edits: [new BlockEdit(6, 4, 4, hullId)]));
+
+                    ServerMessage editResult = await first.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 901,
+                        NetworkTimeout);
+                    Assert.True(editResult.Accepted, editResult.Message);
+                    ServerMessage editDelta = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldDelta, NetworkTimeout);
+                    Assert.Contains(editDelta.Blocks!, block =>
+                        block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+                }
+                finally
+                {
+                    await first.DisposeAsync();
+                }
+
+                await WaitForPlayerDisconnectAsync(server);
+
+                await using TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey);
+                Assert.Equal(playerId, reconnected.Handshake.PlayerId);
+                ServerMessage restoredWorld = await reconnected.ReadExpectedAsync(
+                    NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(3, restoredWorld.Blocks!.Length);
+                Assert.Contains(restoredWorld.Blocks, block =>
+                    block.X == 6 && block.Y == 4 && block.Z == 4);
+            }
+
+            // Новый TcpGameServer и новые FileBuilderRoomStore/PlayerIdentityRegistry
+            // читают те же дисковые данные после полного завершения предыдущего процесса.
+            await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
+            {
+                await using TestPeer afterRestart = await TestPeer.ConnectAsync(restarted, identityKey);
+                Assert.Equal(playerId, afterRestart.Handshake.PlayerId);
+                ServerMessage restoredWorld = await afterRestart.ReadExpectedAsync(
+                    NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                await afterRestart.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(3, restoredWorld.Blocks!.Length);
+                Assert.Contains(restoredWorld.Blocks, block =>
+                    block.X == 6 && block.Y == 4 && block.Z == 4);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BuilderRoom_TamperedSaveRejectsLoginWithoutOverwritingFile()
+    {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.BuilderTamperTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Guid playerId = Guid.Empty;
+
+        try
+        {
+            await using (RunningServer server = RunningServer.Start(persistenceDirectory))
+            {
+                TestPeer peer = await TestPeer.ConnectAsync(server, identityKey);
+                playerId = peer.Handshake.PlayerId;
+                await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                await peer.DisposeAsync();
+                await WaitForPlayerDisconnectAsync(server);
+            }
+
+            string builderPath = Path.Combine(
+                persistenceDirectory, "builders", $"builder-{playerId:N}.sfbuilder");
+            byte[] tampered = await File.ReadAllBytesAsync(builderPath);
+            tampered[^1] ^= 0x40;
+            await File.WriteAllBytesAsync(builderPath, tampered);
+            byte[] expectedUnchangedContents = await File.ReadAllBytesAsync(builderPath);
+
+            await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
+            {
+                await using TestPeer rejected = await TestPeer.OpenAsync(
+                    restarted, NetworkProtocol.Version, restarted.Content.Hash, identityKey);
+                Assert.False(rejected.Handshake.Accepted);
+                Assert.Contains("сохранение Builder повреждено", rejected.Handshake.Message, StringComparison.OrdinalIgnoreCase);
+            }
+
+            byte[] actualContents = await File.ReadAllBytesAsync(builderPath);
+            Assert.Equal(expectedUnchangedContents, actualContents);
+        }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
+
+    private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        while (server.ConnectedClientCount != 0 || server.ConnectedIdentityCount != 0)
+            await Task.Delay(20, timeout.Token);
+    }
+
     private sealed class RunningServer : IAsyncDisposable
     {
         private readonly TcpGameServer _server;
         private readonly X509Certificate2 _certificate;
         private readonly string _identityDirectory;
+        private readonly bool _ownsIdentityDirectory;
         private readonly CancellationTokenSource _simulationShutdown = new();
         private readonly Task _simulationTask;
+        private static readonly byte[] BuilderTestKey =
+            SHA256.HashData(Encoding.UTF8.GetBytes("Starforge integration test key; not for production."));
 
-        private RunningServer(GameContent content)
+        private RunningServer(GameContent content, string? persistenceDirectory)
         {
             Content = content;
             _certificate = CreateServerCertificate();
             CertificateSha256 = CertificatePin.Compute(_certificate);
-            _identityDirectory = Path.Combine(Path.GetTempPath(), "Starforge.AuthTests", Guid.NewGuid().ToString("N"));
+            _identityDirectory = persistenceDirectory
+                ?? Path.Combine(Path.GetTempPath(), "Starforge.AuthTests", Guid.NewGuid().ToString("N"));
+            _ownsIdentityDirectory = persistenceDirectory is null;
+            Directory.CreateDirectory(_identityDirectory);
             var identityRegistry = new PlayerIdentityRegistry(Path.Combine(_identityDirectory, "identities.json"));
+            var builderRoomStore = new FileBuilderRoomStore(
+                Path.Combine(_identityDirectory, "builders"),
+                BuilderTestKey);
             _server = new TcpGameServer(
                 IPAddress.Loopback,
                 0,
@@ -498,7 +645,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 () => CreateTestShip(content.Blocks),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
-                tlsCertificate: _certificate);
+                tlsCertificate: _certificate,
+                builderRoomStore: builderRoomStore);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -508,8 +656,11 @@ public sealed class MultiplayerNetworkIntegrationTests
         public IPEndPoint EndPoint => _server.LocalEndpoint;
         public int LoadedSectorRuntimeCount => _server.LoadedSectorRuntimeCount;
         public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
+        public int ConnectedClientCount => _server.ConnectedClientCount;
+        public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
 
-        public static RunningServer Start() => new(ContentLoader.Load());
+        public static RunningServer Start(string? persistenceDirectory = null) =>
+            new(ContentLoader.Load(), persistenceDirectory);
 
         private static X509Certificate2 CreateServerCertificate()
         {
@@ -554,7 +705,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             await _server.DisposeAsync();
             _certificate.Dispose();
             _simulationShutdown.Dispose();
-            if (Directory.Exists(_identityDirectory))
+            if (_ownsIdentityDirectory && Directory.Exists(_identityDirectory))
                 Directory.Delete(_identityDirectory, recursive: true);
         }
     }
