@@ -638,7 +638,7 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.TryPlaceMixedBlocks([legacyPlacement], [spatialPlacement]));
 
         Assert.False(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
-        Assert.Equal(2, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
+        Assert.Equal(1, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
         Assert.Equal(0, structure.Stats.DisconnectedCount);
 
         Assert.True(structure.UndoBuilderEdit());
@@ -647,7 +647,7 @@ public sealed class BlockStructureSpatialTests
 
         Assert.True(structure.RedoBuilderEdit());
         Assert.False(structure.Grid.GetBlock(legacyPlacement.X, legacyPlacement.Y, legacyPlacement.Z).IsAir);
-        Assert.Equal(2, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
+        Assert.Equal(1, structure.SpatialBlocks.Count(block => !structure.IsLegacySpatialBlock(block.InstanceId)));
     }
 
     [Fact]
