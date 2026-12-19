@@ -17,14 +17,19 @@ public sealed class TlsServerCertificateProvider : IDisposable
     private CertificateSnapshot _current;
     private bool _disposed;
 
-    public TlsServerCertificateProvider(string dataDirectory, bool allowExpiredForRenewal = false)
+    public TlsServerCertificateProvider(
+        string dataDirectory,
+        bool allowExpiredForRenewal = false,
+        string? legacyPfxPath = null,
+        string? legacyPfxPassword = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         _dataDirectory = Path.GetFullPath(dataDirectory);
 
         X509Certificate2 certificate = File.Exists(TlsServerCertificateStore.GetIdentityPath(_dataDirectory))
             ? TlsServerCertificateStore.LoadExisting(_dataDirectory, allowExpiredForRenewal)
-            : TlsServerCertificateStore.LoadOrCreate(_dataDirectory);
+            : TlsServerCertificateStore.LoadOrCreate(
+                _dataDirectory, legacyPfxPath, legacyPfxPassword, allowExpiredForRenewal);
         try
         {
             _current = CreateSnapshot(certificate, TlsServerCertificateStore.LoadIntermediates(_dataDirectory));
