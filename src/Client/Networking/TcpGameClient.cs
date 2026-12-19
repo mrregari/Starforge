@@ -24,9 +24,20 @@ public sealed class TcpGameClient : IDisposable
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Channel<object> _outgoing = Channel.CreateUnbounded<object>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
-    private readonly ConcurrentQueue<ServerMessage> _incoming = new();
+    private readonly Channel<object> _outgoing = Channel.CreateBounded<object>(
+        new BoundedChannelOptions(256)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
+    private readonly Channel<ServerMessage> _incoming = Channel.CreateBounded<ServerMessage>(
+        new BoundedChannelOptions(2048)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
     private readonly Task _sendTask;
     private readonly Task _receiveTask;
     private long _nextRequestId;
@@ -53,7 +64,7 @@ public sealed class TcpGameClient : IDisposable
         string? playerKeyPath = null)
     {
         var client = new TcpClient { NoDelay = true };
-        StreamReader? reader = null;
+        BoundedLineReader? reader = null;
         StreamWriter? writer = null;
         SslStream? tlsStream = null;
 
@@ -99,7 +110,7 @@ public sealed class TcpGameClient : IDisposable
             }, timeout.Token);
 
             Stream stream = tlsStream;
-            reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
+            reader = new BoundedLineReader(stream);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
                 AutoFlush = true
@@ -117,7 +128,7 @@ public sealed class TcpGameClient : IDisposable
             CryptographicOperations.ZeroMemory(publicKey);
             await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 
-            string? line = await reader.ReadLineAsync(timeout.Token);
+            string? line = await reader.ReadLineAsync(131_072, timeout.Token);
             if (string.IsNullOrWhiteSpace(line))
                 throw new IOException("Сервер закрыл соединение до challenge аутентификации.");
 
@@ -165,7 +176,7 @@ public sealed class TcpGameClient : IDisposable
                 CryptographicOperations.ZeroMemory(signature);
             }
 
-            line = await reader.ReadLineAsync(timeout.Token);
+            line = await reader.ReadLineAsync(4096, timeout.Token);
             if (string.IsNullOrWhiteSpace(line))
                 throw new IOException("Сервер закрыл соединение до завершения аутентификации.");
 
@@ -520,7 +531,7 @@ public sealed class TcpGameClient : IDisposable
     }
 
     public bool TryDequeueMessage(out ServerMessage message) =>
-        _incoming.TryDequeue(out message!);
+        _incoming.Reader.TryRead(out message!);
 
     private bool TrySend(string type, Vector3 origin, Vector3 direction, ushort blockId)
     {
@@ -564,7 +575,7 @@ public sealed class TcpGameClient : IDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                string? line = await _reader.ReadLineAsync(cancellationToken);
+                string? line = await _reader.ReadLineAsync(1_048_576, cancellationToken);
                 if (line is null)
                 {
                     ReportDisconnected("Сервер закрыл соединение.");
@@ -584,7 +595,11 @@ public sealed class TcpGameClient : IDisposable
                     return;
                 }
 
-                _incoming.Enqueue(message);
+                if (!_incoming.Writer.TryWrite(message))
+                {
+                    ReportDisconnected("Клиент не успевает обрабатывать сетевые сообщения; соединение закрыто.");
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -603,7 +618,14 @@ public sealed class TcpGameClient : IDisposable
         if (Interlocked.Exchange(ref _disconnectReported, 1) != 0)
             return;
 
-        _incoming.Enqueue(new ServerMessage(NetworkMessageTypes.ConnectionClosed, Message: message));
+        var disconnected = new ServerMessage(NetworkMessageTypes.ConnectionClosed, Message: message);
+        if (!_incoming.Writer.TryWrite(disconnected))
+        {
+            // Preserve the terminal notification even when the receive queue is full.
+            _incoming.Reader.TryRead(out _);
+            _incoming.Writer.TryWrite(disconnected);
+        }
+        _incoming.Writer.TryComplete();
         _outgoing.Writer.TryComplete();
         _shutdown.Cancel();
     }
