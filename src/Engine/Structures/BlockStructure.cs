@@ -189,7 +189,7 @@ public partial class BlockStructure : SceneObject
                 if (candidate.Block.Id != root.Block.Id
                     || _legacySpatialIds.Contains(candidate.InstanceId)
                     || visited.Contains(candidate.InstanceId)
-                    || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                    || !_spatialWorld.TouchesFace(current, candidate, SpatialContactTolerance))
                     continue;
 
                 visited.Add(candidate.InstanceId);
@@ -264,7 +264,7 @@ public partial class BlockStructure : SceneObject
         {
             if (candidate.InstanceId == instanceId
                 || !_connectedSpatialIds.Contains(candidate.InstanceId)
-                || !current.Geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                || !_spatialWorld.TouchesFace(current, candidate, SpatialContactTolerance))
                 continue;
 
             float distance = Vector3.DistanceSquared(current.Geometry.Center, candidate.Geometry.Center);
@@ -1091,12 +1091,12 @@ public partial class BlockStructure : SceneObject
             return false;
 
         var geometry = new BlockInstanceGeometry(CellToLocal(x, y, z), BlockDimensions.Unit, Quaternion.Identity);
-        if (!IsGeometryFree(geometry))
+        if (!IsGeometryFree(blockId, geometry))
             return false;
 
         foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
             if (_connectedSpatialIds.Contains(candidate.InstanceId)
-                && geometry.TouchesFace(candidate.Geometry, SpatialContactTolerance))
+                && _spatialWorld.TouchesFace(blockId, geometry, candidate, SpatialContactTolerance))
                 return true;
 
         return false;
@@ -1120,7 +1120,7 @@ public partial class BlockStructure : SceneObject
         long ignoredSpatialId = _legacySpatialIdsByCell[targetIndex];
         var targetGeometry = new BlockInstanceGeometry(
             CellToLocal(x, y, z), BlockDimensions.Unit, Quaternion.Identity);
-        if (!IsGeometryFree(targetGeometry, ignoredSpatialId))
+        if (!IsGeometryFree(blockId, targetGeometry, ignoredSpatialId))
             return false;
 
         if (!Grid.SetBlock(x, y, z, new Block(blockId, definition.MaxHealth)))
@@ -1418,7 +1418,8 @@ public partial class BlockStructure : SceneObject
                 CellToLocal(destination.X, destination.Y, destination.Z),
                 BlockDimensions.Unit,
                 orientation);
-            if (!IsGeometryFree(geometry, ignoredSpatialIds))
+            Block sourceBlock = Grid.GetBlock(source.X, source.Y, source.Z);
+            if (sourceBlock.IsAir || !IsGeometryFree(sourceBlock.Id, geometry, ignoredSpatialIds))
                 return false;
         }
 
@@ -2491,31 +2492,22 @@ public partial class BlockStructure : SceneObject
         return ++_nextSpatialInstanceId;
     }
 
-    private bool IsGeometryFree(BlockInstanceGeometry geometry, long ignoredSpatialId = 0)
+    private bool IsGeometryFree(
+        ushort blockId,
+        BlockInstanceGeometry geometry,
+        long ignoredSpatialId = 0)
     {
-        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
-        {
-            if (candidate.InstanceId == ignoredSpatialId)
-                continue;
-            if (candidate.Geometry.Overlaps(geometry))
-                return false;
-        }
-
-        return true;
+        IReadOnlySet<long>? excluded = ignoredSpatialId > 0
+            ? new HashSet<long> { ignoredSpatialId }
+            : null;
+        return _spatialWorld.QueryIntersecting(blockId, geometry, excluded).Count == 0;
     }
 
-    private bool IsGeometryFree(BlockInstanceGeometry geometry, IReadOnlySet<long> ignoredSpatialIds)
-    {
-        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(geometry, SpatialContactTolerance))
-        {
-            if (ignoredSpatialIds.Contains(candidate.InstanceId))
-                continue;
-            if (candidate.Geometry.Overlaps(geometry))
-                return false;
-        }
-
-        return true;
-    }
+    private bool IsGeometryFree(
+        ushort blockId,
+        BlockInstanceGeometry geometry,
+        IReadOnlySet<long> ignoredSpatialIds) =>
+        _spatialWorld.QueryIntersecting(blockId, geometry, ignoredSpatialIds).Count == 0;
 
     private bool TryBuildSpatialTransform(
         IReadOnlyList<long> instanceIds,
