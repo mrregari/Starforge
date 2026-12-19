@@ -9,7 +9,7 @@ namespace Starforge.Server.Security;
 /// Временный HTTP-01 endpoint. Отдаёт только активные случайные ACME-токены
 /// для одного заранее настроенного DNS-имени. Можно заменить внешним webroot.
 /// </summary>
-public sealed class AcmeHttpChallengeServer : IAsyncDisposable
+public sealed class AcmeHttpChallengeServer : IDisposable, IAsyncDisposable
 {
     private const string ChallengePrefix = "/.well-known/acme-challenge/";
     private readonly string _domain;
@@ -18,6 +18,7 @@ public sealed class AcmeHttpChallengeServer : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private TcpListener? _listener;
     private Task? _acceptTask;
+    private int _disposed;
 
     public AcmeHttpChallengeServer(string domain, string? webRoot = null)
     {
@@ -229,8 +230,12 @@ public sealed class AcmeHttpChallengeServer : IAsyncDisposable
         await stream.FlushAsync(cancellationToken);
     }
 
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
         _shutdown.Cancel();
         _listener?.Stop();
         if (_acceptTask is not null)
