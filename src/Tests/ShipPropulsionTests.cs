@@ -215,6 +215,35 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipStructureComponent_ThrustTorqueUsesSamePowerLimitAsLinearForce()
+    {
+        Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
+        Block reactor = fixture.Structure.Grid.GetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z);
+        Assert.True(fixture.Structure.Grid.SetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z,
+            reactor.WithHealth(10)));
+        fixture.Structure.Refresh();
+
+        var component = new ShipStructureComponent(fixture.Structure);
+        ushort engineId = fixture.Structure.Registry.Get("block_engine").Id;
+        SpatialBlock engine = Assert.Single(
+            fixture.Structure.SpatialBlocks.Where(block => block.Block.Id == engineId));
+
+        Vector3 expectedForce = -Vector3.UnitZ * 60f;
+        Vector3 leverArm = engine.Geometry.Center - fixture.Structure.Stats.CenterOfMass;
+        Vector3 expectedTorque = Vector3.Cross(leverArm, expectedForce);
+        ShipThrustWrench wrench = component.GetAvailableThrustWrench(-Vector3.UnitZ);
+
+        Assert.Equal(expectedForce.X, wrench.Force.X, 4);
+        Assert.Equal(expectedForce.Y, wrench.Force.Y, 4);
+        Assert.Equal(expectedForce.Z, wrench.Force.Z, 4);
+        Assert.Equal(expectedTorque.X, wrench.Torque.X, 4);
+        Assert.Equal(expectedTorque.Y, wrench.Torque.Y, 4);
+        Assert.Equal(expectedTorque.Z, wrench.Torque.Z, 4);
+    }
+
+    [Fact]
     public void ShipControlSystem_AppliesOffCenterThrusterTorqueThroughInertiaTensor()
     {
         Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
@@ -315,9 +344,22 @@ public sealed class ShipPropulsionTests
 
         Assert.True(fixture.Structure.TryPlaceSpatialBlocks([enginePlacement], out _));
 
+        var structureComponent = new ShipStructureComponent(fixture.Structure);
+        ushort engineId = fixture.Structure.Registry.Get("block_engine").Id;
+        SpatialBlock engine = Assert.Single(
+            fixture.Structure.SpatialBlocks.Where(block => block.Block.Id == engineId));
+        Vector3 expectedForce = expectedLocalDirection * 120f;
+        Vector3 expectedTorque = Vector3.Cross(
+            engine.Geometry.Center - fixture.Structure.Stats.CenterOfMass,
+            expectedForce);
+        ShipThrustWrench wrench = structureComponent.GetAvailableThrustWrench(expectedLocalDirection);
+        Assert.Equal(expectedTorque.X, wrench.Torque.X, 4);
+        Assert.Equal(expectedTorque.Y, wrench.Torque.Y, 4);
+        Assert.Equal(expectedTorque.Z, wrench.Torque.Z, 4);
+
         var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
         Entity ship = entities.Spawn("ship_scout");
-        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.SetComponent(structureComponent);
         ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(
             Throttle: -expectedLocalDirection.Z,
             Pitch: 0f,
