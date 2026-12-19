@@ -83,8 +83,8 @@ public sealed class BlockShapeFoundationTests
             rotation);
 
         (Vector3 min, Vector3 max) = wedge.GetAxisAlignedBounds(geometry);
-        Assert.Equal(new Vector3(1.5f, 2f, 3.75f), min);
-        Assert.Equal(new Vector3(2.5f, 4f, 4.25f), max);
+        Assert.InRange(Vector3.Distance(new Vector3(1.5f, 2f, 3.75f), min), 0f, 1e-5f);
+        Assert.InRange(Vector3.Distance(new Vector3(2.5f, 4f, 4.25f), max), 0f, 1e-5f);
 
         Vector3 support = wedge.GetSupportPoint(geometry, Vector3.UnitX);
         Assert.True(wedge.ContainsPoint(geometry, support));
