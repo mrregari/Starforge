@@ -77,15 +77,15 @@ public sealed class RemoteShipGeometrySynchronizerTests
             original, delta, _registry, out RemoteShipState? updated);
 
         Assert.Equal(RemoteShipGeometryApplyStatus.Applied, status);
-        Assert.NotNull(updated);
-        Assert.Equal(7, updated.GeometryRevision);
-        Assert.Equal(2, updated.Blocks.Length);
-        Assert.DoesNotContain(updated.Blocks, block => block.X == 0 && block.Y == 1 && block.Z == 1);
-        Assert.Contains(updated.Blocks, block =>
+        RemoteShipState applied = Assert.IsType<RemoteShipState>(updated);
+        Assert.Equal(7, applied.GeometryRevision);
+        Assert.Equal(2, applied.Blocks.Length);
+        Assert.DoesNotContain(applied.Blocks, block => block.X == 0 && block.Y == 1 && block.Z == 1);
+        Assert.Contains(applied.Blocks, block =>
             block.X == 1 && block.Y == 1 && block.Z == 1 && block.Health == maximumHealth - 5);
-        Assert.Contains(updated.Blocks, block => block.X == 2 && block.Y == 1 && block.Z == 1);
-        Assert.Equal(new long[] { 11, 12 }, updated.SpatialBlocks!.Select(block => block.InstanceId).ToArray());
-        Assert.Equal(1.5f, updated.SpatialBlocks[0].CenterX);
+        Assert.Contains(applied.Blocks, block => block.X == 2 && block.Y == 1 && block.Z == 1);
+        Assert.Equal(new long[] { 11, 12 }, applied.SpatialBlocks!.Select(block => block.InstanceId).ToArray());
+        Assert.Equal(1.5f, applied.SpatialBlocks[0].CenterX);
         Assert.Equal(4L, original.GeometryRevision);
         Assert.Equal(2, original.Blocks.Length);
         Assert.Equal(2, original.SpatialBlocks!.Length);
