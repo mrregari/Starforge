@@ -19,6 +19,7 @@ using Engine.Rendering;
 using Engine.World;
 using GameShared.Content;
 using GameShared.Networking;
+using GameShared.Security;
 using Starforge.Client;
 using Starforge.Client.Networking;
 
@@ -179,21 +180,67 @@ static unsafe void Run(string[] args)
 
     // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
     var content = ContentLoader.Load();
+    var profileStore = new PlayerProfileStore();
+    bool isLoginMenu = args.Length == 0;
     TcpGameClient? networkClient = null;
-    if (args.Length > 0)
+
+    if (!isLoginMenu)
     {
-        if (args[0] != "--connect" || args.Length is < 2 or > 3)
-            throw new ArgumentException("Использование: Starforge.Client --connect <host> [port]");
+        string? host = null;
+        int port = 7777;
+        Guid? profileId = null;
 
-        var port = 7777;
-        if (args.Length == 3 && (!int.TryParse(args[2], out port) || port is < 1 or > 65535))
-            throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--connect":
+                    if (host is not null || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException("Использование: Starforge.Client --connect <host> [port] [--profile <guid>]");
+                    host = args[++i];
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        if (!int.TryParse(args[i + 1], out port) || port is < 1 or > 65535)
+                            throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
+                        i++;
+                    }
+                    break;
 
-        // Pin первого подключения подтверждается по отпечатку из консоли сервера
-        // и затем хранится локально для этой пары host:port.
-        networkClient = TcpGameClient.ConnectAsync(args[1], port, content.Hash)
+                case "--profile":
+                    if (profileId.HasValue || i + 1 >= args.Length
+                        || !Guid.TryParse(args[++i], out Guid parsedProfileId)
+                        || parsedProfileId == Guid.Empty)
+                        throw new ArgumentException("После --profile требуется корректный GUID профиля.");
+                    profileId = parsedProfileId;
+                    break;
+
+                default:
+                    throw new ArgumentException(
+                        "Неизвестный параметр. Использование: Starforge.Client --connect <host> [port] [--profile <guid>]");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(host))
+            throw new ArgumentException("Для подключения требуется --connect <host>.");
+
+        PlayerProfile profile = profileId.HasValue
+            ? profileStore.GetProfiles().FirstOrDefault(candidate => candidate.Id == profileId.Value)
+                ?? throw new ArgumentException("Указанный локальный профиль не найден.")
+            : profileStore.GetOrCreatePrimaryProfile();
+
+        string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
+        Console.WriteLine($"Вход в профиль «{profile.Name}» ({profile.Id:D}).");
+
+        // Сервер получает открытый ключ и проверяет владение локальным закрытым ключом
+        // одноразовым challenge-response. Сам закрытый ключ никогда не передаётся.
+        networkClient = TcpGameClient.ConnectAsync(
+            host,
+            port,
+            content.Hash,
+            playerKeyPath: playerKeyPath)
             .GetAwaiter().GetResult();
     }
+
     using var activeConnection = networkClient;
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
@@ -881,8 +928,8 @@ static unsafe void Run(string[] args)
         var now = clock.Elapsed.TotalSeconds;
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
-        bool uiWantsMouse = scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse;
-        bool uiWantsKeyboard = scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureKeyboard;
+        bool uiWantsMouse = isLoginMenu || scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse;
+        bool uiWantsKeyboard = isLoginMenu || scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
@@ -904,7 +951,10 @@ static unsafe void Run(string[] args)
             window.SetInputMode(GlfwInputMode.RawMouseMotion, desiredRawMouseMotion);
         loop.Advance(deltaSeconds, step => scene.FixedUpdate((float)step));
         scene.BuildDrawList(extent.Width / (float)extent.Height, drawList);
-        ShipBuilderUi.Draw(scene, extent.Width, extent.Height);
+        if (isLoginMenu)
+            LoginMenuUi.Draw(extent.Width, extent.Height);
+        else
+            ShipBuilderUi.Draw(scene, extent.Width, extent.Height);
         ImGui.Render();
 
         device.WaitForFence(frameFence, -1);
