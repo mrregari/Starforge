@@ -147,6 +147,7 @@ public sealed class InputState
     {
         float throttle = Axis(GlfwKey.W, GlfwKey.S, GlfwKey.I, GlfwKey.K);
         float strafe = Axis(GlfwKey.D, GlfwKey.A);
+        float vertical = Axis(GlfwKey.Space, GlfwKey.LeftControl, alternateNegative: GlfwKey.RightControl);
         float roll = Axis(GlfwKey.E, GlfwKey.Q);
         float yaw;
         float pitch;
@@ -168,7 +169,7 @@ public sealed class InputState
             pitch = Axis(GlfwKey.Up, GlfwKey.Down);
         }
 
-        return new ShipControlState(throttle, pitch, yaw, roll, strafe);
+        return new ShipControlState(throttle, pitch, yaw, roll, strafe, vertical);
     }
 
     private float Axis(
