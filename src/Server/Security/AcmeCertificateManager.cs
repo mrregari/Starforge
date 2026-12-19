@@ -90,6 +90,10 @@ public sealed class AcmeCertificateManager(
             IAcmeContext acme = await CreateAcmeContextAsync(cancellationToken);
             await IssueAndInstallAsync(acme, cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch when (IsCurrentCertificateTrusted()
             && current.NotAfter.ToUniversalTime() > DateTime.UtcNow)
         {
@@ -143,8 +147,10 @@ public sealed class AcmeCertificateManager(
         }
         else
         {
-            accountKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
-            await WritePrivateFileAsync(accountKeyPath, accountKey.ToPem(), cancellationToken);
+            IKey generatedKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
+            await WritePrivateFileAsync(accountKeyPath, generatedKey.ToPem(), cancellationToken);
+            // При параллельном старте используем ключ, который действительно оказался на диске.
+            accountKey = KeyFactory.FromPem(await File.ReadAllTextAsync(accountKeyPath, cancellationToken));
         }
 
         Uri directory = _options.UseStaging
