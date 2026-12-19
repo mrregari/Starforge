@@ -184,7 +184,8 @@ public sealed class AcmeCertificateManager(
 
         try
         {
-            foreach (IAuthorizationContext authorization in await order.Authorizations(cancellationToken))
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (IAuthorizationContext authorization in await order.Authorizations())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var resource = await authorization.Resource();
