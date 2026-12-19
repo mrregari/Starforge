@@ -47,6 +47,10 @@ public readonly record struct StructureInertiaTensor(
         Vector3 y = Vector3.Transform(Vector3.UnitY, orientation);
         Vector3 z = Vector3.Transform(Vector3.UnitZ, orientation);
 
+        // Copy struct fields before the local function; C# disallows capturing struct this.
+        double ixx = Ixx, iyy = Iyy, izz = Izz;
+        double ixy = Ixy, ixz = Ixz, iyz = Iyz;
+
         double Element(int row, int column)
         {
             static double Component(Vector3 vector, int axis) => axis switch
@@ -66,8 +70,8 @@ public readonly record struct StructureInertiaTensor(
             double yz = Component(y, row) * Component(z, column)
                 + Component(z, row) * Component(y, column);
 
-            return Ixx * xx + Iyy * yy + Izz * zz
-                + Ixy * xy + Ixz * xz + Iyz * yz;
+            return ixx * xx + iyy * yy + izz * zz
+                + ixy * xy + ixz * xz + iyz * yz;
         }
 
         return new StructureInertiaTensor(
