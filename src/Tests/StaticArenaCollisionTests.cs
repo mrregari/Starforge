@@ -103,9 +103,10 @@ public sealed class StaticArenaCollisionTests
         int hullBefore = structure.Stats.TotalHealth;
         // Исключаем ShipControlSystem: тест задаёт начальную скорость напрямую,
         // чтобы проверить непрерывный collision pass на заведомо большом перемещении.
+        var collisionSystem = new StaticBoxCollisionSystem();
         var systems = new EntitySystemRunner();
         systems.Add(new KinematicMovementSystem());
-        systems.Add(new StaticBoxCollisionSystem());
+        systems.Add(collisionSystem);
 
         systems.Update(entities, 1f);
 
@@ -128,6 +129,11 @@ public sealed class StaticArenaCollisionTests
         Assert.True(
             Vector3.Dot(contactVelocity, Vector3.UnitZ) > 0f,
             $"Контактная точка должна отскакивать от стены; linear={physics.LinearVelocity}, angular={physics.AngularVelocity}, contact={contactVelocity}.");
-        Assert.True(structure.Stats.TotalHealth < hullBefore);
+        Assert.True(
+            structure.Stats.TotalHealth < hullBefore,
+            $"Impact damage was not applied: speed={collisionSystem.LastImpactClosingSpeed:0.###}, " +
+            $"energy={collisionSystem.LastImpactEnergy:0.###}, damage={collisionSystem.LastImpactDamage}, " +
+            $"target={collisionSystem.LastImpactTargetBlockId}, outcome={collisionSystem.LastImpactDamageOutcome}, " +
+            $"health={structure.Stats.TotalHealth}/{hullBefore}.");
     }
 }
