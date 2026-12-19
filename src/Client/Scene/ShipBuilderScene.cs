@@ -2504,6 +2504,39 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        if (_selectedSpatialBlocks.Count > 0)
+        {
+            long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+            bool mixedAccepted = _networkClient is not null
+                ? _networkClient.SendMoveMixedBlocks(sources, spatialIds, deltaX, deltaY, deltaZ)
+                : Ship.TryMoveMixedBlocks(sources, spatialIds, new Vector3(deltaX, deltaY, deltaZ));
+
+            if (mixedAccepted)
+            {
+                if (_networkClient is null)
+                {
+                    _selectedBlocks.Clear();
+                    foreach (var source in sources)
+                        _selectedBlocks.Add((source.X + deltaX, source.Y + deltaY, source.Z + deltaZ));
+                    _selectionAnchor = (
+                        anchorCell.X + deltaX,
+                        anchorCell.Y + deltaY,
+                        anchorCell.Z + deltaZ);
+                    PrintStats();
+                }
+                else
+                {
+                    ClearSelection();
+                }
+            }
+
+            Console.WriteLine(mixedAccepted
+                ? $"Смешанная группа перемещена gizmo: {sources.Length + spatialIds.Length} блок(ов), смещение ({deltaX}, {deltaY}, {deltaZ})."
+                : "Смешанное перемещение gizmo отклонено: проверь коллизии и связность.");
+            CancelLegacyMoveGizmo();
+            return;
+        }
+
         bool accepted;
         if (_networkClient is not null)
         {
