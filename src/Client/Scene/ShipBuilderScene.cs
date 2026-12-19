@@ -119,7 +119,8 @@ public sealed class ShipBuilderScene
     private SpatialClipboardBlock[]? _spatialClipboard;
     private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
     private Vector3 _spatialPlacementDimensions = Vector3.One;
-    private bool _spatialPlacementEnabled;
+    private bool _spatialPlacementEnabled = true;
+    private bool _matchSupportSize;
     private float _spatialMoveSnap = 0.25f;
     private bool _spatialMoveGizmoDragging;
     private BlockRotationAxis _spatialMoveGizmoAxis;
@@ -227,10 +228,11 @@ public sealed class ShipBuilderScene
     public bool HasClipboard => _clipboard is { Length: > 0 } || _spatialClipboard is { Length: > 0 };
     public int GhostPreviewCount => _ghostPreview.Count + (_spatialGhostPreview.HasValue ? 1 : 0) + _spatialGhostPreviews.Count;
     public bool GhostPreviewValid => GhostPreviewCount > 0 && _ghostPreviewValid;
-    public bool SpatialPlacementEnabled => _spatialPlacementEnabled;
+    public bool SpatialPlacementEnabled => Mode == ClientGameMode.Builder;
+    public bool MatchSupportSize => _matchSupportSize;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public bool CanUseSpatialPlacement => Mode == ClientGameMode.Builder
-        && SelectedBlock.CanResize;
+        && SelectedBlock.Buildable;
     public bool CanResizeSelectedSpatialBlock => TryGetSingleSelectedSpatialBlock(out SpatialBlock selected)
         && RegistryCanResize(selected.Block.Id);
     public float SpatialMoveSnap => _spatialMoveSnap;
@@ -361,7 +363,7 @@ public sealed class ShipBuilderScene
             return;
 
         SelectedBlock = definition;
-        _spatialPlacementEnabled = _spatialPlacementEnabled && CanUseSpatialPlacement;
+        _spatialPlacementEnabled = true;
         _spatialPlacementDimensions = Vector3.Clamp(
             _spatialPlacementDimensions,
             definition.MinimumSize,
@@ -370,19 +372,13 @@ public sealed class ShipBuilderScene
 
     public void SetSpatialPlacementEnabled(bool enabled)
     {
-        if (enabled && !CanUseSpatialPlacement)
-        {
-            Console.WriteLine("Выбранный тип блока не поддерживает произвольный размер.");
-            _spatialPlacementEnabled = false;
-            return;
-        }
-
-        _spatialPlacementEnabled = enabled;
+        _spatialPlacementEnabled = true;
         ActiveTool = ShipBuilderTool.Place;
-        Console.WriteLine(enabled
-            ? $"Свободное размещение включено: {FormatDimensions(_spatialPlacementDimensions)} м."
-            : "Свободное размещение выключено.");
+        if (!enabled)
+            Console.WriteLine("Размещение по фиксированной сетке отключено: используется точная привязка к граням.");
     }
+
+    public void SetMatchSupportSize(bool enabled) => _matchSupportSize = enabled;
 
     public bool TrySetSpatialPlacementDimensions(Vector3 dimensions)
     {
@@ -734,18 +730,7 @@ public sealed class ShipBuilderScene
             switch (ActiveTool)
             {
                 case ShipBuilderTool.Place:
-                    if (_spatialPlacementEnabled)
-                    {
-                        PlaceSpatialBlockAtCursor();
-                    }
-                    else if (_targetStructure == Ship && !IsSpatialTargetActive)
-                    {
-                        if (_networkClient is not null)
-                            _networkClient.SendPlace(_interactionRayOrigin, _interactionRayDirection, SelectedBlock.Id);
-                        else if (Ship.TryExecuteBuilderEdit(() => GameShared.Systems.BlockConnectivitySystem.TryPlace(
-                            Ship, _interactionRayOrigin, _interactionRayDirection, Reach, SelectedBlock.Id, out _)))
-                            PrintStats();
-                    }
+                    PlaceSpatialBlockAtCursor();
                     break;
 
                 case ShipBuilderTool.Select:
@@ -1411,7 +1396,10 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
         {
-            if (structure.Raycast(_interactionRayOrigin, _interactionRayDirection, Reach, out var hit)
+            // В верфи все блоки выбираются через единую точную spatial-геометрию.
+            // Legacy grid raycast остаётся только для игровых систем старых сохранений.
+            if (Mode != ClientGameMode.Builder
+                && structure.Raycast(_interactionRayOrigin, _interactionRayDirection, Reach, out var hit)
                 && (_targetStructure is null || hit.Distance < _target.Distance))
             {
                 _targetStructure = structure;
@@ -1429,7 +1417,8 @@ public sealed class ShipBuilderScene
 
     private bool IsSpatialTargetActive =>
         _spatialTargetStructure is not null
-        && (_targetStructure is null || _spatialTarget.Distance < _target.Distance);
+        && (Mode == ClientGameMode.Builder || _targetStructure is null
+            || _spatialTarget.Distance < _target.Distance);
 
     private void SelectTarget(bool selectConnectedGroup, bool addToSelection)
     {
@@ -1744,7 +1733,7 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (ActiveTool == ShipBuilderTool.Place && _spatialPlacementEnabled)
+        if (ActiveTool == ShipBuilderTool.Place)
         {
             if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
                 return;
@@ -3367,7 +3356,6 @@ public sealed class ShipBuilderScene
             ? _spatialSelectionAnchor
             : _selectedSpatialBlocks.Count > 0 ? _selectedSpatialBlocks.Min() : 0;
         return anchorId != 0
-            && !Ship.IsLegacySpatialBlock(anchorId)
             && Ship.TryGetSpatialBlock(anchorId, out anchor);
     }
 
@@ -3564,12 +3552,19 @@ public sealed class ShipBuilderScene
             outwardNormal = _target.Normal;
         }
 
+        Vector3 placementDimensions = _matchSupportSize
+            ? targetGeometry.Dimensions.Value
+            : dimensions.Value;
+        if (!SelectedBlock.AllowsSize(placementDimensions)
+            || !BlockDimensions.TryCreate(placementDimensions, out BlockDimensions finalDimensions))
+            return false;
+
         return SpatialBlockPlacementBuilder.TryCreateOnFace(
             SelectedBlock.Id,
             targetGeometry,
             hitPoint,
             outwardNormal,
-            dimensions,
+            finalDimensions,
             out placement);
     }
 
@@ -3614,8 +3609,7 @@ public sealed class ShipBuilderScene
             return false;
 
         long instanceId = _selectedSpatialBlocks.First();
-        return !Ship.IsLegacySpatialBlock(instanceId)
-            && Ship.TryGetSpatialBlock(instanceId, out block);
+        return Ship.TryGetSpatialBlock(instanceId, out block);
     }
 
     private bool RegistryCanResize(ushort blockId)
