@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Formats.Asn1;
+using System.Text;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -34,6 +36,130 @@ public static class TlsServerCertificateStore
         return Path.Combine(Path.GetFullPath(dataDirectory), "security", "server-identity.bin");
     }
 
+    public static string GetChainPath(string dataDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        return Path.Combine(Path.GetFullPath(dataDirectory), "security", "server-chain.pem");
+    }
+
+    /// <summary>Загружает существующую TLS-идентичность; allowExpired нужен только для попытки ACME-обновления.</summary>
+    public static X509Certificate2 LoadExisting(string dataDirectory, bool allowExpired = false) =>
+        Load(GetIdentityPath(dataDirectory), allowExpired);
+
+    /// <summary>Загружает публичные сертификаты из сохранённой PEM-цепочки.</summary>
+    public static X509Certificate2Collection LoadIntermediates(string dataDirectory)
+    {
+        string path = GetChainPath(dataDirectory);
+        var certificates = new X509Certificate2Collection();
+        if (File.Exists(path))
+            certificates.ImportFromPem(File.ReadAllText(path));
+        return certificates;
+    }
+
+    /// <summary>Атомарно сохраняет выданный CA сертификат и его публичную цепочку.</summary>
+    public static void SaveIssued(
+        string dataDirectory,
+        X509Certificate2 certificate,
+        string fullChainPem,
+        string expectedDomain)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fullChainPem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedDomain);
+        ValidateIssuedCertificate(certificate, expectedDomain);
+
+        var parsedChain = new X509Certificate2Collection();
+        try
+        {
+            parsedChain.ImportFromPem(fullChainPem);
+            if (parsedChain.Count < 2
+                || !CryptographicOperations.FixedTimeEquals(parsedChain[0].RawData, certificate.RawData))
+                throw new CryptographicException("ACME PEM chain must start with the issued leaf certificate and include its issuer.");
+        }
+        finally
+        {
+            foreach (X509Certificate2 chainCertificate in parsedChain)
+                chainCertificate.Dispose();
+        }
+
+        string chainPath = GetChainPath(dataDirectory);
+        string identityPath = GetIdentityPath(dataDirectory);
+        Directory.CreateDirectory(Path.GetDirectoryName(identityPath)!);
+        RestrictDirectory(Path.GetDirectoryName(identityPath)!);
+
+        // Сначала сохраняется публичная цепочка, затем leaf+private key. При сбое старый leaf
+        // остаётся на диске и продолжает работать; очередной ACME проход повторит установку.
+        PersistText(chainPath, fullChainPem);
+        Persist(identityPath, certificate, overwrite: true);
+    }
+
+    public static bool IsIssuedForDomain(X509Certificate2 certificate, string expectedDomain)
+    {
+        try
+        {
+            ValidateIssuedCertificate(certificate, expectedDomain);
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    public static void ValidateIssuedCertificate(X509Certificate2 certificate, string expectedDomain)
+    {
+        if (!certificate.HasPrivateKey)
+            throw new CryptographicException("ACME leaf certificate has no private key.");
+
+        DateTime utcNow = DateTime.UtcNow;
+        if (utcNow < certificate.NotBefore.ToUniversalTime()
+            || utcNow >= certificate.NotAfter.ToUniversalTime())
+            throw new CryptographicException("ACME leaf certificate is not currently valid.");
+
+        bool hasServerAuth = false;
+        foreach (X509Extension extension in certificate.Extensions)
+        {
+            if (extension is X509EnhancedKeyUsageExtension eku)
+            {
+                hasServerAuth = eku.EnhancedKeyUsages.Cast<Oid>().Any(static oid =>
+                    oid.Value is "1.3.6.1.5.5.7.3.1" or "2.5.29.37.0");
+                break;
+            }
+        }
+
+        if (!hasServerAuth)
+            throw new CryptographicException("ACME leaf certificate does not allow TLS server authentication.");
+
+        X509Extension? san = certificate.Extensions["2.5.29.17"];
+        if (san is null)
+            throw new CryptographicException("ACME leaf certificate has no subject alternative name.");
+
+        bool matchingDnsName = false;
+        var asnReader = new AsnReader(san.RawData, AsnEncodingRules.DER);
+        AsnReader names = asnReader.ReadSequence();
+        while (names.HasData)
+        {
+            Asn1Tag tag = names.PeekTag();
+            if (tag.TagClass == TagClass.ContextSpecific && tag.TagValue == 2)
+            {
+                string dnsName = names.ReadCharacterString(UniversalTagNumber.IA5String, tag);
+                if (dnsName.Equals(expectedDomain, StringComparison.OrdinalIgnoreCase))
+                    matchingDnsName = true;
+            }
+            else
+            {
+                names.ReadEncodedValue();
+            }
+        }
+
+        if (!matchingDnsName)
+            throw new CryptographicException($"ACME leaf certificate SAN does not contain {expectedDomain}.");
+    }
+
     /// <summary>
     /// Если задан старый PFX, переносит его в локальный формат без смены сертификата.
     /// После миграции STARFORGE_TLS_CERT_PATH/PASSWORD больше не нужны.
@@ -41,13 +167,14 @@ public static class TlsServerCertificateStore
     public static X509Certificate2 LoadOrCreate(
         string dataDirectory,
         string? legacyPfxPath = null,
-        string? legacyPfxPassword = null)
+        string? legacyPfxPassword = null,
+        bool allowExpired = false)
     {
         string identityPath = GetIdentityPath(dataDirectory);
         lock (Sync)
         {
             if (File.Exists(identityPath))
-                return Load(identityPath);
+                return Load(identityPath, allowExpired);
 
             if (!string.IsNullOrWhiteSpace(legacyPfxPassword)
                 && string.IsNullOrWhiteSpace(legacyPfxPath))
@@ -74,13 +201,13 @@ public static class TlsServerCertificateStore
             }
 
             using (sourceCertificate)
-                Persist(identityPath, sourceCertificate);
+                Persist(identityPath, sourceCertificate, overwrite: false);
 
             Console.WriteLine(migratedLegacyPfx
                 ? "Существующий TLS PFX перенесён в локальное хранилище идентичности сервера."
                 : "Создан новый самоподписанный TLS-сертификат сервера.");
 
-            return Load(identityPath);
+            return Load(identityPath, allowExpired);
         }
     }
 
@@ -116,7 +243,7 @@ public static class TlsServerCertificateStore
         return request.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(5));
     }
 
-    private static void Persist(string path, X509Certificate2 certificate)
+    private static void Persist(string path, X509Certificate2 certificate, bool overwrite)
     {
         byte[] envelope = Encode(certificate);
         string directory = Path.GetDirectoryName(path)
@@ -143,18 +270,46 @@ public static class TlsServerCertificateStore
                 stream.Flush(flushToDisk: true);
             }
 
-            try
+            if (overwrite)
             {
-                File.Move(temporaryPath, path);
+                File.Move(temporaryPath, path, overwrite: true);
             }
-            catch (IOException) when (File.Exists(path))
+            else
             {
-                // При одновременном первом запуске используется файл, созданный победившим процессом.
+                try
+                {
+                    File.Move(temporaryPath, path);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    // При одновременном первом запуске используется файл, созданный победившим процессом.
+                }
             }
         }
         finally
         {
             CryptographicOperations.ZeroMemory(envelope);
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
+    private static void PersistText(string path, string content)
+    {
+        string directory = Path.GetDirectoryName(path)
+            ?? throw new InvalidOperationException("Не удалось определить каталог TLS-цепочки.");
+        Directory.CreateDirectory(directory);
+        string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(
+                temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                writer.Write(content);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
             if (File.Exists(temporaryPath))
                 File.Delete(temporaryPath);
         }
@@ -209,7 +364,7 @@ public static class TlsServerCertificateStore
         }
     }
 
-    private static X509Certificate2 Load(string path)
+    private static X509Certificate2 Load(string path, bool allowExpired = false)
     {
         string directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException("Не удалось определить каталог TLS-идентичности.");
@@ -273,8 +428,8 @@ public static class TlsServerCertificateStore
             }
 
             DateTime utcNow = DateTime.UtcNow;
-            if (utcNow < certificate.NotBefore.ToUniversalTime()
-                || utcNow > certificate.NotAfter.ToUniversalTime())
+            if (!allowExpired && (utcNow < certificate.NotBefore.ToUniversalTime()
+                || utcNow > certificate.NotAfter.ToUniversalTime()))
             {
                 certificate.Dispose();
                 throw new CryptographicException("Сохранённый TLS-сертификат ещё не действует или уже истёк.");

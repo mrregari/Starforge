@@ -35,7 +35,8 @@ public sealed class TcpGameServer(
     PlayerIdentityRegistry identityRegistry,
     FileSectorSnapshotStore? snapshotStore = null,
     X509Certificate2? tlsCertificate = null,
-    FileBuilderRoomStore? builderRoomStore = null) : IAsyncDisposable
+    FileBuilderRoomStore? builderRoomStore = null,
+    Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 131_072;
@@ -304,7 +305,9 @@ public sealed class TcpGameServer(
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
-            if (tlsCertificate is null || !tlsCertificate.HasPrivateKey)
+            SslStreamCertificateContext? certificateContext = tlsCertificateContextProvider?.Invoke();
+            X509Certificate2? activeCertificate = certificateContext is null ? tlsCertificate : null;
+            if (certificateContext is null && (activeCertificate is null || !activeCertificate.HasPrivateKey))
             {
                 Console.WriteLine($"Отклонено подключение {client.Client.RemoteEndPoint}: TLS-сертификат сервера не настроен.");
                 return;
@@ -312,13 +315,18 @@ public sealed class TcpGameServer(
 
             client.NoDelay = true;
             tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-            await tlsStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            var authenticationOptions = new SslServerAuthenticationOptions
             {
-                ServerCertificate = tlsCertificate,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 ClientCertificateRequired = false,
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck
-            }, timeout.Token);
+            };
+            if (certificateContext is not null)
+                authenticationOptions.ServerCertificateContext = certificateContext;
+            else
+                authenticationOptions.ServerCertificate = activeCertificate;
+
+            await tlsStream.AuthenticateAsServerAsync(authenticationOptions, timeout.Token);
             Stream stream = tlsStream;
             reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)

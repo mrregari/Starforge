@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Engine\Engine.csproj" />
     <ProjectReference Include="..\GameShared\GameShared.csproj" />
+    <PackageReference Include="Certes" Version="4.1.0" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -96,6 +96,91 @@ public sealed class TlsServerCertificateStoreTests
         }
     }
 
+    [Fact]
+    public void AcmeIssuedCertificate_ReplacesLocalIdentityAndPersistsFullChain()
+    {
+        string directory = CreateTemporaryDirectory();
+        try
+        {
+            using var provider = new TlsServerCertificateProvider(directory);
+            string localPin = CertificatePin.Compute(provider.CurrentCertificate);
+            using (var issued = CreateAcmeCertificate("game.example.test"))
+            {
+                provider.InstallIssued(issued.Leaf, issued.FullChainPem, "game.example.test");
+                Assert.NotEqual(localPin, CertificatePin.Compute(provider.CurrentCertificate));
+                Assert.True(provider.CurrentCertificate.HasPrivateKey);
+                Assert.True(File.Exists(TlsServerCertificateStore.GetChainPath(directory)));
+                Assert.NotNull(provider.CurrentContext);
+            }
+
+            using var restarted = new TlsServerCertificateProvider(directory);
+            Assert.Equal(
+                CertificatePin.Compute(provider.CurrentCertificate),
+                CertificatePin.Compute(restarted.CurrentCertificate));
+            Assert.True(restarted.CurrentCertificate.HasPrivateKey);
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public void AcmeIssuedCertificate_WithWrongSan_IsRejectedWithoutReplacingIdentity()
+    {
+        string directory = CreateTemporaryDirectory();
+        try
+        {
+            using var provider = new TlsServerCertificateProvider(directory);
+            string originalPin = CertificatePin.Compute(provider.CurrentCertificate);
+            using var issued = CreateAcmeCertificate("wrong.example.test");
+
+            Assert.Throws<CryptographicException>(() =>
+                provider.InstallIssued(issued.Leaf, issued.FullChainPem, "game.example.test"));
+            Assert.Equal(originalPin, CertificatePin.Compute(provider.CurrentCertificate));
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    private static AcmeCertificateFixture CreateAcmeCertificate(string domain)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using RSA caKey = RSA.Create(2048);
+        var caRequest = new CertificateRequest(
+            "CN=Starforge Test Issuer", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        using X509Certificate2 ca = caRequest.CreateSelfSigned(now.AddDays(-1), now.AddDays(120));
+
+        using RSA leafKey = RSA.Create(2048);
+        var leafRequest = new CertificateRequest(
+            $"CN={domain}", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        var eku = new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") };
+        leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(eku, true));
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName(domain);
+        leafRequest.CertificateExtensions.Add(names.Build());
+
+        using X509Certificate2 publicLeaf = leafRequest.Create(
+            ca, now.AddMinutes(-5), now.AddDays(60), [1, 2, 3, 4, 5, 6, 7, 8]);
+        X509Certificate2 leaf = publicLeaf.CopyWithPrivateKey(leafKey);
+        string chainPem = leaf.ExportCertificatePem() + Environment.NewLine + ca.ExportCertificatePem();
+        return new AcmeCertificateFixture(leaf, chainPem);
+    }
+
+    private sealed class AcmeCertificateFixture(X509Certificate2 leaf, string fullChainPem) : IDisposable
+    {
+        public X509Certificate2 Leaf { get; } = leaf;
+        public string FullChainPem { get; } = fullChainPem;
+        public void Dispose() => Leaf.Dispose();
+    }
+
     private static X509Certificate2 CreateLegacyCertificate()
     {
         using RSA rsa = RSA.Create(2048);
