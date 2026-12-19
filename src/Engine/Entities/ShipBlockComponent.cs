@@ -43,8 +43,14 @@ public sealed class ShipBlockComponent : IComponent
         ValidateNonNegative(powerOutput, nameof(powerOutput));
 
         Vector3 direction = thrustDirection ?? -Vector3.UnitZ;
-        if (!IsFinite(direction) || direction.LengthSquared() < 1e-12f)
-            throw new ArgumentOutOfRangeException(nameof(thrustDirection), "Направление тяги должно быть конечным ненулевым вектором.");
+        float directionLengthSquared = direction.LengthSquared();
+        if (!IsFinite(direction) || !float.IsFinite(directionLengthSquared)
+            || directionLengthSquared < 1e-12f)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(thrustDirection),
+                "Направление тяги должно быть конечным ненулевым вектором без переполнения.");
+        }
 
         Shape = shape;
         MaxThrust = maxThrust;
