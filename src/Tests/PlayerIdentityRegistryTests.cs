@@ -120,6 +120,32 @@ public sealed class PlayerIdentityRegistryTests
     }
 
     [Fact]
+    public void ExpiredChallenge_IsRejected()
+    {
+        string directory = CreateTemporaryDirectory();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = key.ExportSubjectPublicKeyInfo();
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        try
+        {
+            using var registry = new TestRegistry(Path.Combine(directory, "players.json"), clock);
+            PlayerAuthenticationChallenge challenge = registry.Value.BeginChallenge(publicKey);
+            byte[] signature = Sign(key, challenge);
+            clock.Advance(TimeSpan.FromSeconds(31));
+            Assert.Throws<CryptographicException>(
+                () => registry.Value.CompleteChallenge(challenge.ChallengeId, signature));
+            Assert.False(registry.Value.TryGetPlayerId(publicKey, out _));
+            CryptographicOperations.ZeroMemory(signature);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void NonP256Key_IsRejected()
     {
         string directory = CreateTemporaryDirectory();
@@ -171,9 +197,16 @@ public sealed class PlayerIdentityRegistryTests
         return path;
     }
 
-    private sealed class TestRegistry(string path) : IDisposable
+    private sealed class TestRegistry(string path, TimeProvider? timeProvider = null) : IDisposable
     {
-        public PlayerIdentityRegistry Value { get; } = new(path);
+        public PlayerIdentityRegistry Value { get; } = new(path, timeProvider);
         public void Dispose() { }
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset initialTime) : TimeProvider
+    {
+        private DateTimeOffset _now = initialTime;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan elapsed) => _now += elapsed;
     }
 }
