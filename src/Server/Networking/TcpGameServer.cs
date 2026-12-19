@@ -1084,14 +1084,14 @@ public sealed class TcpGameServer(
                 }
                 else
                 {
-                    if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                        && physics is not null
+                    if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? initialPhysics)
+                        && initialPhysics is not null
                         && sender.HasSuspendedMotion)
                     {
                         // Снимок публикации должен содержать те скорости, с которыми корабль
                         // вернётся в Gameplay, а не нулевую скорость режима Builder.
-                        physics.LinearVelocity = sender.SuspendedLinearVelocity;
-                        physics.AngularVelocity = sender.SuspendedAngularVelocity;
+                        initialPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                        initialPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
                     }
 
                     if (_sectorRuntimes.PersistenceEnabled)
@@ -1101,12 +1101,12 @@ public sealed class TcpGameServer(
                             // Снимок хранит прежние скорости, но на время дисковой транзакции
                             // физика останавливается, чтобы runtime не ушёл вперёд сохранённого состояния.
                             deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
-                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                                && physics is not null
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? publicationPhysics)
+                                && publicationPhysics is not null
                                 && sender.HasSuspendedMotion)
                             {
-                                physics.LinearVelocity = Vector3.Zero;
-                                physics.AngularVelocity = Vector3.Zero;
+                                publicationPhysics.LinearVelocity = Vector3.Zero;
+                                publicationPhysics.AngularVelocity = Vector3.Zero;
                             }
                         }
                         catch (Exception exception)
@@ -1118,11 +1118,11 @@ public sealed class TcpGameServer(
                             if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
                                 throw new InvalidOperationException("Не удалось откатить публикацию после ошибки создания snapshot.", exception);
 
-                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                                && physics is not null)
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? captureRollbackPhysics)
+                                && captureRollbackPhysics is not null)
                             {
-                                physics.LinearVelocity = Vector3.Zero;
-                                physics.AngularVelocity = Vector3.Zero;
+                                captureRollbackPhysics.LinearVelocity = Vector3.Zero;
+                                captureRollbackPhysics.AngularVelocity = Vector3.Zero;
                             }
 
                             deployedShip = false;
@@ -1140,14 +1140,14 @@ public sealed class TcpGameServer(
 
             if (rejection is null && builderMode)
             {
-                if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                    && physics is not null)
+                if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? builderPhysics)
+                    && builderPhysics is not null)
                 {
-                    sender.SuspendedLinearVelocity = physics.LinearVelocity;
-                    sender.SuspendedAngularVelocity = physics.AngularVelocity;
+                    sender.SuspendedLinearVelocity = builderPhysics.LinearVelocity;
+                    sender.SuspendedAngularVelocity = builderPhysics.AngularVelocity;
                     sender.HasSuspendedMotion = true;
-                    physics.LinearVelocity = Vector3.Zero;
-                    physics.AngularVelocity = Vector3.Zero;
+                    builderPhysics.LinearVelocity = Vector3.Zero;
+                    builderPhysics.AngularVelocity = Vector3.Zero;
                 }
 
                 sender.IsBuilderMode = true;
@@ -1183,11 +1183,11 @@ public sealed class TcpGameServer(
 
                     if (sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
                         && ship is not null
-                        && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                        && physics is not null)
+                        && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? saveRollbackPhysics)
+                        && saveRollbackPhysics is not null)
                     {
-                        physics.LinearVelocity = Vector3.Zero;
-                        physics.AngularVelocity = Vector3.Zero;
+                        saveRollbackPhysics.LinearVelocity = Vector3.Zero;
+                        saveRollbackPhysics.AngularVelocity = Vector3.Zero;
                     }
 
                     sender.IsBuilderMode = true;
@@ -1219,12 +1219,12 @@ public sealed class TcpGameServer(
                     throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
                 }
 
-                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
-                    && physics is not null
+                if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? completedPublicationPhysics)
+                    && completedPublicationPhysics is not null
                     && sender.HasSuspendedMotion)
                 {
-                    physics.LinearVelocity = sender.SuspendedLinearVelocity;
-                    physics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    completedPublicationPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                    completedPublicationPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
                 }
 
                 sender.HasSuspendedMotion = false;
