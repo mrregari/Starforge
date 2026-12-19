@@ -507,6 +507,9 @@ public sealed class BlockStructureSpatialTests
         var legacyCell = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
         Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
 
+        Assert.True(structure.CanMoveMixedBlocks([legacyCell], spatialIds, Vector3.UnitX));
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock beforePreview));
+        Assert.Equal(new Vector3(0f, 1f, 0f), beforePreview.Geometry.Center);
         Assert.True(structure.TryMoveMixedBlocks(
             [legacyCell],
             spatialIds,
@@ -566,6 +569,10 @@ public sealed class BlockStructureSpatialTests
         var legacyPivot = (X: structure.Core.X, Y: structure.Core.Y + 2, Z: structure.Core.Z);
         Assert.True(structure.PlaceBlockAt(legacyPivot.X, legacyPivot.Y, legacyPivot.Z, "hull"));
 
+        Assert.True(structure.CanRotateMixedBlocks(
+            [legacyPivot], spatialIds, legacyPivot, BlockRotationAxis.Y, 1));
+        Assert.True(structure.TryGetSpatialBlock(spatialIds[0], out SpatialBlock beforePreview));
+        Assert.Equal(Quaternion.Identity, beforePreview.Geometry.Orientation);
         Assert.True(structure.TryRotateMixedBlocks(
             [legacyPivot],
             spatialIds,
