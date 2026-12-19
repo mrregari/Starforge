@@ -103,7 +103,7 @@ public sealed class ConvexBlockShape
                 Vector3 third = _vertices[face.VertexIndices[i + 1]] * size;
 
                 // Signed volume of tetrahedron (origin, first, second, third).
-                double tetraVolume = Dot(first, Cross(second, third)) / 6d;
+                double tetraVolume = TripleProduct(first, second, third) / 6d;
                 if (Math.Abs(tetraVolume) < 1e-14d)
                     continue;
 
@@ -472,13 +472,10 @@ public sealed class ConvexBlockShape
         return IsFinite(point);
     }
 
-    private static double Dot(Vector3 first, Vector3 second) =>
-        (double)first.X * second.X + (double)first.Y * second.Y + (double)first.Z * second.Z;
-
-    private static (double X, double Y, double Z) Cross(Vector3 first, Vector3 second) =>
-        ((double)first.Y * second.Z - (double)first.Z * second.Y,
-         (double)first.Z * second.X - (double)first.X * second.Z,
-         (double)first.X * second.Y - (double)first.Y * second.X);
+    private static double TripleProduct(Vector3 first, Vector3 second, Vector3 third) =>
+        (double)first.X * ((double)second.Y * third.Z - (double)second.Z * third.Y)
+        + (double)first.Y * ((double)second.Z * third.X - (double)second.X * third.Z)
+        + (double)first.Z * ((double)second.X * third.Y - (double)second.Y * third.X);
 
     private static double Square(double value) => value * value;
 
