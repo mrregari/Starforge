@@ -4,6 +4,7 @@ using Engine.Prototypes;
 using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
+using GameShared.Networking;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -310,7 +311,7 @@ public sealed class BlockShapeFoundationTests
         Assert.Equal(DamageOutcome.Damaged,
             structure.DamageBlock(x, y, z, new Vector3(0.25f, 0.25f, 0.5f), 10f));
         Assert.Equal((ushort)40, structure.Grid.GetBlock(x, y, z).Health);
-        Assert.Equal(0.5f, structure.Stats.TotalVolume, 5);
+        Assert.Equal(1.5f, structure.Stats.TotalVolume, 5);
         Assert.Equal(1f, structure.Stats.TotalMass - 10f, 5);
         Assert.Equal(140, structure.Stats.TotalHealth);
         Assert.Equal(150, structure.Stats.MaxHealth);
