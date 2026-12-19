@@ -148,6 +148,52 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
+    public async Task SectorRuntimeManager_AdvancesTimestampForSameMillisecondSave()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        var store = new FileSectorSnapshotStore(directory, key);
+        CryptographicOperations.ZeroMemory(key);
+
+        try
+        {
+            var manager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            Entity ship = runtime.Entities.Spawn("ship_scout");
+            ship.SetComponent(new SectorComponent(runtime.Id));
+            runtime.Sectors.Register(ship, runtime.Id);
+
+            SectorSnapshot first = SectorSnapshotService.Capture(runtime);
+            await manager.SaveSnapshotsAsync([first]);
+
+            var expectedPosition = new Vector3(25f, -7f, 13f);
+            ship.GetComponent<TransformComponent>().Position = expectedPosition;
+            SectorSnapshot second = SectorSnapshotService.Capture(runtime) with
+            {
+                SavedAtUtc = first.SavedAtUtc
+            };
+
+            await manager.SaveSnapshotsAsync([second]);
+
+            SectorSnapshot? loaded = await store.LoadAsync(runtime.Id);
+            Assert.NotNull(loaded);
+            Assert.True(loaded.SavedAtUtc > first.SavedAtUtc);
+            Assert.Equal(
+                Vector3Snapshot.From(expectedPosition),
+                Assert.Single(loaded.Entities).Transform!.Position);
+            Assert.Equal(loaded.SavedAtUtc, runtime.LastSavedAtUtc);
+        }
+        finally
+        {
+            store.Dispose();
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task EncryptedSnapshotStore_DoesNotOverwriteNewerSnapshotWithOlderState()
     {
         var (runtime, _, _) = CreateRuntimeWithShip();
