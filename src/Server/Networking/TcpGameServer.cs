@@ -586,8 +586,23 @@ public sealed class TcpGameServer(
                     break;
 
                 string? messageType = typeElement.GetString();
-                if (messageType is null || !connection.TryConsumeInboundBudget(messageType))
+                if (messageType is null)
+                    break;
+                if (!connection.TryConsumeInboundBudget(messageType))
+                {
+                    if (messageType != NetworkMessageTypes.ShipInput
+                        && document.RootElement.TryGetProperty("requestId", out JsonElement limitedRequestId)
+                        && limitedRequestId.TryGetInt64(out long requestId)
+                        && requestId > 0)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: requestId,
+                            Accepted: false,
+                            Message: "Превышен лимит частоты команд; попробуйте позже."), serverToken);
+                    }
                     continue;
+                }
 
                 if (messageType == NetworkMessageTypes.ChangeMode)
                 {
@@ -2921,8 +2936,15 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        public ValueTask SendAsync(ServerMessage message, CancellationToken cancellationToken) =>
-            _outgoing.Writer.WriteAsync(message, cancellationToken);
+        public ValueTask SendAsync(ServerMessage message, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_outgoing.Writer.TryWrite(message))
+                return ValueTask.CompletedTask;
+
+            return ValueTask.FromException(
+                new IOException("Очередь исходящих сообщений клиента переполнена; сессия будет закрыта."));
+        }
 
         public bool TryQueueSend(ServerMessage message) =>
             _outgoing.Writer.TryWrite(message);
@@ -2934,7 +2956,7 @@ public sealed class TcpGameServer(
                 await foreach (ServerMessage message in _outgoing.Reader.ReadAllAsync(cancellationToken))
                 {
                     string json = JsonSerializer.Serialize(message, JsonOptions);
-                    await _writer.WriteLineAsync(json);
+                    await _writer.WriteLineAsync(json.AsMemory(), cancellationToken);
                     await _writer.FlushAsync(cancellationToken);
                 }
             }
