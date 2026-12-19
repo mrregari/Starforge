@@ -938,25 +938,43 @@ public sealed class TcpGameServer(
                         // остановится посередине операции, owner lookup выберет новую локацию.
                         if (_sectorRuntimes.PersistenceEnabled)
                         {
-                            DateTimeOffset transferTime = DateTimeOffset.UtcNow;
-                            if (sourceRuntime.LastSavedAtUtc >= transferTime)
-                                transferTime = sourceRuntime.LastSavedAtUtc;
-                            if (targetRuntime.LastSavedAtUtc >= transferTime)
-                                transferTime = targetRuntime.LastSavedAtUtc;
-                            transferTime = transferTime.AddMilliseconds(2);
+                            try
+                            {
+                                DateTimeOffset transferTime = DateTimeOffset.UtcNow;
+                                if (sourceRuntime.LastSavedAtUtc >= transferTime)
+                                    transferTime = sourceRuntime.LastSavedAtUtc;
+                                if (targetRuntime.LastSavedAtUtc >= transferTime)
+                                    transferTime = targetRuntime.LastSavedAtUtc;
+                                transferTime = transferTime.AddMilliseconds(2);
 
-                            sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime!) with
+                                sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime) with
+                                {
+                                    SavedAtUtc = transferTime
+                                };
+                                targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime) with
+                                {
+                                    SavedAtUtc = transferTime.AddMilliseconds(1)
+                                };
+                            }
+                            catch (Exception exception)
                             {
-                                SavedAtUtc = transferTime
-                            };
-                            targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime!) with
-                            {
-                                SavedAtUtc = transferTime.AddMilliseconds(1)
-                            };
+                                if (!targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, ship.Id))
+                                    throw new InvalidOperationException("Не удалось откатить переход после ошибки создания секторного snapshot.", exception);
+
+                                targetRuntime.Sectors.RemoveEntity(ship.Id);
+                                sourceRuntime.Sectors.Register(ship, sourceRuntime.Id);
+                                _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
+                                sender.Runtime = sourceRuntime;
+                                rejection = "Гиперпрыжок отменён: целевое состояние нельзя безопасно сохранить.";
+                                Console.WriteLine($"Не удалось создать снимки секторов при переходе игрока {sender.PlayerId}: {exception}");
+                            }
                         }
 
-                        // Локальный Transform, скорость, компоненты и EntityId сохраняются.
-                        snapshot = CreateEntitySnapshot(sender, targetRuntime.Sectors);
+                        if (rejection is null)
+                        {
+                            // Локальный Transform, скорость, компоненты и EntityId сохраняются.
+                            snapshot = CreateEntitySnapshot(sender, targetRuntime.Sectors);
+                        }
                     }
                 }
             }
