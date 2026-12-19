@@ -318,6 +318,122 @@ public partial class BlockStructure : SceneObject
         && CanReplaceSpatialGeometry(replacements)
         && TryReplaceSpatialBlocks(replacements);
 
+    /// <summary>
+    /// Атомарно перемещает смешанную группу legacy-ячеек и свободных OBB-блоков.
+    /// Legacy-сетка принимает только целочисленное смещение; OBB получает тот же вектор в метрах.
+    /// Геометрия и связность проверяются после преобразования обеих частей, а не между ними.
+    /// </summary>
+    public bool TryMoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        Vector3 offset)
+    {
+        ArgumentNullException.ThrowIfNull(legacySources);
+        ArgumentNullException.ThrowIfNull(spatialInstanceIds);
+        if (legacySources.Count == 0 || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > MaximumBatchPlacementCount
+            || !IsFiniteVector(offset))
+            return false;
+
+        int deltaX = (int)MathF.Round(offset.X);
+        int deltaY = (int)MathF.Round(offset.Y);
+        int deltaZ = (int)MathF.Round(offset.Z);
+        if ((deltaX == 0 && deltaY == 0 && deltaZ == 0)
+            || Vector3.DistanceSquared(offset, new Vector3(deltaX, deltaY, deltaZ)) > 1e-8f)
+            return false;
+
+        return TryExecuteBuilderEdit(() =>
+        {
+            if (IsDestroyed)
+                return false;
+
+            var sourceSet = new HashSet<(int X, int Y, int Z)>();
+            var destinationSet = new HashSet<(int X, int Y, int Z)>();
+            var moves = new List<(
+                int SourceX, int SourceY, int SourceZ,
+                int DestinationX, int DestinationY, int DestinationZ,
+                int SourceIndex, int DestinationIndex,
+                Block Block, ParameterSet? Parameters, AdaptiveVoxelBlock? Adaptive)>(legacySources.Count);
+
+            foreach (var source in legacySources)
+            {
+                if (!Grid.IsInside(source.X, source.Y, source.Z)
+                    || source == Core
+                    || !sourceSet.Add(source))
+                    return false;
+
+                Block block = Grid.GetBlock(source.X, source.Y, source.Z);
+                int targetX = source.X + deltaX;
+                int targetY = source.Y + deltaY;
+                int targetZ = source.Z + deltaZ;
+                if (block.IsAir || !Grid.IsInside(targetX, targetY, targetZ)
+                    || !destinationSet.Add((targetX, targetY, targetZ)))
+                    return false;
+
+                int sourceIndex = Index(source.X, source.Y, source.Z);
+                int destinationIndex = Index(targetX, targetY, targetZ);
+                _blockParameters.TryGetValue(sourceIndex, out ParameterSet? parameters);
+                _adaptiveBlocks.TryGetValue(sourceIndex, out AdaptiveVoxelBlock? adaptive);
+                moves.Add((
+                    source.X, source.Y, source.Z,
+                    targetX, targetY, targetZ,
+                    sourceIndex, destinationIndex,
+                    block, parameters, adaptive));
+            }
+
+            foreach (var destination in destinationSet)
+            {
+                if (!Grid.GetBlock(destination.X, destination.Y, destination.Z).IsAir
+                    && !sourceSet.Contains(destination))
+                    return false;
+            }
+
+            var uniqueSpatialIds = new HashSet<long>();
+            foreach (long instanceId in spatialInstanceIds)
+            {
+                if (instanceId <= 0 || !uniqueSpatialIds.Add(instanceId)
+                    || _legacySpatialIds.Contains(instanceId)
+                    || !_spatialWorld.TryGet(instanceId, out _))
+                    return false;
+            }
+
+            if (!TryBuildSpatialTransform(
+                spatialInstanceIds,
+                block => new BlockInstanceGeometry(
+                    block.Geometry.Center + offset,
+                    block.Geometry.Dimensions,
+                    block.Geometry.Orientation),
+                offset,
+                out SpatialBlock[] spatialReplacements))
+                return false;
+
+            // Сначала меняем grid без промежуточной проверки связности: OBB-часть
+            // ещё находится на старом месте. Полная проверка будет выполнена ниже
+            // после обновления обеих частей одной транзакции.
+            foreach (var move in moves)
+            {
+                Grid.RemoveBlock(move.SourceX, move.SourceY, move.SourceZ);
+                _blockParameters.Remove(move.SourceIndex);
+                _adaptiveBlocks.Remove(move.SourceIndex);
+            }
+
+            foreach (var move in moves)
+            {
+                Grid.SetBlock(move.DestinationX, move.DestinationY, move.DestinationZ, move.Block);
+                if (move.Parameters is not null)
+                    _blockParameters[move.DestinationIndex] = move.Parameters;
+                if (move.Adaptive is not null)
+                    _adaptiveBlocks[move.DestinationIndex] = move.Adaptive;
+            }
+
+            if (!TryReplaceSpatialBlocks(spatialReplacements))
+                return false;
+
+            Recalculate();
+            return !IsDestroyed && Stats.DisconnectedCount == 0;
+        });
+    }
+
     /// <summary>Проверяет поворот выбранной группы вокруг точки в локальных координатах корабля кратно 90°.</summary>
     public bool CanRotateSpatialBlocks(
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
