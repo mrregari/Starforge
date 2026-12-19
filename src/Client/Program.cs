@@ -16,6 +16,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using Engine;
 using Engine.Rendering;
+using Engine.World;
 using GameShared.Content;
 using GameShared.Networking;
 using Starforge.Client;
@@ -248,7 +249,7 @@ static unsafe void Run(string[] args)
     var adaptiveGpuMeshes = new Dictionary<int, (VkBuffer VertexBuffer, VmaAllocation VertexAllocation, VkBuffer IndexBuffer, VmaAllocation IndexAllocation, int IndexCount, long Revision)>();
     void UpdateAdaptiveGpuMesh(int meshId)
     {
-        Mesh? mesh = scene.GetAdaptiveMesh(meshId, out long revision);
+        Mesh? mesh = scene.GetMesh(meshId, out long revision);
         if (adaptiveGpuMeshes.TryGetValue(meshId, out var current) && current.Revision == revision) return;
         if (adaptiveGpuMeshes.Remove(meshId, out current))
         {
@@ -525,12 +526,13 @@ static unsafe void Run(string[] args)
             layout(location = 0) in vec3 position;
             layout(location = 1) in vec3 normal;
 
-            // Один и тот же блок push constants объявлен в обоих шейдерах (96 байт).
+            // Push block: mat4 + color + light + inverse model scale (112 bytes).
             layout(push_constant) uniform Push
             {
-                mat4 mvp;       // Model * View * Projection
+                mat4 mvp;
                 vec4 color;
-                vec4 lightTint; // xyz: направление на свет в системе объекта, w: подсветка
+                vec4 lightTint;
+                vec4 normalScale; // xyz: inverse scale for correct non-uniformly scaled face normals
             } pc;
 
             layout(location = 0) out vec3 vNormal;
@@ -538,7 +540,7 @@ static unsafe void Run(string[] args)
             void main()
             {
                 gl_Position = pc.mvp * vec4(position, 1.0);
-                vNormal = normal;
+                vNormal = normal * pc.normalScale.xyz;
             }
             """u8,
                     ShaderKind.VertexShader
@@ -554,6 +556,7 @@ static unsafe void Run(string[] args)
                 mat4 mvp;
                 vec4 color;
                 vec4 lightTint;
+                vec4 normalScale;
             } pc;
 
             layout(location = 0) in vec3 vNormal;
@@ -910,6 +913,11 @@ static unsafe void Run(string[] args)
         device.WaitForFence(frameFence, -1);
         UpdateAdaptiveGpuMesh(1);
         UpdateAdaptiveGpuMesh(2);
+        foreach (BlockShapeKind shapeKind in Enum.GetValues<BlockShapeKind>())
+        {
+            if (shapeKind != BlockShapeKind.Box)
+                UpdateAdaptiveGpuMesh(ConvexBlockMeshBuilder.GetMeshId(shapeKind));
+        }
 
         // При ErrorOutOfDateKHR не сбрасываем fence: submit для такого кадра не состоится.
         int imageIndex;
@@ -1001,7 +1009,7 @@ static unsafe void Run(string[] args)
         int boundMeshId = -1;
         foreach (var item in drawList)
         {
-            bool isGhost = item.MeshId == -1;
+            bool isGhost = item.MeshId < 0;
             if (isGhost != ghostPipelineBound)
             {
                 commandBuffer.BindPipeline(
@@ -1011,7 +1019,7 @@ static unsafe void Run(string[] args)
                 boundMeshId = -1;
             }
 
-            int meshId = isGhost ? 0 : item.MeshId;
+            int meshId = isGhost ? -item.MeshId - 1 : item.MeshId;
             int drawIndexCount;
             if (meshId == 0)
             {

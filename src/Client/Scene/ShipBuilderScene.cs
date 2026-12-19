@@ -38,20 +38,26 @@ public enum ShipBuilderTool
 }
 
 /// <summary>
-/// Данные одного вызова отрисовки. Передаются шейдеру через push constants, размер ровно 96 байт.
+/// Данные одного вызова отрисовки. Передаются шейдеру через push constants.
+/// NormalScale — inverse scale модели для корректного inverse-transpose преобразования нормалей.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct DrawItem
 {
-    /// <summary>Model * View * Projection (порядок для векторов-строк, как в System.Numerics).</summary>
     public Matrix4x4 Mvp;
-
-    /// <summary>Цвет объекта (RGBA).</summary>
     public Vector4 Color;
-
-    /// <summary>XYZ: направление на свет в системе координат объекта. W: сила подсветки от 0 до 1.</summary>
     public Vector4 LightTint;
+    public Vector4 NormalScale;
     public int MeshId;
+
+    public DrawItem()
+    {
+        Mvp = default;
+        Color = default;
+        LightTint = default;
+        NormalScale = Vector4.One;
+        MeshId = 0;
+    }
 }
 
 /// <summary>
@@ -91,6 +97,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private readonly Dictionary<long, long> _remoteShipSnapshotRequests = [];
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
+    private readonly Dictionary<int, Mesh> _convexMeshCache = [];
     private ShipControlState? _lastSentShipInput;
     private ClientGameMode? _pendingModeChange;
 
@@ -444,11 +451,31 @@ public sealed class ShipBuilderScene
 
     public int CubeIndexCount => _cube.IndexCount;
 
-    public Mesh? GetAdaptiveMesh(int meshId, out long revision)
+    public Mesh? GetMesh(int meshId, out long revision)
     {
-        BlockStructure structure = meshId switch { 1 => Ship, 2 => Drone, _ => throw new ArgumentOutOfRangeException(nameof(meshId)) };
+        if (ConvexBlockMeshBuilder.TryGetShapeForMeshId(meshId, out BlockShapeKind shapeKind))
+        {
+            revision = 0;
+            if (!_convexMeshCache.TryGetValue(meshId, out Mesh? convexMesh))
+            {
+                convexMesh = ConvexBlockMeshBuilder.Build(shapeKind);
+                _convexMeshCache.Add(meshId, convexMesh);
+            }
+            return convexMesh;
+        }
+
+        BlockStructure structure = meshId switch
+        {
+            1 => Ship,
+            2 => Drone,
+            _ => throw new ArgumentOutOfRangeException(nameof(meshId))
+        };
         revision = structure.GeometryRevision;
-        if (_adaptiveMeshCache.TryGetValue(meshId, out var cached) && ReferenceEquals(cached.Structure, structure) && cached.Revision == revision) return cached.Mesh;
+        if (_adaptiveMeshCache.TryGetValue(meshId, out var cached)
+            && ReferenceEquals(cached.Structure, structure)
+            && cached.Revision == revision)
+            return cached.Mesh;
+
         Mesh? mesh = AdaptiveVoxelMeshBuilder.BuildStructure(structure);
         _adaptiveMeshCache[meshId] = (structure, revision, mesh);
         return mesh;
@@ -1150,8 +1177,10 @@ public sealed class ShipBuilderScene
 
             if (_remoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? remoteShip))
             {
+                Quaternion remoteRotation = state.Rotation.ToQuaternion();
+                Vector3 remoteLight = Vector3.Transform(LightDirection, Quaternion.Inverse(remoteRotation));
                 Matrix4x4 remoteTransform = Matrix4x4.CreateScale(state.Scale.ToVector3())
-                    * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
+                    * Matrix4x4.CreateFromQuaternion(remoteRotation)
                     * Matrix4x4.CreateTranslation(state.Position.ToVector3());
 
                 foreach (BlockState block in remoteShip.Blocks)
@@ -1160,7 +1189,8 @@ public sealed class ShipBuilderScene
                     if (definition is null)
                         continue;
 
-                    float health = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
+                    float health = Math.Clamp(
+                        block.Health / (float)definition.GetMaximumHealth(BlockDimensions.Unit), 0f, 1f);
                     Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
                     Vector3 localPosition = new(
                         block.X + 0.5f - remoteShip.SizeX * 0.5f,
@@ -1171,7 +1201,9 @@ public sealed class ShipBuilderScene
                     {
                         Mvp = remoteModel * viewProjection,
                         Color = new Vector4(remoteColor, 1f),
-                        LightTint = new Vector4(LightDirection, 0.25f),
+                        LightTint = new Vector4(remoteLight, 0.25f),
+                        NormalScale = Vector4.One,
+                        MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
                     });
                 }
 
@@ -1184,24 +1216,22 @@ public sealed class ShipBuilderScene
                     if (definition is null)
                         continue;
 
-                    double maximumHealth = Math.Clamp(
-                        Math.Round(
-                            definition.MaxHealth * spatial.Geometry.Dimensions.Volume,
-                            MidpointRounding.AwayFromZero),
-                        1d,
-                        ushort.MaxValue);
-                    float health = Math.Clamp((float)(spatial.Block.Health / maximumHealth), 0f, 1f);
-                    Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
                     BlockInstanceGeometry geometry = spatial.Geometry;
+                    float health = Math.Clamp(
+                        spatial.Block.Health / (float)definition.GetMaximumHealth(geometry.Dimensions), 0f, 1f);
+                    Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
                     Matrix4x4 remoteModel = Matrix4x4.CreateScale(geometry.Dimensions.Value)
                         * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
                         * Matrix4x4.CreateTranslation(geometry.Center)
                         * remoteTransform;
+                    Vector3 blockLight = Vector3.Transform(remoteLight, Quaternion.Inverse(geometry.Orientation));
                     items.Add(new DrawItem
                     {
                         Mvp = remoteModel * viewProjection,
                         Color = new Vector4(remoteColor, 1f),
-                        LightTint = new Vector4(LightDirection, 0.25f),
+                        LightTint = new Vector4(blockLight, 0.25f),
+                        NormalScale = GetInverseScale(geometry.Dimensions.Value),
+                        MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
                     });
                 }
 
@@ -1269,9 +1299,10 @@ public sealed class ShipBuilderScene
             var definition = _registry.Find(block.Id);
             if (definition is null) continue;
             if (structure.TryGetAdaptiveBlock(x, y, z, out _)) continue;
-            if (IsFullyEnclosed(structure, x, y, z)) continue;
+            if (definition.Shape == BlockShapeKind.Box && IsFullyEnclosed(structure, x, y, z)) continue;
 
-            float healthFraction = Math.Clamp(block.Health / (float)definition.MaxHealth, 0f, 1f);
+            float healthFraction = Math.Clamp(
+                block.Health / (float)definition.GetMaximumHealth(BlockDimensions.Unit), 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
 
             // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
@@ -1288,6 +1319,8 @@ public sealed class ShipBuilderScene
                 Mvp = model * viewProjection,
                 Color = new Vector4(blockColor, 1f),
                 LightTint = new Vector4(lightInStructure, tint),
+                NormalScale = Vector4.One,
+                MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
             });
         }
 
@@ -1303,12 +1336,9 @@ public sealed class ShipBuilderScene
                 continue;
 
             Vector3 dimensions = spatialBlock.Geometry.Dimensions.Value;
-            double volume = spatialBlock.Geometry.Dimensions.Volume;
-            float maximumHealth = (float)Math.Clamp(
-                Math.Round(definition.MaxHealth * volume, MidpointRounding.AwayFromZero),
-                1d,
-                ushort.MaxValue);
-            float healthFraction = Math.Clamp(spatialBlock.Block.Health / maximumHealth, 0f, 1f);
+            float healthFraction = Math.Clamp(
+                spatialBlock.Block.Health / (float)definition.GetMaximumHealth(spatialBlock.Geometry.Dimensions),
+                0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
             bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
             bool targeted = IsSpatialTargetActive && structure == _spatialTargetStructure
@@ -1331,16 +1361,21 @@ public sealed class ShipBuilderScene
                 Mvp = model * viewProjection,
                 Color = new Vector4(blockColor, 1f),
                 LightTint = new Vector4(blockLight, tint),
+                NormalScale = GetInverseScale(dimensions),
+                MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
             });
         }
 
         int meshId = structure == Ship ? 1 : structure == Drone ? 2 : 0;
-        if (meshId != 0 && GetAdaptiveMesh(meshId, out _) is not null)
+        if (meshId != 0 && GetMesh(meshId, out _) is not null)
         {
             var gridOrigin = Matrix4x4.CreateTranslation(-grid.SizeX * 0.5f, -grid.SizeY * 0.5f, -grid.SizeZ * 0.5f);
             items.Add(new DrawItem { Mvp = gridOrigin * structureMatrix * viewProjection, Color = new Vector4(0.62f, 0.66f, 0.72f, 1f), LightTint = new Vector4(lightInStructure, 0.08f), MeshId = meshId });
         }
     }
+
+    private static Vector4 GetInverseScale(Vector3 dimensions) =>
+        new(1f / dimensions.X, 1f / dimensions.Y, 1f / dimensions.Z, 0f);
 
     private static bool IsFullyEnclosed(BlockStructure structure, int x, int y, int z)
     {
@@ -2006,6 +2041,9 @@ public sealed class ShipBuilderScene
         Matrix4x4 structureMatrix = Ship.WorldMatrix;
         foreach (var ghost in _ghostPreview)
         {
+            BlockDefinition? definition = _registry.Find(ghost.BlockId);
+            if (definition is null)
+                continue;
             Matrix4x4 model = Matrix4x4.CreateTranslation(Ship.CellToLocal(ghost.X, ghost.Y, ghost.Z))
                 * structureMatrix;
             items.Add(new DrawItem
@@ -2013,7 +2051,8 @@ public sealed class ShipBuilderScene
                 Mvp = model * viewProjection,
                 Color = new Vector4(color, 0.34f),
                 LightTint = new Vector4(LightDirection, 0.12f),
-                MeshId = -1,
+                NormalScale = Vector4.One,
+                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(definition.Shape, ghost: true),
             });
         }
     }
@@ -2026,17 +2065,24 @@ public sealed class ShipBuilderScene
 
         void Add(SpatialBlockPlacement placement)
         {
+            BlockDefinition? definition = _registry.Find(placement.BlockId);
+            if (definition is null)
+                return;
             BlockInstanceGeometry geometry = placement.Geometry;
             Matrix4x4 model = Matrix4x4.CreateScale(geometry.Dimensions.Value)
                 * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
                 * Matrix4x4.CreateTranslation(geometry.Center)
                 * Ship.WorldMatrix;
+            Vector3 blockLight = Vector3.Transform(
+                LightDirection,
+                Quaternion.Inverse(geometry.Orientation));
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
                 Color = new Vector4(color, 0.34f),
-                LightTint = new Vector4(LightDirection, 0.12f),
-                MeshId = -1,
+                LightTint = new Vector4(blockLight, 0.12f),
+                NormalScale = GetInverseScale(geometry.Dimensions.Value),
+                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(definition.Shape, ghost: true),
             });
         }
 
@@ -2219,8 +2265,10 @@ public sealed class ShipBuilderScene
             {
                 Mvp = model * viewProjection,
                 Color = new Vector4(Vector3.Lerp(definition.Color, previewColor, 0.78f), 0.38f),
-                LightTint = new Vector4(LightDirection, 0.12f),
-                MeshId = -1,
+                LightTint = new Vector4(
+                    Vector3.Transform(LightDirection, Quaternion.Inverse(orientation)), 0.12f),
+                NormalScale = GetInverseScale(block.Geometry.Dimensions.Value),
+                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(definition.Shape, ghost: true),
             });
         }
     }
