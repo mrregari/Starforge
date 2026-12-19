@@ -34,7 +34,6 @@ public sealed class ShipControlSystem : IEntitySystem
 
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
-            float maximumThrust = MaximumThrust;
             float maximumTorque = MaximumTorque;
             ShipStructureComponent? shipStructure = null;
             if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? attachedStructure)
@@ -42,7 +41,6 @@ public sealed class ShipControlSystem : IEntitySystem
             {
                 shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
-                maximumThrust = propulsion.AvailableThrust;
                 maximumTorque = propulsion.AvailableManeuveringTorque;
 
                 float structureMass = shipStructure.Structure.Stats.TotalMass;
@@ -52,19 +50,17 @@ public sealed class ShipControlSystem : IEntitySystem
 
             ShipControlState input = control.Input;
 
-            // W/S задают продольную тягу вдоль локальной оси Z,
-            // A/D — боковую тягу вдоль локальной оси X.
-            // Нормализация не позволяет диагональному движению получить больше мощности.
-            Vector2 translationInput = new(input.Strafe, input.Throttle);
-            float inputLengthSquared = translationInput.LengthSquared();
+            // W/S запрашивают продольную силу, A/D — боковую.
+            // Корабль получает только ту проекцию, которую реально способны создать
+            // установленные двигатели с учётом их направления и доступной энергии.
+            Vector3 requestedLocalThrust = new(input.Strafe, 0f, -input.Throttle);
+            float inputLengthSquared = requestedLocalThrust.LengthSquared();
             if (inputLengthSquared > 1f)
-                translationInput /= MathF.Sqrt(inputLengthSquared);
+                requestedLocalThrust /= MathF.Sqrt(inputLengthSquared);
 
-            float accelerationMagnitude = maximumThrust / physics.Mass;
-            Vector3 localAcceleration = new(
-                translationInput.X * accelerationMagnitude,
-                0f,
-                -translationInput.Y * accelerationMagnitude);
+            Vector3 localAcceleration = shipStructure is not null
+                ? shipStructure.GetAvailableThrust(requestedLocalThrust) / physics.Mass
+                : requestedLocalThrust * (MaximumThrust / physics.Mass);
             Vector3 acceleration = Vector3.Transform(localAcceleration, transform.Rotation);
             Vector3 velocity = physics.LinearVelocity + acceleration * deltaSeconds;
 
