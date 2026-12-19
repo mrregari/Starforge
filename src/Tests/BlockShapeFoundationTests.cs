@@ -175,6 +175,51 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void LegacyRaycastSkipsEmptyPartOfWedgeCellAndHitsItsActualVolume()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: wedge
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  shape: "wedge"
+            """);
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        var structure = new BlockStructure("wedge-raycast", 5, 5, 5, registry);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, registry.Get("wedge").Id));
+
+        // Верхняя правая половина OBB-ячейки клина пуста: DDA не должен вернуть ложное попадание.
+        Assert.False(structure.Raycast(
+            new Vector3(1.25f, 0.25f, 1f),
+            -Vector3.UnitZ,
+            2f,
+            out _));
+
+        // Нижняя левая часть принадлежит клину: возвращается точное пересечение его верхней грани.
+        Assert.True(structure.Raycast(
+            new Vector3(0.75f, -0.25f, 1f),
+            -Vector3.UnitZ,
+            2f,
+            out BlockRaycastHit hit));
+        Assert.Equal(0.5f, hit.Distance, 4);
+        Assert.Equal(Vector3.UnitZ, hit.Normal);
+        Assert.Equal(new Vector3(0.75f, -0.25f, 0.5f), hit.Point);
+    }
+
+    [Fact]
     public void BlockStructureRejectsWedgeThatOnlyTouchesAnotherWedgeAlongAnEdge()
     {
         var prototypes = new PrototypeManager();
