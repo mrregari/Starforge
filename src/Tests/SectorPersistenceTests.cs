@@ -152,20 +152,36 @@ public sealed class SectorPersistenceTests
     {
         var (runtime, _, _) = CreateRuntimeWithShip();
         SectorSnapshot captured = SectorSnapshotService.Capture(runtime);
-        SectorSnapshot newer = captured with { SavedAtUtc = captured.SavedAtUtc.AddMinutes(2) };
-        SectorSnapshot older = captured with { SavedAtUtc = captured.SavedAtUtc.AddMinutes(-2) };
+        DateTimeOffset serializedTime =
+            DateTimeOffset.FromUnixTimeMilliseconds(captured.SavedAtUtc.ToUnixTimeMilliseconds());
+        SectorSnapshot newer = captured with
+        {
+            SavedAtUtc = serializedTime.AddTicks(2),
+            Name = "newer-sector"
+        };
+        SectorSnapshot older = captured with
+        {
+            SavedAtUtc = serializedTime.AddTicks(1),
+            Name = "older-sector"
+        };
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
 
         try
         {
-            using var store = new FileSectorSnapshotStore(directory, key);
-            await store.SaveAsync(newer);
-            await store.SaveAsync(older);
+            using (var firstProcessStore = new FileSectorSnapshotStore(directory, key))
+                await firstProcessStore.SaveAsync(newer);
 
-            SectorSnapshot? loaded = await store.LoadAsync(runtime.Id);
-            Assert.NotNull(loaded);
-            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(newer.SavedAtUtc.ToUnixTimeMilliseconds()), loaded.SavedAtUtc);
+            // A new store instance simulates process restart: precision lost by the
+            // binary timestamp must not allow an older same-millisecond snapshot to win.
+            using (var restartedStore = new FileSectorSnapshotStore(directory, key))
+            {
+                await restartedStore.SaveAsync(older);
+                SectorSnapshot? loaded = await restartedStore.LoadAsync(runtime.Id);
+                Assert.NotNull(loaded);
+                Assert.Equal("newer-sector", loaded.Name);
+                Assert.Equal(serializedTime, loaded.SavedAtUtc);
+            }
         }
         finally
         {
