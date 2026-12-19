@@ -303,12 +303,18 @@ public sealed class TcpGameClient : IDisposable
         IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, int quarterTurns) =>
         SendSpatialTransform(instanceIds, SpatialBlockTransformKind.Rotate, pivot, axis, quarterTurns);
 
+    /// <summary>Отправляет серверу произвольный угол поворота OBB-группы в радианах.</summary>
+    public bool SendRotateSpatialBlocks(
+        IReadOnlyList<long> instanceIds, Vector3 pivot, BlockRotationAxis axis, float angleRadians) =>
+        SendSpatialTransform(instanceIds, SpatialBlockTransformKind.Rotate, pivot, axis, 0, angleRadians);
+
     private bool SendSpatialTransform(
         IReadOnlyList<long> instanceIds,
         SpatialBlockTransformKind operation,
         Vector3 vector,
         BlockRotationAxis axis,
-        int quarterTurns)
+        int quarterTurns,
+        float angleRadians = 0f)
     {
         if (_shutdown.IsCancellationRequested || instanceIds is null
             || instanceIds.Count == 0
@@ -324,7 +330,8 @@ public sealed class TcpGameClient : IDisposable
             vector.Y,
             vector.Z,
             axis,
-            quarterTurns);
+            quarterTurns,
+            angleRadians);
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 

@@ -1703,13 +1703,15 @@ public sealed class TcpGameServer(
             return accepted;
         }
 
-        accepted = world.TryRotateSpatialBlocks(
-            command.InstanceIds,
-            new Vector3(command.X, command.Y, command.Z),
-            command.Axis,
-            command.QuarterTurns);
+        Vector3 pivot = new(command.X, command.Y, command.Z);
+        accepted = command.AngleRadians == 0f
+            ? world.TryRotateSpatialBlocks(command.InstanceIds, pivot, command.Axis, command.QuarterTurns)
+            : world.TryRotateSpatialBlocks(command.InstanceIds, pivot, command.Axis, command.AngleRadians);
+        float angleDegrees = command.AngleRadians == 0f
+            ? command.QuarterTurns * 90f
+            : command.AngleRadians * (180f / MathF.PI);
         message = accepted
-            ? $"Повернуто свободных блоков: {command.InstanceIds.Length} ({command.Axis}, {command.QuarterTurns * 90}°)."
+            ? $"Повернуто свободных блоков: {command.InstanceIds.Length} ({command.Axis}, {angleDegrees:0.##}°)."
             : "Поворот отклонён: проверь коллизии и связность корабля с ядром.";
         return accepted;
     }

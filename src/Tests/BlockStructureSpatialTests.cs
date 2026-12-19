@@ -548,4 +548,30 @@ public sealed class BlockStructureSpatialTests
         Assert.All(ids, id => Assert.True(structure.IsSpatialBlockConnected(id)));
     }
 
+    [Fact]
+    public void SpatialGroupSupportsArbitraryAngleRotationAndRejectsInvalidAnglesAtomically()
+    {
+        var structure = CreateStructure();
+        var support = MakePlacement(structure, Vector3.UnitX, new Vector3(1f, 1f, 1f));
+        var selected = MakePlacement(structure, new Vector3(2f, 0f, 0f), new Vector3(1f, 1f, 0.25f));
+        Assert.True(structure.TryPlaceSpatialBlocks([support, selected], out long[] ids));
+
+        Vector3 pivot = new(2f, 0f, 1f);
+        float angle = MathF.PI / 6f;
+        Assert.False(structure.CanRotateSpatialBlocks([ids[1]], pivot, BlockRotationAxis.X, float.NaN));
+        Assert.False(structure.TryRotateSpatialBlocks([ids[1]], pivot, BlockRotationAxis.X, 0f));
+        Assert.False(structure.TryRotateSpatialBlocks([ids[1]], pivot, BlockRotationAxis.X, MathF.Tau));
+
+        Assert.True(structure.CanRotateSpatialBlocks([ids[1]], pivot, BlockRotationAxis.X, angle));
+        Assert.True(structure.TryRotateSpatialBlocks([ids[1]], pivot, BlockRotationAxis.X, angle));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[1], out SpatialBlock rotated));
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, angle);
+        Vector3 expectedCenter = pivot + Vector3.Transform(new Vector3(0f, 0f, -1f), rotation);
+        Assert.InRange(Vector3.Distance(expectedCenter, rotated.Geometry.Center), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, rotated.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+        Assert.True(structure.IsSpatialBlockConnected(ids[1]));
+    }
+
 }

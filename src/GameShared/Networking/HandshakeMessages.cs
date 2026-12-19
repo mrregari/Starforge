@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 21;
+    public const int Version = 22;
 }
 
 public static class NetworkMessageTypes
@@ -291,7 +291,8 @@ public sealed record ClientSpatialBlockTransformCommand(
     float Y,
     float Z,
     BlockRotationAxis Axis = BlockRotationAxis.Z,
-    int QuarterTurns = 1)
+    int QuarterTurns = 1,
+    float AngleRadians = 0f)
 {
     public bool IsValid =>
         Type == NetworkMessageTypes.TransformSpatialBlocks
@@ -300,11 +301,17 @@ public sealed record ClientSpatialBlockTransformCommand(
         && InstanceIds.All(id => id > 0)
         && InstanceIds.Distinct().Count() == InstanceIds.Length
         && float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Z)
+        && float.IsFinite(AngleRadians)
         && (Operation switch
         {
-            SpatialBlockTransformKind.Move => X != 0f || Y != 0f || Z != 0f,
+            SpatialBlockTransformKind.Move =>
+                AngleRadians == 0f && (X != 0f || Y != 0f || Z != 0f),
             SpatialBlockTransformKind.Rotate => Enum.IsDefined(Axis)
-                && QuarterTurns is >= -3 and <= 3 and not 0,
+                && (AngleRadians == 0f
+                    ? QuarterTurns is >= -3 and <= 3 and not 0
+                    : QuarterTurns == 0
+                        && MathF.Abs(AngleRadians) > 1e-5f
+                        && MathF.Abs(AngleRadians) < MathF.Tau),
             _ => false
         });
 }

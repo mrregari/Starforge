@@ -16,6 +16,45 @@ public static class ShipBuilderGizmoMath
         return MathF.Round(offset / step, MidpointRounding.AwayFromZero) * step;
     }
 
+    /// <summary>Округляет угол к ближайшему шагу в радианах, симметрично для обоих направлений.</summary>
+    public static float SnapAngleRadians(float angleRadians, float stepRadians)
+    {
+        if (!float.IsFinite(angleRadians))
+            throw new ArgumentOutOfRangeException(nameof(angleRadians));
+        if (!float.IsFinite(stepRadians) || stepRadians <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(stepRadians));
+
+        return MathF.Round(angleRadians / stepRadians, MidpointRounding.AwayFromZero) * stepRadians;
+    }
+
+    /// <summary>Вычисляет кратчайший знаковый угол между двумя направлениями вокруг заданной оси.</summary>
+    public static bool TryGetSignedAngle(
+        Vector3 startVector,
+        Vector3 currentVector,
+        Vector3 axis,
+        out float angleRadians)
+    {
+        angleRadians = 0f;
+        if (!IsFinite(startVector) || !IsFinite(currentVector) || !IsFinite(axis)
+            || startVector.LengthSquared() < 1e-10f
+            || currentVector.LengthSquared() < 1e-10f
+            || axis.LengthSquared() < 1e-10f)
+            return false;
+
+        Vector3 normal = Vector3.Normalize(axis);
+        Vector3 start = startVector - normal * Vector3.Dot(startVector, normal);
+        Vector3 current = currentVector - normal * Vector3.Dot(currentVector, normal);
+        if (start.LengthSquared() < 1e-10f || current.LengthSquared() < 1e-10f)
+            return false;
+
+        start = Vector3.Normalize(start);
+        current = Vector3.Normalize(current);
+        float sine = Vector3.Dot(normal, Vector3.Cross(start, current));
+        float cosine = Math.Clamp(Vector3.Dot(start, current), -1f, 1f);
+        angleRadians = MathF.Atan2(sine, cosine);
+        return float.IsFinite(angleRadians);
+    }
+
     /// <summary>Пересекает луч с плоскостью и возвращает точку и положительное расстояние вдоль луча.</summary>
     public static bool TryIntersectRayPlane(
         Vector3 rayOrigin,
