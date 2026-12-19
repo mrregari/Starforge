@@ -36,9 +36,11 @@ public sealed class ShipControlSystem : IEntitySystem
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             float maximumThrust = MaximumThrust;
             float maximumTorque = MaximumTorque;
-            if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
-                && shipStructure is not null)
+            ShipStructureComponent? shipStructure = null;
+            if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? attachedStructure)
+                && attachedStructure is not null)
             {
+                shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
                 maximumThrust = propulsion.AvailableThrust;
                 maximumTorque = propulsion.AvailableManeuveringTorque;
@@ -74,11 +76,30 @@ public sealed class ShipControlSystem : IEntitySystem
             velocity *= MathF.Exp(-LinearDamping * deltaSeconds);
             physics.LinearVelocity = velocity;
 
-            // Ввод вращения задаёт угловое ускорение, а не мгновенную угловую скорость.
-            Vector3 localAngularAcceleration = new(
-                input.Pitch * maximumTorque / physics.Mass,
-                input.Yaw * maximumTorque / physics.Mass,
-                input.Roll * maximumTorque / physics.Mass);
+            // Ввод задаёт управляющий момент в локальных осях корпуса.
+            // Для корабля с блочной конструкцией используем полный тензор инерции;
+            // для прочих ECS-сущностей сохраняем прежнюю scalar fallback-модель.
+            Vector3 localTorque = new(
+                input.Pitch * maximumTorque,
+                input.Yaw * maximumTorque,
+                input.Roll * maximumTorque);
+            Vector3 localAngularAcceleration;
+            if (shipStructure is not null)
+            {
+                if (!shipStructure.Structure.Stats.InertiaTensor.TrySolve(
+                    localTorque,
+                    out localAngularAcceleration))
+                {
+                    // Нулевой/вырожденный тензор не должен создавать бесконечное ускорение.
+                    localAngularAcceleration = Vector3.Zero;
+                }
+            }
+            else
+            {
+                localAngularAcceleration = localTorque / physics.Mass;
+            }
+
+            // PhysicsComponent хранит угловую скорость в мировых координатах.
             Vector3 angularAcceleration = Vector3.Transform(localAngularAcceleration, transform.Rotation);
             Vector3 angularVelocity = physics.AngularVelocity + angularAcceleration * deltaSeconds;
 
