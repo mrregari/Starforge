@@ -73,6 +73,13 @@ public sealed class SpatialBlockWorldTests
         Assert.True(world.TryAdd(second));
         Assert.Empty(world.QueryIntersecting(second));
         Assert.False(world.TouchesFace(first, second));
+
+        // A third wedge shifted only slightly overlaps the first wedge's actual volume.
+        SpatialBlock overlapping = CreateBlock(3, new Vector3(0.1f, 0f, 0f), Vector3.One) with
+        {
+            Block = new Block(2, 100)
+        };
+        Assert.False(world.TryAdd(overlapping));
     }
 
     [Fact]
