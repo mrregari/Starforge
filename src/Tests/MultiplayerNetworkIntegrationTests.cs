@@ -10,7 +10,6 @@ using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
-using GameShared.Security;
 using Starforge.Server.Security;
 using GameShared.World;
 using Starforge.Server.Networking;
