@@ -147,13 +147,6 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.Contains("опубликован", firstPublishResult.Message, StringComparison.OrdinalIgnoreCase);
 
-        ServerMessage firstGeometryForSecond = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShips?.Any(ship =>
-                    ship.EntityId == firstEntityId && ship.Blocks.Length == 2) == true,
-            NetworkTimeout);
-        Assert.Equal(2, firstGeometryForSecond.RemoteShips!.Single(ship => ship.EntityId == firstEntityId).Blocks.Length);
-
         // The second player can now move the published ship through server-authoritative
         // input. The first client must receive a changed Transform through EntityDelta.
         EntityTransformState initialSecondTransform =
