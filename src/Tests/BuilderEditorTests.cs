@@ -72,6 +72,76 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void ShipBuilderGizmoMath_SnapsPositiveAndNegativeOffsetsSymmetrically()
+    {
+        Assert.Equal(0.25f, ShipBuilderGizmoMath.SnapOffset(0.13f, 0.25f));
+        Assert.Equal(-0.25f, ShipBuilderGizmoMath.SnapOffset(-0.13f, 0.25f));
+        Assert.Equal(0.5f, ShipBuilderGizmoMath.SnapOffset(0.375f, 0.25f));
+        Assert.Equal(-0.5f, ShipBuilderGizmoMath.SnapOffset(-0.375f, 0.25f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ShipBuilderGizmoMath.SnapOffset(float.NaN, 0.25f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ShipBuilderGizmoMath.SnapOffset(1f, 0f));
+    }
+
+    [Fact]
+    public void ShipBuilderGizmoMath_IntersectsRayWithDragPlane()
+    {
+        bool hit = ShipBuilderGizmoMath.TryIntersectRayPlane(
+            new Vector3(1f, 2f, 5f),
+            -Vector3.UnitZ,
+            Vector3.Zero,
+            Vector3.UnitZ,
+            out Vector3 intersection,
+            out float distance);
+
+        Assert.True(hit);
+        Assert.Equal(new Vector3(1f, 2f, 0f), intersection);
+        Assert.Equal(5f, distance, 4);
+
+        Assert.False(ShipBuilderGizmoMath.TryIntersectRayPlane(
+            Vector3.Zero, Vector3.UnitX,
+            Vector3.UnitY, Vector3.UnitX,
+            out _, out _));
+    }
+
+    [Fact]
+    public void ShipBuilderGizmoMath_RaySelectsAxisSegmentAndRejectsNearbyMisses()
+    {
+        bool hit = ShipBuilderGizmoMath.TryRaycastAxisSegment(
+            new Vector3(0.5f, 0.1f, 5f),
+            -Vector3.UnitZ,
+            Vector3.Zero,
+            Vector3.UnitX,
+            1f,
+            0.2f,
+            out float distance);
+
+        Assert.True(hit);
+        Assert.Equal(5f, distance, 4);
+
+        Assert.False(ShipBuilderGizmoMath.TryRaycastAxisSegment(
+            new Vector3(0.5f, 0.4f, 5f),
+            -Vector3.UnitZ,
+            Vector3.Zero,
+            Vector3.UnitX,
+            1f,
+            0.2f,
+            out _));
+    }
+
+    [Fact]
+    public void InputState_TracksLeftMouseDragLifetime()
+    {
+        var input = new InputState();
+        Assert.False(input.IsLeftMouseDown);
+
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        Assert.True(input.IsLeftMouseDown);
+
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Release);
+        Assert.False(input.IsLeftMouseDown);
+    }
+
+    [Fact]
     public void ShipMouseSteering_RightAndUpMotionTurnShipInTheExpectedDirection()
     {
         (float pitch, float yaw) = ShipMouseSteering.FromRelativeMotion(
