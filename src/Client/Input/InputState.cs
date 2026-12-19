@@ -26,6 +26,7 @@ public sealed class InputState
     private float _scrollDelta;
 
     private bool _rightMouseDown;
+    private bool _leftMouseDown;
     private bool _placeClicked;
     private bool _placeConnectedGroup;
     private bool _placeAddToSelection;
@@ -83,6 +84,9 @@ public sealed class InputState
     public void OnMouseButton(GlfwMouseButton button, GlfwButtonAction action)
     {
         bool pressed = action == GlfwButtonAction.Press;
+
+        if (button == GlfwMouseButton.Left)
+            _leftMouseDown = pressed;
 
         if (button == GlfwMouseButton.Right)
         {
@@ -314,6 +318,7 @@ public sealed class InputState
     }
 
     public bool IsRightMouseDown => _rightMouseDown;
+    public bool IsLeftMouseDown => _leftMouseDown;
 
     public bool ConsumeToggleSteeringMode()
     {
