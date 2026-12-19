@@ -38,6 +38,19 @@ public sealed class ShipPropulsionTests
               thrustDirection: "0,0,-1"
         """;
 
+    private const string SideEnginePrototype = """
+        id: block_side_engine
+        name: Боковой двигатель
+        components:
+          - type: shipBlock
+            properties:
+              mass: "2"
+              maxHealth: "20"
+              maxThrust: "120"
+              powerDraw: "20"
+              thrustDirection: "1,0,0"
+        """;
+
     private const string ReactorPrototype = """
         id: block_reactor
         name: Реактор
@@ -117,6 +130,46 @@ public sealed class ShipPropulsionTests
         Assert.Equal(0.75f, damaged.PowerAvailability, 2);
         Assert.Equal(180f, damaged.AvailableThrust, 2);
         Assert.Equal(45f, damaged.AvailableManeuveringTorque, 2);
+    }
+
+    [Fact]
+    public void ShipStructureComponent_OnlyActiveThrustersConsumeAvailableReactorPower()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml(CorePrototype);
+        prototypes.LoadYaml(EnginePrototype);
+        prototypes.LoadYaml(SideEnginePrototype);
+        prototypes.LoadYaml(ReactorPrototype);
+        prototypes.LoadYaml(BaseShipPrototype);
+        prototypes.LoadYaml(ScoutPrototype);
+
+        var factories = GameComponentFactories.CreateDefault();
+        factories.ValidateAll(prototypes);
+        var registry = BlockRegistry.Build(prototypes, factories);
+        var structure = new BlockStructure("directional-power-test", 5, 5, 5, registry);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X - 1, structure.Core.Y, structure.Core.Z, "block_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_side_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z, "block_reactor"));
+
+        Block reactor = structure.Grid.GetBlock(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z);
+        Assert.True(structure.Grid.SetBlock(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z,
+            reactor.WithHealth(30)));
+        structure.Refresh();
+
+        var component = new ShipStructureComponent(structure);
+        ShipPropulsionStats stats = component.GetPropulsionStats();
+        Assert.Equal(0.75f, stats.PowerAvailability, 2);
+
+        // Боковой двигатель установлен, но при продольной команде он не активен,
+        // поэтому его 20 единиц потребления не отнимают мощность у кормового двигателя.
+        Vector3 forwardThrust = component.GetAvailableThrust(-Vector3.UnitZ);
+        Assert.Equal(0f, forwardThrust.X, 5);
+        Assert.Equal(-120f, forwardThrust.Z, 3);
     }
 
     [Fact]
