@@ -25,7 +25,9 @@ Console.WriteLine($"Локальные данные сервера: {dataDirecto
 AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
 using var tlsCertificateProvider = new TlsServerCertificateProvider(
     dataDirectory,
-    allowExpiredForRenewal: acmeOptions is not null);
+    allowExpiredForRenewal: acmeOptions is not null,
+    legacyPfxPath: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH"),
+    legacyPfxPassword: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD"));
 
 AcmeCertificateManager? acmeCertificateManager = null;
 using var acmeRenewalCancellation = new CancellationTokenSource();
