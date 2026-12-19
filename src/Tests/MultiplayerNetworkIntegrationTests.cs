@@ -241,7 +241,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         // Disconnecting the owner no longer destroys the gameplay ship. It remains
         // in the shared sector, so the first client must not receive a despawn delta.
         await second.DisposeAsync();
-        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(300)));
+        await first.AssertNoDespawnAsync(secondEntityId, TimeSpan.FromMilliseconds(300));
     }
 
     [Fact]
@@ -490,6 +490,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Directory.CreateDirectory(persistenceDirectory);
         using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         Guid playerId = Guid.Empty;
+        long originalShipEntityId = 0;
 
         try
         {
@@ -503,7 +504,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
                     ServerMessage initialEntities = await first.ReadExpectedAsync(
                         NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-                    long originalShipEntityId = initialEntities.ControlledEntityId;
+                    originalShipEntityId = initialEntities.ControlledEntityId;
                     Assert.Single(initialEntities.Entities!);
                     Assert.Equal(2, initialWorld.Blocks!.Length);
 
@@ -910,6 +911,29 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         public Task<ServerMessage> ReadExpectedAsync(string type, TimeSpan timeout) =>
             ReadUntilAsync(message => message.Type == type, timeout);
+
+        public async Task AssertNoDespawnAsync(long entityId, TimeSpan timeout)
+        {
+            using var timeoutSource = new CancellationTokenSource(timeout);
+            try
+            {
+                while (true)
+                {
+                    string? line = await _reader.ReadLineAsync(timeoutSource.Token);
+                    if (line is null)
+                        throw new EndOfStreamException("Соединение закрылось во время проверки сохранения корабля.");
+
+                    ServerMessage message = JsonSerializer.Deserialize<ServerMessage>(line, JsonOptions)
+                        ?? throw new InvalidDataException("Сервер прислал пустое сообщение.");
+
+                    Assert.DoesNotContain(entityId, message.RemovedEntityIds ?? Array.Empty<long>());
+                }
+            }
+            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
+            {
+                // За весь интервал сервер не отправил despawn для принадлежащего корабля.
+            }
+        }
 
         public async Task<ServerMessage> ReadUntilAsync(
             Func<ServerMessage, bool> predicate,
