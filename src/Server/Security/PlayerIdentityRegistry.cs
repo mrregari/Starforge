@@ -76,10 +76,6 @@ public sealed class PlayerIdentityRegistry
         }
     }
 
-    /// <summary>
-    /// Проверяет подпись challenge и только после успеха создаёт/возвращает постоянный PlayerId.
-    /// Challenge сгорает при первой попытке завершения, в том числе при неверной подписи.
-    /// </summary>
     /// <summary>Отменяет challenge при закрытии TCP-соединения до получения доказательства.</summary>
     public bool CancelChallenge(Guid challengeId)
     {
@@ -96,6 +92,10 @@ public sealed class PlayerIdentityRegistry
         }
     }
 
+    /// <summary>
+    /// Проверяет подпись challenge и только после успеха создаёт/возвращает постоянный PlayerId.
+    /// Challenge сгорает при первой попытке завершения, в том числе при неверной подписи.
+    /// </summary>
     public PlayerIdentity CompleteChallenge(Guid challengeId, ReadOnlySpan<byte> signature)
     {
         PendingChallenge pending;
