@@ -1954,7 +1954,10 @@ public sealed class TcpGameServer(
                     {
                         RemoteShipGeometryDelta? geometryDelta = CreateRemoteShipGeometryDelta(previousShip, currentShip);
                         if (geometryDelta is not null)
+                        {
                             geometryDeltas.Add(geometryDelta);
+                            currentShip = currentShip with { GeometryRevision = geometryDelta.GeometryRevision };
+                        }
                         connection.LastSentRemoteShipStates[state.EntityId] = currentShip;
                     }
                 }
@@ -2042,8 +2045,7 @@ public sealed class TcpGameServer(
         if (previous.EntityId != current.EntityId
             || previous.SizeX != current.SizeX
             || previous.SizeY != current.SizeY
-            || previous.SizeZ != current.SizeZ
-            || current.GeometryRevision <= previous.GeometryRevision)
+            || previous.SizeZ != current.SizeZ)
             return null;
 
         var previousBlocks = previous.Blocks.ToDictionary(block => (block.X, block.Y, block.Z));
@@ -2070,10 +2072,13 @@ public sealed class TcpGameServer(
         if (blockChanges.Count == 0 && spatialChanges.Length == 0 && removedSpatialIds.Length == 0)
             return null;
 
+        long nextGeometryRevision = Math.Max(
+            current.GeometryRevision,
+            checked(previous.GeometryRevision + 1));
         return new RemoteShipGeometryDelta(
             current.EntityId,
             previous.GeometryRevision,
-            current.GeometryRevision,
+            nextGeometryRevision,
             blockChanges.OrderBy(block => block.Z).ThenBy(block => block.Y).ThenBy(block => block.X).ToArray(),
             spatialChanges,
             removedSpatialIds);
@@ -2116,10 +2121,14 @@ public sealed class TcpGameServer(
                 }
 
                 RemoteShipGeometryDelta? delta = CreateRemoteShipGeometryDelta(previous, current);
-                recipient.LastSentRemoteShipStates[current.EntityId] = current;
                 if (delta is null)
+                {
+                    recipient.LastSentRemoteShipStates[current.EntityId] = current;
                     continue;
+                }
 
+                current = current with { GeometryRevision = delta.GeometryRevision };
+                recipient.LastSentRemoteShipStates[current.EntityId] = current;
                 recipient.EntityRevision++;
                 if (!recipient.TryQueueSend(new ServerMessage(
                     NetworkMessageTypes.EntityDelta,
