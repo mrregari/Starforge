@@ -5,6 +5,7 @@ using Engine;
 using GameShared.Content;
 using Starforge.Server.Networking;
 using Starforge.Server.World;
+using Starforge.Server.Security;
 using GameShared.World;
 
 var content = ContentLoader.Load();
@@ -28,11 +29,16 @@ else
     Console.WriteLine("ВНИМАНИЕ: STARFORGE_TLS_CERT_PATH не задан; входящие подключения будут отклоняться.");
 }
 
+string dataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR")
+    ?? Path.Combine(AppContext.BaseDirectory, "data");
+string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
+    ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
+var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
+Console.WriteLine($"Реестр PlayerId: {identityRegistryPath}");
+
 FileSectorSnapshotStore? snapshotStore = null;
 if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(SectorSaveKey.EnvironmentVariableName)))
 {
-    string dataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR")
-        ?? Path.Combine(AppContext.BaseDirectory, "data");
     snapshotStore = FileSectorSnapshotStore.FromEnvironment(
         Path.Combine(dataDirectory, "sectors"));
 }
@@ -48,6 +54,7 @@ var networkServer = new TcpGameServer(
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
+    identityRegistry,
     snapshotStore,
     tlsCertificate);
 networkServer.Start();
