@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.Security;
@@ -40,6 +41,8 @@ public sealed class TcpGameServer(
 {
     private const float BuildReach = 20f;
     private const int MaxIncomingLineLength = 131_072;
+    private const int MaximumConcurrentConnections = 256;
+    private const int MaximumConcurrentHandshakes = 32;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
     private const int MaxReplicatedShipBlockCount = 4096;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -48,6 +51,8 @@ public sealed class TcpGameServer(
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
+    private readonly SemaphoreSlim _connectionSlots = new(MaximumConcurrentConnections, MaximumConcurrentConnections);
+    private readonly SemaphoreSlim _handshakeSlots = new(MaximumConcurrentHandshakes, MaximumConcurrentHandshakes);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
     private readonly object _simulationLock = new();
@@ -267,6 +272,12 @@ public sealed class TcpGameServer(
             while (!cancellationToken.IsCancellationRequested)
             {
                 TcpClient client = await _listener.AcceptTcpClientAsync(cancellationToken);
+                if (!_connectionSlots.Wait(0))
+                {
+                    client.Dispose();
+                    continue;
+                }
+
                 long clientId = Interlocked.Increment(ref _nextClientId);
                 Task task = HandleClientAsync(client, clientId, cancellationToken);
                 _clientTasks[clientId] = task;
@@ -283,11 +294,20 @@ public sealed class TcpGameServer(
 
     private async Task HandleClientAsync(TcpClient client, long clientId, CancellationToken serverToken)
     {
+        using var connectionSlot = new SemaphoreLease(_connectionSlots);
+        if (!_handshakeSlots.Wait(0))
+        {
+            client.Dispose();
+            return;
+        }
+
+        using var handshakeSlot = new SemaphoreLease(_handshakeSlots);
         StreamReader? reader = null;
         StreamWriter? writer = null;
         ClientConnection? connection = null;
         SslStream? tlsStream = null;
         Guid reservedPlayerId = Guid.Empty;
+        Guid pendingChallengeId = Guid.Empty;
         bool playerIdentityReserved = false;
 
         try
@@ -328,13 +348,13 @@ public sealed class TcpGameServer(
 
             await tlsStream.AuthenticateAsServerAsync(authenticationOptions, timeout.Token);
             Stream stream = tlsStream;
-            reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
+            reader = new BoundedLineReader(stream);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
                 AutoFlush = true
             };
 
-            string? line = await reader.ReadLineAsync(timeout.Token);
+            string? line = await reader.ReadLineAsync(MaxIncomingLineLength, timeout.Token);
             if (string.IsNullOrWhiteSpace(line) || line.Length > MaxIncomingLineLength)
                 return;
 
@@ -368,6 +388,7 @@ public sealed class TcpGameServer(
                         throw new CryptographicException("Публичный ключ слишком велик.");
 
                     PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
+                    pendingChallengeId = challenge.ChallengeId;
                     var challengeMessage = new ServerAuthenticationChallenge(
                         NetworkMessageTypes.AuthenticationChallenge,
                         challenge.ChallengeId,
@@ -379,7 +400,7 @@ public sealed class TcpGameServer(
                     CryptographicOperations.ZeroMemory(publicKey);
                 }
 
-                line = await reader.ReadLineAsync(timeout.Token);
+                line = await reader.ReadLineAsync(4096, timeout.Token);
                 if (string.IsNullOrWhiteSpace(line) || line.Length > 4096)
                     throw new CryptographicException("Клиент не прислал корректное доказательство владения ключом.");
 
@@ -394,6 +415,7 @@ public sealed class TcpGameServer(
                 try
                 {
                     identity = _identities.CompleteChallenge(proof.ChallengeId, signature);
+                    pendingChallengeId = Guid.Empty;
                 }
                 finally
                 {
@@ -411,6 +433,10 @@ public sealed class TcpGameServer(
                 Console.WriteLine($"Отклонена аутентификация {remote}: {exception.Message}");
                 return;
             }
+
+            // The expensive TLS and proof-of-possession phase is complete. Do not let
+            // authenticated sessions consume the smaller handshake concurrency budget.
+            handshakeSlot.Dispose();
 
             bool identityReserved;
             lock (_simulationLock)
@@ -544,7 +570,7 @@ public sealed class TcpGameServer(
 
             while (true)
             {
-                line = await reader.ReadLineAsync(serverToken);
+                line = await reader.ReadLineAsync(MaxIncomingLineLength, serverToken);
                 if (line is null)
                     break;
 
@@ -560,6 +586,9 @@ public sealed class TcpGameServer(
                     break;
 
                 string? messageType = typeElement.GetString();
+                if (messageType is null || !connection.TryConsumeInboundBudget(messageType))
+                    continue;
+
                 if (messageType == NetworkMessageTypes.ChangeMode)
                 {
                     ClientModeChange? modeChange = JsonSerializer.Deserialize<ClientModeChange>(line, JsonOptions);
@@ -749,6 +778,9 @@ public sealed class TcpGameServer(
         }
         finally
         {
+            if (pendingChallengeId != Guid.Empty)
+                _identities.CancelChallenge(pendingChallengeId);
+
             BuilderRoomSnapshot? finalBuilderSnapshot = null;
             SectorSnapshot? finalSectorSnapshot = null;
             lock (_simulationLock)
@@ -2670,6 +2702,17 @@ public sealed class TcpGameServer(
         }
     }
 
+    private sealed class SemaphoreLease(SemaphoreSlim semaphore) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                semaphore.Release();
+        }
+    }
+
     private sealed class AuthenticationFailureWindow
     {
         private static readonly TimeSpan WindowLength = TimeSpan.FromMinutes(1);
@@ -2719,11 +2762,36 @@ public sealed class TcpGameServer(
         }
     }
 
+    private sealed class TokenBucket(double refillPerSecond, double capacity)
+    {
+        private readonly object _sync = new();
+        private readonly double _capacity = capacity;
+        private readonly double _refillPerSecond = refillPerSecond;
+        private double _tokens = capacity;
+        private long _lastTimestamp = Stopwatch.GetTimestamp();
+
+        public bool TryConsume()
+        {
+            lock (_sync)
+            {
+                long now = Stopwatch.GetTimestamp();
+                double elapsedSeconds = Stopwatch.GetElapsedTime(_lastTimestamp, now).TotalSeconds;
+                _lastTimestamp = now;
+                _tokens = Math.Min(_capacity, _tokens + elapsedSeconds * _refillPerSecond);
+                if (_tokens < 1d)
+                    return false;
+
+                _tokens -= 1d;
+                return true;
+            }
+        }
+    }
+
     private sealed class ClientConnection : IDisposable
     {
         private readonly TcpClient _client;
         private readonly Stream _transport;
-        private readonly StreamReader _reader;
+        private readonly BoundedLineReader _reader;
         private readonly StreamWriter _writer;
         private readonly Channel<ServerMessage> _outgoing = Channel.CreateBounded<ServerMessage>(
             new BoundedChannelOptions(64)
@@ -2734,6 +2802,11 @@ public sealed class TcpGameServer(
             });
         private readonly CancellationTokenSource _sendShutdown = new();
         private readonly object _shipInputLock = new();
+        private readonly TokenBucket _messageBudget = new(120d, 240d);
+        private readonly TokenBucket _builderEditBudget = new(8d, 16d);
+        private readonly TokenBucket _damageBudget = new(10d, 20d);
+        private readonly TokenBucket _snapshotBudget = new(4d, 8d);
+        private readonly TokenBucket _sectorTransitionBudget = new(0.2d, 1d);
         private ShipControlState? _pendingShipInput;
         private long _lastShipInputSequence;
         private int _disposed;
@@ -2741,7 +2814,7 @@ public sealed class TcpGameServer(
         public ClientConnection(
             TcpClient client,
             Stream transport,
-            StreamReader reader,
+            BoundedLineReader reader,
             StreamWriter writer,
             BlockStructure gameplayWorld,
             BlockStructure builderWorld,
@@ -2779,6 +2852,42 @@ public sealed class TcpGameServer(
         public bool HasSuspendedMotion { get; set; }
         public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
         public Dictionary<long, RemoteShipState> LastSentRemoteShipStates { get; } = [];
+
+        public bool TryConsumeInboundBudget(string messageType)
+        {
+            if (!_messageBudget.TryConsume())
+                return false;
+
+            if (messageType == NetworkMessageTypes.ChangeSector)
+                return _sectorTransitionBudget.TryConsume();
+
+            if (messageType == NetworkMessageTypes.RequestRemoteShipSnapshot)
+                return _snapshotBudget.TryConsume();
+
+            if (messageType == NetworkMessageTypes.DamageBlock)
+                return _damageBudget.TryConsume();
+
+            if (IsBuilderMode && messageType is
+                NetworkMessageTypes.PlaceBlock or
+                NetworkMessageTypes.RemoveBlock or
+                NetworkMessageTypes.BatchEditBlocks or
+                NetworkMessageTypes.MoveBlocks or
+                NetworkMessageTypes.MoveMixedBlocks or
+                NetworkMessageTypes.RotateBlocks or
+                NetworkMessageTypes.RotateMixedBlocks or
+                NetworkMessageTypes.PlaceMixedBlocks or
+                NetworkMessageTypes.PlaceSpatialBlocks or
+                NetworkMessageTypes.ResizeSpatialBlock or
+                NetworkMessageTypes.RemoveSpatialBlocks or
+                NetworkMessageTypes.TransformSpatialBlocks or
+                NetworkMessageTypes.UndoBuilderEdit or
+                NetworkMessageTypes.RedoBuilderEdit)
+            {
+                return _builderEditBudget.TryConsume();
+            }
+
+            return true;
+        }
 
         public bool TryQueueShipInput(ClientShipInput message)
         {
