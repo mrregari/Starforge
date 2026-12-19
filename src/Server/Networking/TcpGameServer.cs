@@ -868,7 +868,13 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         string? rejection = null;
+        string? persistenceWarning = null;
         ServerMessage? snapshot = null;
+        SectorRuntime? sourceRuntime = null;
+        SectorRuntime? targetRuntime = null;
+        Entity? transferredShip = null;
+        SectorSnapshot? sourceSectorSnapshot = null;
+        SectorSnapshot? targetSectorSnapshot = null;
 
         lock (_simulationLock)
         {
@@ -883,7 +889,7 @@ public sealed class TcpGameServer(
             {
                 rejection = "Управляемый корабль не найден.";
             }
-            else if (!IsOwnedBy(ship!, sender.PlayerId))
+            else if (!IsOwnedBy(ship, sender.PlayerId))
             {
                 rejection = "Переход отклонён: корабль не принадлежит этой учётной записи.";
             }
@@ -911,8 +917,8 @@ public sealed class TcpGameServer(
                 }
                 else
                 {
-                    SectorRuntime sourceRuntime = sender.Runtime;
-                    SectorRuntime targetRuntime = _sectorRuntimes.GetOrCreate(targetSector.Id);
+                    sourceRuntime = sender.Runtime;
+                    targetRuntime = _sectorRuntimes.GetOrCreate(targetSector.Id);
 
                     if (ReferenceEquals(sourceRuntime, targetRuntime)
                         || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
@@ -921,10 +927,33 @@ public sealed class TcpGameServer(
                     }
                     else
                     {
+                        transferredShip = ship;
                         sourceRuntime.Sectors.RemoveEntity(ship.Id);
                         targetRuntime.Sectors.Register(ship, targetSector.Id);
                         _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
                         sender.Runtime = targetRuntime;
+
+                        // На переходе сохраняем обе стороны переноса. Целевой снимок получает
+                        // время на 1 мс позже исходного и записывается первым: если сервер
+                        // остановится посередине операции, owner lookup выберет новую локацию.
+                        if (_sectorRuntimes.PersistenceEnabled)
+                        {
+                            DateTimeOffset transferTime = DateTimeOffset.UtcNow;
+                            if (sourceRuntime.LastSavedAtUtc >= transferTime)
+                                transferTime = sourceRuntime.LastSavedAtUtc;
+                            if (targetRuntime.LastSavedAtUtc >= transferTime)
+                                transferTime = targetRuntime.LastSavedAtUtc;
+                            transferTime = transferTime.AddMilliseconds(2);
+
+                            sourceSectorSnapshot = SectorSnapshotService.Capture(sourceRuntime) with
+                            {
+                                SavedAtUtc = transferTime
+                            };
+                            targetSectorSnapshot = SectorSnapshotService.Capture(targetRuntime) with
+                            {
+                                SavedAtUtc = transferTime.AddMilliseconds(1)
+                            };
+                        }
 
                         // Локальный Transform, скорость, компоненты и EntityId сохраняются.
                         snapshot = CreateEntitySnapshot(sender, targetRuntime.Sectors);
@@ -944,12 +973,60 @@ public sealed class TcpGameServer(
             return;
         }
 
+        if (targetSectorSnapshot is not null && sourceSectorSnapshot is not null)
+        {
+            try
+            {
+                // Commit destination first. The timestamp ordering lets startup reconciliation
+                // identify it as authoritative if the process stops before source cleanup.
+                await _sectorRuntimes.SaveSnapshotsAsync([targetSectorSnapshot], cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                lock (_simulationLock)
+                {
+                    if (sourceRuntime is null || targetRuntime is null || transferredShip is null
+                        || !targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, transferredShip.Id))
+                    {
+                        throw new InvalidOperationException("Не удалось откатить переход после ошибки сохранения целевого сектора.", exception);
+                    }
+
+                    targetRuntime.Sectors.RemoveEntity(transferredShip.Id);
+                    sourceRuntime.Sectors.Register(transferredShip, sourceRuntime.Id);
+                    _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
+                    sender.Runtime = sourceRuntime;
+                }
+
+                Console.WriteLine($"Переход корабля игрока {sender.PlayerId} не сохранён: {exception}");
+                await sender.SendAsync(new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    RequestId: command.RequestId,
+                    Accepted: false,
+                    Message: "Гиперпрыжок отменён: целевой сектор не удалось надёжно сохранить.",
+                    Revision: sender.Revision), cancellationToken);
+                return;
+            }
+
+            try
+            {
+                await _sectorRuntimes.SaveSnapshotsAsync([sourceSectorSnapshot], cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                // The destination is already durable and has a strictly newer timestamp.
+                // Keep the successful transfer; FindOwnedShip will discard an old source copy.
+                persistenceWarning = " Целевая локация сохранена; очистка старого снимка будет повторена.";
+                Console.WriteLine(
+                    $"Не удалось сразу очистить старую копию корабля игрока {sender.PlayerId} из сектора {sourceSectorSnapshot.SectorId}: {exception}");
+            }
+        }
+
         await sender.SendAsync(snapshot!, cancellationToken);
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
             RequestId: command.RequestId,
             Accepted: true,
-            Message: $"Гиперпрыжок завершён: сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).",
+            Message: $"Гиперпрыжок завершён: сектор ({command.TargetX}, {command.TargetY}, {command.TargetZ}).{persistenceWarning}",
             Revision: sender.Revision), cancellationToken);
     }
 
