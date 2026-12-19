@@ -168,6 +168,40 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipControlSystem_UsesVerticalInputForRotatedLiftEngine()
+    {
+        Fixture fixture = CreateFixture(engineCount: 0, includeReactor: true);
+        Quaternion engineRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        Vector3 expectedLocalDirection = Vector3.Normalize(
+            Vector3.Transform(-Vector3.UnitZ, engineRotation));
+        var engineGeometry = new BlockInstanceGeometry(
+            fixture.Structure.CellToLocal(
+                fixture.Structure.Core.X + 1,
+                fixture.Structure.Core.Y,
+                fixture.Structure.Core.Z),
+            BlockDimensions.Unit,
+            engineRotation);
+        var enginePlacement = new SpatialBlockPlacement(
+            fixture.Structure.Registry.Get("block_engine").Id,
+            engineGeometry);
+
+        Assert.True(fixture.Structure.TryPlaceSpatialBlocks([enginePlacement], out _));
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(
+            Throttle: 0f, Pitch: 0f, Yaw: 0f, Roll: 0f, Vertical: 1f));
+
+        new ShipControlSystem().Update(entities, 0.1f);
+
+        Vector3 velocity = ship.GetComponent<PhysicsComponent>().LinearVelocity;
+        Assert.True(expectedLocalDirection.Y > 0.999f);
+        Assert.True(velocity.Y > 0f);
+        Assert.Equal(0f, velocity.X, 5);
+        Assert.Equal(0f, velocity.Z, 5);
+    }
+
+    [Fact]
     public void ShipStructureComponent_DamagedEngineLosesDirectionalThrust()
     {
         Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
