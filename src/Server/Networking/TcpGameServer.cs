@@ -952,9 +952,12 @@ public sealed class TcpGameServer(
         string message = "Команда не выполнена.";
         try
         {
-            accepted = sender.IsBuilderMode
-                ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
-                : TryExecuteCommand(sender, command, out message);
+            lock (_simulationLock)
+            {
+                accepted = sender.IsBuilderMode
+                    ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
+                    : TryExecuteCommand(sender, command, out message);
+            }
         }
         catch (ArgumentException exception)
         {
@@ -991,8 +994,11 @@ public sealed class TcpGameServer(
     {
         string message = "Пакетное редактирование доступно только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
         if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
@@ -1019,8 +1025,11 @@ public sealed class TcpGameServer(
     {
         string message = "Перенос доступен только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
         if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
@@ -1067,8 +1076,11 @@ public sealed class TcpGameServer(
     {
         string message = "Поворот доступен только в строительном пространстве.";
         bool accepted = false;
-        if (sender.IsBuilderMode)
-            accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+        }
         if (accepted)
             sender.Revision++;
         if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
