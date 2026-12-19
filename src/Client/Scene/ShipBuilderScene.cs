@@ -1546,6 +1546,61 @@ public sealed class ShipBuilderScene
 
     private void CopySelection()
     {
+        if (_selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
+        {
+            if (!TryGetLegacySelectionAnchor(out var mixedAnchorCell, out SpatialBlock mixedAnchor)
+                || _selectedBlocks.Count + _selectedSpatialBlocks.Count > BlockStructure.MaximumBatchPlacementCount)
+            {
+                Console.WriteLine("Не удалось определить общий якорь смешанной группы.");
+                return;
+            }
+
+            ClipboardBlock[] legacyClipboard = _selectedBlocks
+                .Where(cell => cell != Ship.Core)
+                .Select(cell =>
+                {
+                    Block block = Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z);
+                    return new ClipboardBlock(
+                        cell.X - mixedAnchorCell.X,
+                        cell.Y - mixedAnchorCell.Y,
+                        cell.Z - mixedAnchorCell.Z,
+                        block.Id);
+                })
+                .Where(block => block.BlockId != 0)
+                .ToArray();
+
+            var spatialClipboard = new List<SpatialClipboardBlock>(_selectedSpatialBlocks.Count);
+            foreach (long instanceId in _selectedSpatialBlocks.Order())
+            {
+                if (Ship.IsLegacySpatialBlock(instanceId)
+                    || !Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                    || !RegistryCanResize(block.Block.Id))
+                {
+                    Console.WriteLine("Смешанный буфер поддерживает только свободные OBB-блоки с разрешённым размером.");
+                    return;
+                }
+
+                spatialClipboard.Add(new SpatialClipboardBlock(
+                    block.Block.Id,
+                    block.Geometry.Center - mixedAnchor.Geometry.Center,
+                    block.Geometry.Dimensions,
+                    block.Geometry.Orientation));
+            }
+
+            if (legacyClipboard.Length == 0 || spatialClipboard.Count == 0)
+            {
+                Console.WriteLine("Смешанный буфер пуст: ядро копировать нельзя.");
+                return;
+            }
+
+            _clipboard = legacyClipboard;
+            _spatialClipboard = spatialClipboard.ToArray();
+            _selectionAnchor = mixedAnchorCell;
+            Console.WriteLine(
+                $"Скопирована смешанная группа: {_clipboard.Length} legacy + {_spatialClipboard.Length} OBB блок(ов).");
+            return;
+        }
+
         if (_selectedSpatialBlocks.Count > 0)
         {
             if (_selectedBlocks.Count > 0)
@@ -1624,6 +1679,25 @@ public sealed class ShipBuilderScene
         _ghostPreviewValid = false;
         if (Mode != ClientGameMode.Builder || uiWantsMouse)
             return;
+
+        if (ActiveTool == ShipBuilderTool.Paste
+            && _clipboard is { Length: > 0 }
+            && _spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateMixedClipboardPlacements(
+                out BlockEdit[] mixedEdits,
+                out SpatialBlockPlacement[] mixedPlacements))
+                return;
+
+            foreach (BlockEdit edit in mixedEdits)
+                _ghostPreview.Add((edit.X, edit.Y, edit.Z, edit.BlockId));
+            _spatialGhostPreviews.AddRange(mixedPlacements);
+            var legacyPlacements = mixedEdits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray();
+            _ghostPreviewValid = Ship.CanPlaceMixedBlocks(legacyPlacements, mixedPlacements);
+            return;
+        }
 
         if (ActiveTool == ShipBuilderTool.Paste && _spatialClipboard is { Length: > 0 })
         {
@@ -3131,6 +3205,41 @@ public sealed class ShipBuilderScene
 
     private void PasteSelection()
     {
+        if (_clipboard is { Length: > 0 } && _spatialClipboard is { Length: > 0 })
+        {
+            if (!TryCreateMixedClipboardPlacements(
+                out BlockEdit[] legacyEdits,
+                out SpatialBlockPlacement[] spatialPlacements))
+            {
+                Console.WriteLine("Для смешанной вставки наведи курсор на свободную грань legacy-сетки.");
+                return;
+            }
+
+            var legacyPlacements = legacyEdits
+                .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+                .ToArray();
+            if (!Ship.CanPlaceMixedBlocks(legacyPlacements, spatialPlacements))
+            {
+                Console.WriteLine("Смешанная вставка отклонена: проверь коллизии, границы и связность всей группы.");
+                return;
+            }
+
+            bool mixedQueued = _networkClient is not null
+                ? _networkClient.SendPlaceMixedBlocks(legacyEdits, spatialPlacements)
+                : Ship.TryPlaceMixedBlocks(legacyPlacements, spatialPlacements);
+            if (mixedQueued)
+            {
+                ActiveTool = ShipBuilderTool.Place;
+                if (_networkClient is null)
+                    PrintStats();
+            }
+
+            Console.WriteLine(mixedQueued
+                ? $"Смешанная вставка отправлена: {legacyEdits.Length} legacy + {spatialPlacements.Length} OBB блок(ов)."
+                : "Смешанная вставка отклонена сервером или локальной проверкой.");
+            return;
+        }
+
         if (_spatialClipboard is { Length: > 0 })
         {
             if (!TryCreateSpatialClipboardPlacements(out SpatialBlockPlacement[] spatialPlacements)
@@ -3302,6 +3411,39 @@ public sealed class ShipBuilderScene
 
         placements = result;
         return true;
+    }
+
+    private bool TryCreateMixedClipboardPlacements(out BlockEdit[] legacyEdits, out SpatialBlockPlacement[] spatialPlacements)
+    {
+        legacyEdits = [];
+        spatialPlacements = [];
+        if (_clipboard is not { Length: > 0 } || _spatialClipboard is not { Length: > 0 }
+            || _targetStructure != Ship || IsSpatialTargetActive
+            || !Ship.Grid.IsInside(_target.X, _target.Y, _target.Z)
+            || Ship.Grid.GetBlock(_target.X, _target.Y, _target.Z).IsAir)
+            return false;
+
+        int anchorX = _target.X + (int)_target.Normal.X;
+        int anchorY = _target.Y + (int)_target.Normal.Y;
+        int anchorZ = _target.Z + (int)_target.Normal.Z;
+        if (!Ship.Grid.IsInside(anchorX, anchorY, anchorZ))
+            return false;
+
+        legacyEdits = BuildPasteEditsAt(anchorX, anchorY, anchorZ);
+        Vector3 anchorCenter = Ship.CellToLocal(anchorX, anchorY, anchorZ);
+        var placements = new SpatialBlockPlacement[_spatialClipboard.Length];
+        for (int i = 0; i < _spatialClipboard.Length; i++)
+        {
+            SpatialClipboardBlock block = _spatialClipboard[i];
+            var geometry = new BlockInstanceGeometry(
+                anchorCenter + block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation);
+            placements[i] = new SpatialBlockPlacement(block.BlockId, geometry);
+        }
+
+        spatialPlacements = placements;
+        return legacyEdits.Length > 0 && spatialPlacements.Length > 0;
     }
 
     private bool TryGetSpatialMoveOffset(SpatialBlock anchor, out Vector3 offset)

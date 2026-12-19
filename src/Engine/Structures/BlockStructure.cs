@@ -318,6 +318,117 @@ public partial class BlockStructure : SceneObject
         && CanReplaceSpatialGeometry(replacements)
         && TryReplaceSpatialBlocks(replacements);
 
+    /// <summary>Проверяет атомарную вставку legacy-ячеек и свободных OBB-блоков одной группой.</summary>
+    public bool CanPlaceMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z, ushort BlockId)> legacyPlacements,
+        IReadOnlyList<SpatialBlockPlacement> spatialPlacements)
+    {
+        ArgumentNullException.ThrowIfNull(legacyPlacements);
+        ArgumentNullException.ThrowIfNull(spatialPlacements);
+        int totalCount = legacyPlacements.Count + spatialPlacements.Count;
+        if (IsDestroyed || legacyPlacements.Count == 0 || spatialPlacements.Count == 0
+            || totalCount > MaximumBatchPlacementCount
+            || _spatialWorld.Count > MaximumSpatialBlockCount - totalCount
+            || _coreSpatialInstanceId == 0
+            || _nextSpatialInstanceId >= long.MaxValue - totalCount)
+            return false;
+
+        SynchronizeLegacyGrid();
+        var staging = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock);
+        foreach (SpatialBlock existing in _spatialWorld.GetAll())
+            if (!staging.TryAdd(existing, rejectOverlaps: false))
+                return false;
+
+        var uniqueCells = new HashSet<(int X, int Y, int Z)>();
+        for (int i = 0; i < legacyPlacements.Count; i++)
+        {
+            var placement = legacyPlacements[i];
+            BlockDefinition? definition = Registry.Find(placement.BlockId);
+            if (placement.BlockId == 0
+                || !Grid.IsInside(placement.X, placement.Y, placement.Z)
+                || !uniqueCells.Add((placement.X, placement.Y, placement.Z))
+                || !Grid.GetBlock(placement.X, placement.Y, placement.Z).IsAir
+                || definition is null || !definition.Buildable
+                || !definition.AllowsSize(Vector3.One))
+                return false;
+
+            long id = _nextSpatialInstanceId + i + 1;
+            var geometry = new BlockInstanceGeometry(
+                CellToLocal(placement.X, placement.Y, placement.Z),
+                BlockDimensions.Unit,
+                Quaternion.Identity);
+            if (!staging.TryAdd(new SpatialBlock(id, new Block(placement.BlockId, definition.MaxHealth), geometry)))
+                return false;
+        }
+
+        for (int i = 0; i < spatialPlacements.Count; i++)
+        {
+            SpatialBlockPlacement placement = spatialPlacements[i];
+            BlockDefinition? definition = Registry.Find(placement.BlockId);
+            if (definition is null || !definition.Buildable || !definition.CanResize
+                || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
+                || !placement.Geometry.IsValid)
+                return false;
+
+            double mass = definition.Mass * placement.Geometry.Dimensions.Volume;
+            if (!double.IsFinite(mass) || mass <= 0d || mass > float.MaxValue)
+                return false;
+
+            long id = _nextSpatialInstanceId + legacyPlacements.Count + i + 1;
+            var block = new Block(
+                placement.BlockId,
+                ScaleMaximumHealth(definition, placement.Geometry));
+            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+                return false;
+        }
+
+        return FindConnectedSpatialInstances(staging, _coreSpatialInstanceId).Count == staging.Count;
+    }
+
+    /// <summary>Атомарно вставляет смешанную группу legacy и OBB одной Builder history транзакцией.</summary>
+    public bool TryPlaceMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z, ushort BlockId)> legacyPlacements,
+        IReadOnlyList<SpatialBlockPlacement> spatialPlacements)
+    {
+        ArgumentNullException.ThrowIfNull(legacyPlacements);
+        ArgumentNullException.ThrowIfNull(spatialPlacements);
+        return TryExecuteBuilderEdit(() =>
+        {
+            if (!CanPlaceMixedBlocks(legacyPlacements, spatialPlacements))
+                return false;
+
+            BuilderEditSnapshot before = CaptureBuilderEditSnapshot();
+            bool Rollback()
+            {
+                if (!TryApplyBuilderEditSnapshot(before))
+                    throw new InvalidOperationException("Не удалось откатить смешанную вставку legacy/OBB.");
+                return false;
+            }
+
+            foreach (var placement in legacyPlacements)
+            {
+                Grid.SetBlock(
+                    placement.X, placement.Y, placement.Z,
+                    new Block(placement.BlockId, Registry.Find(placement.BlockId)!.MaxHealth));
+                int index = Index(placement.X, placement.Y, placement.Z);
+                _blockParameters.Remove(index);
+                _adaptiveBlocks.Remove(index);
+            }
+
+            // Сначала синхронизируем новые legacy-ячеки, затем добавляем OBB.
+            // Проверка связности увидит только итоговую смешанную конструкцию.
+            SynchronizeLegacyGrid();
+            if (!TryPlaceSpatialBlocks(spatialPlacements, out _))
+                return Rollback();
+
+            Recalculate();
+            if (IsDestroyed || Stats.DisconnectedCount != 0)
+                return Rollback();
+
+            return true;
+        });
+    }
+
     /// <summary>Проверяет смешанное перемещение legacy/OBB без изменения геометрии.</summary>
     public bool CanMoveMixedBlocks(
         IReadOnlyList<(int X, int Y, int Z)> legacySources,

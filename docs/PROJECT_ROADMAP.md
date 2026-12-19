@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `2c42d26f3f19140baff4f1b2b4292275e6cf8a1a` (PR #71–#89 merged). PR #86/#87 добавили атомарные mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview. CI PR #89: Release Build, 229/229 тестов, 0 ошибок/пропусков. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
+**Проверенная кодовая база master:** `01f8aeb3ced57220cb5fd93c3561bc6bd1dadd31` (PR #71–#90 merged). PR #86/#87 — mixed Move/Rotate (protocol v23/v24); PR #89 — общий mixed gizmo и ghost preview. PR #91 открыт: mixed clipboard copy/paste, одна Builder-транзакция и protocol v25; CI ожидается. PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82 — единая точка входа Transform с режимами Move/Rotate; PR #84 — общие X/Y/Z move handles и rotation rings для legacy-grid и OBB-групп. CI PR #84: Release Build успешен, 225/225 тестов, 0 ошибок и 0 пропусков (9 warnings).
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -526,7 +526,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86/#87/#89 добавили атомарные mixed Move/Rotate, отдельные сетевые команды protocol v23/v24, общий X/Y/Z gizmo и ghost preview для legacy+OBB. Остаются mixed clipboard и ручная проверка Vulkan-клиента. Далее — связать геометрию с функциональными системами корабля.
+Первый UI-проход, OBB Move Gizmo и OBB Rotation Gizmo входят в master. PR #78 завершил кольца X/Y/Z, угловой snap и серверно-авторитетный произвольный поворот (protocol v22). PR #82 добавил единую точку входа Transform с режимами Move/Rotate. PR #84 добавил общие X/Y/Z handles и rings для каждого типа геометрии. PR #86/#87/#89 добавили атомарные mixed Move/Rotate, protocol v23/v24, общий X/Y/Z gizmo и ghost preview. PR #91 (ещё не в master) добавляет смешанный clipboard copy/paste, общую preview-валидацию и сетевую команду protocol v25. Остаётся ручная проверка Vulkan-клиента.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -559,7 +559,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 |---|---:|---|
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 85% | Move/Rotate gizmo теперь единый для каждого типа геометрии, но смешанные legacy+OBB группы, общий clipboard и совместная транзакция ещё не готовы |
-| Единый Transform Gizmo | 95% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87 — атомарные mixed Move/Rotate. Не готов mixed clipboard; ручной Vulkan UX-тест не выполнен |
+| Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87 — атомарные mixed Move/Rotate; PR #91 реализует mixed clipboard copy/paste (CI ожидается). Не выполнен ручной Vulkan UX-тест |
 | Продвинутые формы, чертежи и анализ корабля | 10% | Базовая геометрия есть, но triangle/wedge/bevel, blueprints, mirroring и расчёт характеристик не завершены |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
@@ -598,7 +598,7 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - Rotation Gizmo (PR #78): кольца X/Y/Z, угловой snap 15° по умолчанию, произвольный угол, ghost preview с проверкой коллизий/связности и серверная атомарная транзакция (protocol v22).
 - Локальная геометрическая проверка — только preview. Сервер получает InstanceId группы, смещение или pivot/ось/угол и повторно проверяет коллизии и связность всей конструкции.
 - Состояния здоровья, размеры, InstanceId и ориентации сохраняются при Move/Rotate; клиент ждёт авторитетный snapshot/delta.
-- PR #86 добавляет смешанный Move для выделенных legacy+OBB блоков через одну серверную транзакцию. Смешанный drag gizmo, Rotate и clipboard пока остаются отдельными задачами.
+- PR #86/#87 добавили смешанные Move/Rotate, PR #89 — общий gizmo/ghost preview. PR #91 добавляет mixed clipboard copy/paste с одной серверной транзакцией; CI ожидается.
 - [x] Undo/Redo реализовано в PR #62 и находится в master: до 100 успешных транзакций, серверная авторитетность, Ctrl+Z/Ctrl+Y, восстановление legacy grid/OBB/adaptive-состояния и subdivision budget. CI после синхронизации с master: 169 тестов, 0 ошибок/пропусков.
 - [x] Стабильная PlayerId и серверная аутентификация завершены в PR #67–#69: TLS pinning, клиентский ECDSA P-256 ключ, одноразовый challenge-response, rate limiting и привязка PlayerId к ClientConnection.
 - [x] Builder persistence в PR #70 (master): AES-256-GCM, снимки по PlayerId, проверка владельца/ContentHash, немедленное сохранение, autosave, финальная запись и reconnect/restart integration-тест; Release Build и 194 теста успешны.

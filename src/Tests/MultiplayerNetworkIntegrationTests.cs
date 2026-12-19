@@ -388,6 +388,24 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.False(mixedRotateRejected.Accepted);
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
 
+        await first.SendAsync(new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 109,
+            LegacyEdits: [new BlockEdit(-1, 0, 0, hullId)],
+            SpatialPlacements:
+            [
+                new SpatialBlockPlacementData(
+                    hullId,
+                    CenterX: 10f, CenterY: 10f, CenterZ: 10f,
+                    SizeX: 1f, SizeY: 1f, SizeZ: 1f,
+                    RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f)
+            ]));
+        ServerMessage mixedPlaceRejected = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 109,
+            NetworkTimeout);
+        Assert.False(mixedPlaceRejected.Accepted);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
+
         await first.SendAsync(new ClientSpatialBlockTransformCommand(
             NetworkMessageTypes.TransformSpatialBlocks,
             RequestId: 106,
