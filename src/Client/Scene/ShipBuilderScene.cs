@@ -31,7 +31,9 @@ public enum ShipBuilderTool
     Move,
     /// <summary>Показывает предпросмотр вставки из буфера; ЛКМ подтверждает операцию.</summary>
     Paste,
-    /// <summary>Поворачивает выделенную группу вокруг выбранной оси сетки.</summary>
+    /// <summary>Единый инструмент преобразования: режим перемещения или вращения.</summary>
+    Transform,
+    /// <summary>Совместимость со старым выбором инструмента вращения.</summary>
     Rotate,
 }
 
@@ -119,6 +121,7 @@ public sealed class ShipBuilderScene
     private float _spatialMoveGizmoStartCoordinate;
     private Vector3 _spatialMoveGizmoOffset;
     private float _spatialRotationSnapDegrees = 15f;
+    private bool _transformRotateMode;
     private bool _spatialRotationGizmoDragging;
     private BlockRotationAxis _spatialRotationGizmoAxis;
     private Vector3 _spatialRotationGizmoPivot;
@@ -213,13 +216,16 @@ public sealed class ShipBuilderScene
         && RegistryCanResize(selected.Block.Id);
     public float SpatialMoveSnap => _spatialMoveSnap;
     public bool CanUseSpatialMoveGizmo => Mode == ClientGameMode.Builder
-        && ActiveTool == ShipBuilderTool.Move
+        && (ActiveTool == ShipBuilderTool.Move
+            || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
     public bool CanUseSpatialRotationGizmo => Mode == ClientGameMode.Builder
-        && ActiveTool == ShipBuilderTool.Rotate
+        && (ActiveTool == ShipBuilderTool.Rotate
+            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
         && _selectedSpatialBlocks.Count > 0
         && _selectedBlocks.Count == 0;
+    public bool TransformRotateMode => _transformRotateMode;
     public float SpatialRotationSnapDegrees => _spatialRotationSnapDegrees;
 
     public ShipBuilderTool ActiveTool { get; private set; } = ShipBuilderTool.Place;
@@ -232,7 +238,19 @@ public sealed class ShipBuilderScene
         CancelSpatialMoveGizmo();
         CancelSpatialRotationGizmo();
         _rotationAxis = axis;
-        ActiveTool = ShipBuilderTool.Rotate;
+        SetTransformRotateMode(true);
+    }
+
+    /// <summary>Переключает подрежим единого инструмента Transform.</summary>
+    public void SetTransformRotateMode(bool rotate)
+    {
+        if (Mode != ClientGameMode.Builder)
+            return;
+
+        CancelSpatialMoveGizmo();
+        CancelSpatialRotationGizmo();
+        _transformRotateMode = rotate;
+        ActiveTool = ShipBuilderTool.Transform;
     }
 
     /// <summary>Задаёт шаг привязки поворота OBB-группы в градусах.</summary>
@@ -258,9 +276,20 @@ public sealed class ShipBuilderScene
         if (!Enum.IsDefined(tool))
             return;
 
-        if (tool != ShipBuilderTool.Move)
+        if (tool == ShipBuilderTool.Move)
+        {
+            _transformRotateMode = false;
+            tool = ShipBuilderTool.Transform;
+        }
+        else if (tool == ShipBuilderTool.Rotate)
+        {
+            _transformRotateMode = true;
+            tool = ShipBuilderTool.Transform;
+        }
+
+        if (tool != ShipBuilderTool.Transform || _transformRotateMode)
             CancelSpatialMoveGizmo();
-        if (tool != ShipBuilderTool.Rotate)
+        if (tool != ShipBuilderTool.Transform || !_transformRotateMode)
             CancelSpatialRotationGizmo();
 
         if (tool == ShipBuilderTool.Paste)
@@ -648,6 +677,18 @@ public sealed class ShipBuilderScene
                 case ShipBuilderTool.Copy:
                     SelectTarget(placeSelectGroup, placeAddToSelection);
                     CopySelection();
+                    break;
+
+                case ShipBuilderTool.Transform:
+                    if (_transformRotateMode)
+                    {
+                        if (!TryBeginSpatialRotationGizmoDrag() && _selectedSpatialBlocks.Count == 0)
+                            RotateSelection();
+                    }
+                    else if (!TryBeginSpatialMoveGizmoDrag())
+                    {
+                        MoveSelection();
+                    }
                     break;
 
                 case ShipBuilderTool.Move:
@@ -1536,7 +1577,9 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (ActiveTool == ShipBuilderTool.Rotate && _selectedSpatialBlocks.Count > 0)
+        if ((ActiveTool == ShipBuilderTool.Rotate
+                || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
+            && _selectedSpatialBlocks.Count > 0)
         {
             if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialRotateAnchor))
                 return;
@@ -1563,7 +1606,9 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (ActiveTool == ShipBuilderTool.Move && _selectedSpatialBlocks.Count > 0)
+        if ((ActiveTool == ShipBuilderTool.Move
+                || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode)
+            && _selectedSpatialBlocks.Count > 0)
         {
             if (!TryGetSpatialSelectionAnchor(out SpatialBlock spatialMoveAnchor))
                 return;
@@ -1598,7 +1643,8 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (ActiveTool == ShipBuilderTool.Rotate)
+        if (ActiveTool == ShipBuilderTool.Rotate
+            || ActiveTool == ShipBuilderTool.Transform && _transformRotateMode)
         {
             if (_selectedBlocks.Count == 0)
                 return;
@@ -1646,7 +1692,9 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (ActiveTool != ShipBuilderTool.Move || _selectedBlocks.Count == 0)
+        if ((ActiveTool != ShipBuilderTool.Move
+                && !(ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode))
+            || _selectedBlocks.Count == 0)
             return;
 
         var anchor = _selectedBlocks.Contains(_selectionAnchor) ? _selectionAnchor : _selectedBlocks.First();

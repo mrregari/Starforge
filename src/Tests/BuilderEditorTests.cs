@@ -72,6 +72,41 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void ShipBuilderScene_TransformToolSwitchesBetweenMoveAndRotateModes()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+
+        scene.SetBuilderTool(ShipBuilderTool.Transform);
+        Assert.Equal(ShipBuilderTool.Transform, scene.ActiveTool);
+        Assert.False(scene.TransformRotateMode);
+
+        scene.SetTransformRotateMode(true);
+        Assert.Equal(ShipBuilderTool.Transform, scene.ActiveTool);
+        Assert.True(scene.TransformRotateMode);
+
+        scene.SetTransformRotateMode(false);
+        Assert.Equal(ShipBuilderTool.Transform, scene.ActiveTool);
+        Assert.False(scene.TransformRotateMode);
+    }
+
+    [Theory]
+    [InlineData(ShipBuilderTool.Move, false)]
+    [InlineData(ShipBuilderTool.Rotate, true)]
+    public void ShipBuilderScene_LegacyTransformToolSelectionMapsToUnifiedTool(
+        ShipBuilderTool legacyTool,
+        bool expectedRotateMode)
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+
+        scene.SetBuilderTool(legacyTool);
+
+        Assert.Equal(ShipBuilderTool.Transform, scene.ActiveTool);
+        Assert.Equal(expectedRotateMode, scene.TransformRotateMode);
+    }
+
+    [Fact]
     public void ShipBuilderGizmoMath_SnapsPositiveAndNegativeOffsetsSymmetrically()
     {
         Assert.Equal(0.25f, ShipBuilderGizmoMath.SnapOffset(0.13f, 0.25f));

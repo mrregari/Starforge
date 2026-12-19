@@ -134,20 +134,35 @@ public static class ShipBuilderUi
                 scene.SetBuilderTool(ShipBuilderTool.Remove);
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Copy ? "> " : "")}COPY"))
                 scene.SetBuilderTool(ShipBuilderTool.Copy);
-            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Move ? "> " : "")}MOVE"))
-                scene.SetBuilderTool(ShipBuilderTool.Move);
+            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Transform ? "> " : "")}TRANSFORM"))
+                scene.SetBuilderTool(ShipBuilderTool.Transform);
+            if (scene.ActiveTool == ShipBuilderTool.Transform)
+            {
+                if (ImGui.Button($"{(!scene.TransformRotateMode ? "> " : "")}MOVE MODE"))
+                    scene.SetTransformRotateMode(false);
+                if (ImGui.Button($"{(scene.TransformRotateMode ? "> " : "")}ROTATE MODE"))
+                    scene.SetTransformRotateMode(true);
+            }
             if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Paste ? "> " : "")}PASTE FROM CLIPBOARD"))
                 scene.BeginPastePreview();
             ImGui.Separator();
-            ImGui.Text("ROTATE LEGACY GRID GROUP 90°"u8);
-            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
+            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode)
+            {
+                ImGui.Text("ROTATE LEGACY GRID GROUP 90°"u8);
+            }
+            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
+                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.X ? "> " : "")}ROTATE X"))
                 scene.SetRotationAxis(BlockRotationAxis.X);
-            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
+            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
+                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Y ? "> " : "")}ROTATE Y"))
                 scene.SetRotationAxis(BlockRotationAxis.Y);
-            if (ImGui.Button($"{(scene.ActiveTool == ShipBuilderTool.Rotate && scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
+            if (scene.ActiveTool == ShipBuilderTool.Transform && scene.TransformRotateMode
+                && ImGui.Button($"{(scene.RotationAxis == BlockRotationAxis.Z ? "> " : "")}ROTATE Z"))
                 scene.SetRotationAxis(BlockRotationAxis.Z);
             ImGui.Text("LMB USE TOOL  |  SHIFT GROUP  |  CTRL ADD/TOGGLE"u8);
-            ImGui.Text("MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
+            ImGui.Text(scene.TransformRotateMode && scene.ActiveTool == ShipBuilderTool.Transform
+                ? "ROTATE: DRAG OBB RING OR CLICK LEGACY ROTATE AXIS"u8
+                : "MOVE: SELECT GROUP, THEN CLICK TARGET FACE"u8);
             if (scene.CanUseSpatialRotationGizmo)
             {
                 ImGui.Separator();
