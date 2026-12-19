@@ -1346,8 +1346,14 @@ public sealed class ShipBuilderScene
             float brightness = 0.4f + 0.6f * healthFraction;
 
             // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
-            bool selected = structure == Ship && _selectedBlocks.Contains((x, y, z));
-            bool targeted = !IsSpatialTargetActive && structure == _targetStructure && _target.X == x && _target.Y == y && _target.Z == z;
+            bool hasSpatialInstance = structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacySpatial);
+            bool selected = structure == Ship
+                && (_selectedBlocks.Contains((x, y, z))
+                    || hasSpatialInstance && _selectedSpatialBlocks.Contains(legacySpatial.InstanceId));
+            bool targeted = !IsSpatialTargetActive && structure == _targetStructure
+                && _target.X == x && _target.Y == y && _target.Z == z;
+            if (IsSpatialTargetActive && structure == _spatialTargetStructure && hasSpatialInstance)
+                targeted = legacySpatial.InstanceId == _spatialTarget.Block.InstanceId;
             float tint = !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
             Vector3 blockColor = definition.Color * brightness;
             if (selected)
@@ -1406,12 +1412,6 @@ public sealed class ShipBuilderScene
             });
         }
 
-        int meshId = structure == Ship ? 1 : structure == Drone ? 2 : 0;
-        if (meshId != 0 && GetMesh(meshId, out _) is not null)
-        {
-            var gridOrigin = Matrix4x4.CreateTranslation(-grid.SizeX * 0.5f, -grid.SizeY * 0.5f, -grid.SizeZ * 0.5f);
-            items.Add(new DrawItem { Mvp = gridOrigin * structureMatrix * viewProjection, Color = new Vector4(0.62f, 0.66f, 0.72f, 1f), LightTint = new Vector4(lightInStructure, 0.08f), MeshId = meshId });
-        }
     }
 
     private static Vector4 GetInverseScale(Vector3 dimensions) =>
