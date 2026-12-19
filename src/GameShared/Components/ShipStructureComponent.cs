@@ -1,3 +1,4 @@
+using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
 
@@ -8,6 +9,9 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
 {
     private long _cachedGeometryRevision = long.MinValue;
     private ShipPropulsionStats _cachedPropulsionStats;
+    private ShipThruster[] _cachedThrusters = [];
+    private float _cachedPowerOutput;
+    private float _cachedNonThrusterPowerDemand;
 
     public BlockStructure Structure { get; } =
         structure ?? throw new ArgumentNullException(nameof(structure));
@@ -26,9 +30,15 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         double maneuveringTorque = 0d;
         double powerDraw = 0d;
         double powerOutput = 0d;
+        double nonThrusterPowerDemand = 0d;
+        var thrusters = new List<ShipThruster>();
 
         foreach (var block in Structure.EnumerateSpatialBlocks())
         {
+            // Отсоединённая от ядра группа уже не является частью управляемого корабля.
+            if (!Structure.IsSpatialBlockConnected(block.InstanceId))
+                continue;
+
             var definition = Structure.Registry.Find(block.Block.Id);
             if (definition is null || block.Block.Health == 0)
                 continue;
@@ -48,6 +58,26 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             maneuveringTorque += definition.ManeuveringTorque * contribution;
             powerDraw += definition.PowerDraw * contribution;
             powerOutput += definition.PowerOutput * contribution;
+
+            if (definition.MaxThrust > 0f)
+            {
+                // Сначала локальное направление прототипа поворачивается ориентацией конкретного блока.
+                Vector3 direction = Vector3.Transform(
+                    definition.ThrustDirection, block.Geometry.Orientation);
+                float directionLengthSquared = direction.LengthSquared();
+                if (float.IsFinite(directionLengthSquared) && directionLengthSquared > 1e-12f)
+                {
+                    thrusters.Add(new ShipThruster(
+                        Vector3.Normalize(direction),
+                        ToFiniteFloat(definition.MaxThrust * contribution),
+                        ToFiniteFloat(definition.PowerDraw * contribution)));
+                }
+            }
+            else
+            {
+                // Не-двигательные потребители остаются базовой нагрузкой корабля.
+                nonThrusterPowerDemand += definition.PowerDraw * contribution;
+            }
         }
 
         _cachedPropulsionStats = new ShipPropulsionStats(
@@ -55,12 +85,71 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             ToFiniteFloat(maneuveringTorque),
             ToFiniteFloat(powerOutput),
             ToFiniteFloat(powerDraw));
+        _cachedPowerOutput = _cachedPropulsionStats.PowerOutput;
+        _cachedNonThrusterPowerDemand = ToFiniteFloat(nonThrusterPowerDemand);
+        _cachedThrusters = thrusters.ToArray();
         _cachedGeometryRevision = revision;
         return _cachedPropulsionStats;
     }
 
+    /// <summary>
+    /// Рассчитывает суммарную силу установленных двигателей для локального управляющего вектора.
+    /// Каждый двигатель создаёт силу только вдоль собственного направления; обратную тягу
+    /// дают только модули, физически направленные в противоположную сторону.
+    /// </summary>
+    public Vector3 GetAvailableThrust(Vector3 requestedThrust)
+    {
+        if (!IsFinite(requestedThrust))
+            throw new ArgumentOutOfRangeException(nameof(requestedThrust));
+
+        _ = GetPropulsionStats();
+        float inputLengthSquared = requestedThrust.LengthSquared();
+        if (!float.IsFinite(inputLengthSquared) || inputLengthSquared <= 1e-12f)
+            return Vector3.Zero;
+
+        float inputLength = MathF.Sqrt(inputLengthSquared);
+        float inputMagnitude = MathF.Min(inputLength, 1f);
+        Vector3 requestedDirection = requestedThrust / inputLength;
+
+        // Сначала считаем потребление только тех двигателей, которые реально
+        // проецируются на текущую команду. Установленный, но не задействованный
+        // боковой/вертикальный двигатель не расходует полную мощность впустую.
+        double activePowerDemand = _cachedNonThrusterPowerDemand;
+        foreach (ShipThruster thruster in _cachedThrusters)
+        {
+            float alignment = Vector3.Dot(thruster.Direction, requestedDirection);
+            if (alignment > 1e-5f)
+                activePowerDemand += thruster.PowerDraw * alignment * inputMagnitude;
+        }
+
+        float powerAvailability = activePowerDemand <= 1e-6d
+            ? 1f
+            : (float)Math.Clamp(_cachedPowerOutput / activePowerDemand, 0d, 1d);
+
+        Vector3 totalForce = Vector3.Zero;
+        foreach (ShipThruster thruster in _cachedThrusters)
+        {
+            float alignment = Vector3.Dot(thruster.Direction, requestedDirection);
+            if (alignment <= 1e-5f)
+                continue;
+
+            float thrust = thruster.MaximumThrust
+                * alignment
+                * inputMagnitude
+                * powerAvailability;
+            totalForce += thruster.Direction * thrust;
+        }
+
+        return IsFinite(totalForce) ? totalForce : Vector3.Zero;
+    }
+
     private static float ToFiniteFloat(double value) =>
         (float)Math.Clamp(value, 0d, float.MaxValue);
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private readonly record struct ShipThruster(Vector3 Direction, float MaximumThrust, float PowerDraw);
 }
 
 /// <summary>Сводка силовых модулей всей конструкции корабля.</summary>

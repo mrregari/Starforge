@@ -397,7 +397,7 @@ public sealed class EntityRuntimeTests
         var message = new ClientShipInput(
             NetworkMessageTypes.ShipInput,
             17,
-            new ShipControlState(1f, -0.5f, 0.25f, -1f, Strafe: 0.6f));
+            new ShipControlState(1f, -0.5f, 0.25f, -1f, Strafe: 0.6f, Vertical: 0.4f));
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
         string json = JsonSerializer.Serialize(message, options);

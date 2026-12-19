@@ -35,6 +35,20 @@ public sealed class ShipPropulsionTests
               maxThrust: "120"
               maneuveringTorque: "30"
               powerDraw: "20"
+              thrustDirection: "0,0,-1"
+        """;
+
+    private const string SideEnginePrototype = """
+        id: block_side_engine
+        name: Боковой двигатель
+        components:
+          - type: shipBlock
+            properties:
+              mass: "2"
+              maxHealth: "20"
+              maxThrust: "120"
+              powerDraw: "20"
+              thrustDirection: "1,0,0"
         """;
 
     private const string ReactorPrototype = """
@@ -66,6 +80,30 @@ public sealed class ShipPropulsionTests
         """;
 
     [Fact]
+    public void ShipBlockComponent_NormalizesAndValidatesPrototypeThrustDirection()
+    {
+        var normalized = new ShipBlockComponent(
+            mass: 1f,
+            maxHealth: 20,
+            maxThrust: 10f,
+            thrustDirection: new Vector3(3f, 0f, 0f));
+        Assert.Equal(Vector3.UnitX, normalized.ThrustDirection);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ShipBlockComponent(
+                mass: 1f,
+                maxHealth: 20,
+                maxThrust: 10f,
+                thrustDirection: Vector3.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ShipBlockComponent(
+                mass: 1f,
+                maxHealth: 20,
+                maxThrust: 10f,
+                thrustDirection: new Vector3(float.MaxValue)));
+    }
+
+    [Fact]
     public void PropulsionStats_AggregateModulesAndScaleWithReactorIntegrity()
     {
         Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
@@ -95,6 +133,46 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipStructureComponent_OnlyActiveThrustersConsumeAvailableReactorPower()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml(CorePrototype);
+        prototypes.LoadYaml(EnginePrototype);
+        prototypes.LoadYaml(SideEnginePrototype);
+        prototypes.LoadYaml(ReactorPrototype);
+        prototypes.LoadYaml(BaseShipPrototype);
+        prototypes.LoadYaml(ScoutPrototype);
+
+        var factories = GameComponentFactories.CreateDefault();
+        factories.ValidateAll(prototypes);
+        var registry = BlockRegistry.Build(prototypes, factories);
+        var structure = new BlockStructure("directional-power-test", 5, 5, 5, registry);
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X - 1, structure.Core.Y, structure.Core.Z, "block_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_side_engine"));
+        Assert.True(structure.PlaceBlockAt(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z, "block_reactor"));
+
+        Block reactor = structure.Grid.GetBlock(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z);
+        Assert.True(structure.Grid.SetBlock(
+            structure.Core.X, structure.Core.Y + 1, structure.Core.Z,
+            reactor.WithHealth(30)));
+        structure.Refresh();
+
+        var component = new ShipStructureComponent(structure);
+        ShipPropulsionStats stats = component.GetPropulsionStats();
+        Assert.Equal(0.75f, stats.PowerAvailability, 2);
+
+        // Боковой двигатель установлен, но при продольной команде он не активен,
+        // поэтому его 20 единиц потребления не отнимают мощность у кормового двигателя.
+        Vector3 forwardThrust = component.GetAvailableThrust(-Vector3.UnitZ);
+        Assert.Equal(0f, forwardThrust.X, 5);
+        Assert.Equal(-120f, forwardThrust.Z, 3);
+    }
+
+    [Fact]
     public void ShipControlSystem_UsesInstalledThrustAndCurrentShipMass()
     {
         Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
@@ -110,6 +188,113 @@ public sealed class ShipPropulsionTests
         Assert.Equal(fixture.Structure.Stats.TotalMass, physics.Mass, 4);
         Assert.True(physics.LinearVelocity.Z < 0f);
         Assert.True(physics.LinearVelocity.Length() > 0f);
+    }
+
+    [Fact]
+    public void ShipStructureComponent_ThrustIsLimitedToInstalledEngineDirection()
+    {
+        Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
+        var component = new ShipStructureComponent(fixture.Structure);
+
+        Vector3 forward = component.GetAvailableThrust(-Vector3.UnitZ);
+        Vector3 strafe = component.GetAvailableThrust(Vector3.UnitX);
+        Vector3 reverse = component.GetAvailableThrust(Vector3.UnitZ);
+
+        Assert.Equal(0f, forward.X, 5);
+        Assert.Equal(0f, forward.Y, 5);
+        Assert.Equal(-120f, forward.Z, 3);
+        Assert.Equal(Vector3.Zero, strafe);
+        Assert.Equal(Vector3.Zero, reverse);
+    }
+
+    [Fact]
+    public void ShipControlSystem_UsesRotatedSpatialEngineDirection()
+    {
+        Fixture fixture = CreateFixture(engineCount: 0, includeReactor: true);
+        Quaternion engineRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2f);
+        Vector3 expectedLocalDirection = Vector3.Normalize(
+            Vector3.Transform(-Vector3.UnitZ, engineRotation));
+        var engineGeometry = new BlockInstanceGeometry(
+            fixture.Structure.CellToLocal(
+                fixture.Structure.Core.X + 1,
+                fixture.Structure.Core.Y,
+                fixture.Structure.Core.Z),
+            BlockDimensions.Unit,
+            engineRotation);
+        var enginePlacement = new SpatialBlockPlacement(
+            fixture.Structure.Registry.Get("block_engine").Id,
+            engineGeometry);
+
+        Assert.True(fixture.Structure.TryPlaceSpatialBlocks([enginePlacement], out _));
+
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(
+            Throttle: -expectedLocalDirection.Z,
+            Pitch: 0f,
+            Yaw: 0f,
+            Roll: 0f,
+            Strafe: expectedLocalDirection.X));
+
+        new ShipControlSystem().Update(entities, 0.1f);
+
+        Vector3 actualVelocity = ship.GetComponent<PhysicsComponent>().LinearVelocity;
+        Assert.True(actualVelocity.Length() > 0f);
+        Assert.True(Vector3.Dot(Vector3.Normalize(actualVelocity), expectedLocalDirection) > 0.999f);
+    }
+
+    [Fact]
+    public void ShipControlSystem_UsesVerticalInputForRotatedLiftEngine()
+    {
+        Fixture fixture = CreateFixture(engineCount: 0, includeReactor: true);
+        Quaternion engineRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        Vector3 expectedLocalDirection = Vector3.Normalize(
+            Vector3.Transform(-Vector3.UnitZ, engineRotation));
+        var engineGeometry = new BlockInstanceGeometry(
+            fixture.Structure.CellToLocal(
+                fixture.Structure.Core.X + 1,
+                fixture.Structure.Core.Y,
+                fixture.Structure.Core.Z),
+            BlockDimensions.Unit,
+            engineRotation);
+        var enginePlacement = new SpatialBlockPlacement(
+            fixture.Structure.Registry.Get("block_engine").Id,
+            engineGeometry);
+
+        Assert.True(fixture.Structure.TryPlaceSpatialBlocks([enginePlacement], out _));
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(
+            Throttle: 0f, Pitch: 0f, Yaw: 0f, Roll: 0f, Vertical: 1f));
+
+        new ShipControlSystem().Update(entities, 0.1f);
+
+        Vector3 velocity = ship.GetComponent<PhysicsComponent>().LinearVelocity;
+        Assert.True(expectedLocalDirection.Y > 0.999f);
+        Assert.True(velocity.Y > 0f);
+        Assert.Equal(0f, velocity.X, 5);
+        Assert.Equal(0f, velocity.Z, 5);
+    }
+
+    [Fact]
+    public void ShipStructureComponent_DamagedEngineLosesDirectionalThrust()
+    {
+        Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
+        var component = new ShipStructureComponent(fixture.Structure);
+        int engineX = fixture.Structure.Core.X - 1;
+        Block engine = fixture.Structure.Grid.GetBlock(
+            engineX, fixture.Structure.Core.Y, fixture.Structure.Core.Z);
+
+        Assert.True(fixture.Structure.Grid.SetBlock(
+            engineX, fixture.Structure.Core.Y, fixture.Structure.Core.Z,
+            engine.WithHealth(10)));
+        fixture.Structure.Refresh();
+
+        Vector3 thrust = component.GetAvailableThrust(-Vector3.UnitZ);
+        Assert.Equal(-60f, thrust.Z, 3);
+        Assert.Equal(0f, thrust.X, 5);
     }
 
     [Fact]

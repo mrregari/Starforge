@@ -61,11 +61,12 @@ public static class GameComponentFactories
         float maneuveringTorque = reader.Single("maneuveringTorque", 0f);
         float powerDraw = reader.Single("powerDraw", 0f);
         float powerOutput = reader.Single("powerOutput", 0f);
+        Vector3 thrustDirection = reader.ReadVector3("thrustDirection", -Vector3.UnitZ);
         reader.ThrowIfUnknown();
         return new ShipBlockComponent(
             mass, maxHealth, isCore, buildable, color, sortOrder,
             canResize, minSize, maxSize, shape,
-            maxThrust, maneuveringTorque, powerDraw, powerOutput);
+            maxThrust, maneuveringTorque, powerDraw, powerOutput, thrustDirection);
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)

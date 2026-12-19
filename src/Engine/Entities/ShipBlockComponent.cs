@@ -23,7 +23,8 @@ public sealed class ShipBlockComponent : IComponent
         float maxThrust = 0f,
         float maneuveringTorque = 0f,
         float powerDraw = 0f,
-        float powerOutput = 0f)
+        float powerOutput = 0f,
+        Vector3? thrustDirection = null)
     {
         if (!float.IsFinite(mass) || mass <= 0f)
             throw new ArgumentOutOfRangeException(nameof(mass), "Масса блока должна быть положительным конечным числом.");
@@ -41,11 +42,22 @@ public sealed class ShipBlockComponent : IComponent
         ValidateNonNegative(powerDraw, nameof(powerDraw));
         ValidateNonNegative(powerOutput, nameof(powerOutput));
 
+        Vector3 direction = thrustDirection ?? -Vector3.UnitZ;
+        float directionLengthSquared = direction.LengthSquared();
+        if (!IsFinite(direction) || !float.IsFinite(directionLengthSquared)
+            || directionLengthSquared < 1e-12f)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(thrustDirection),
+                "Направление тяги должно быть конечным ненулевым вектором без переполнения.");
+        }
+
         Shape = shape;
         MaxThrust = maxThrust;
         ManeuveringTorque = maneuveringTorque;
         PowerDraw = powerDraw;
         PowerOutput = powerOutput;
+        ThrustDirection = Vector3.Normalize(direction);
         CanResize = canResize;
         if (!canResize)
         {
@@ -123,6 +135,9 @@ public sealed class ShipBlockComponent : IComponent
     /// <summary>Выработка энергии на кубический метр.</summary>
     public float PowerOutput { get; }
 
+    /// <summary>Локальное направление силы двигателя в осях установленного блока (нормализовано).</summary>
+    public Vector3 ThrustDirection { get; }
+
     /// <summary>Проверяет, разрешён ли заданный размер этим прототипом.</summary>
     public bool AllowsSize(Vector3 size) =>
         BlockDimensions.IsSupported(size)
@@ -130,6 +145,9 @@ public sealed class ShipBlockComponent : IComponent
         && size.X <= MaximumSize.X && size.Y <= MaximumSize.Y && size.Z <= MaximumSize.Z;
 
     private static bool IsUnit(float value) => float.IsFinite(value) && value is >= 0f and <= 1f;
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     private static void ValidateNonNegative(float value, string parameterName)
     {

@@ -11,3 +11,4 @@ components:
       maxThrust: "120"
       maneuveringTorque: "30"
       powerDraw: "20"
+      thrustDirection: "0,0,-1" # Направление силы двигателя в локальных осях блока (нос корабля — -Z).
