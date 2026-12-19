@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 20;
+    public const int Version = 21;
 }
 
 public static class NetworkMessageTypes
@@ -30,6 +30,8 @@ public static class NetworkMessageTypes
     public const string ConnectionClosed = "connectionClosed";
     public const string EntitySnapshot = "entitySnapshot";
     public const string EntityDelta = "entityDelta";
+    public const string RequestRemoteShipSnapshot = "requestRemoteShipSnapshot";
+    public const string RemoteShipSnapshot = "remoteShipSnapshot";
     public const string ShipInput = "shipInput";
     public const string ChangeMode = "changeMode";
     public const string ChangeSector = "changeSector";
@@ -70,6 +72,20 @@ public sealed record ClientBuilderHistoryCommand(string Type, long RequestId)
 {
     public bool IsValid => RequestId > 0
         && (Type == NetworkMessageTypes.UndoBuilderEdit || Type == NetworkMessageTypes.RedoBuilderEdit);
+}
+
+/// <summary>Запрос полного снимка геометрии видимого корабля для восстановления delta-базы.</summary>
+public sealed record ClientRemoteShipSnapshotRequest(
+    string Type,
+    long RequestId,
+    long EntityId,
+    long KnownGeometryRevision)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RequestRemoteShipSnapshot
+        && RequestId > 0
+        && EntityId > 0
+        && KnownGeometryRevision >= 0;
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
