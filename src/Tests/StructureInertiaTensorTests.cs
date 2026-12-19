@@ -78,6 +78,19 @@ public sealed class StructureInertiaTensorTests
     }
 
     [Fact]
+    public void TryMultiply_UsesDiagonalAndOffDiagonalInertiaTerms()
+    {
+        var inertia = new StructureInertiaTensor(
+            Ixx: 4d, Iyy: 5d, Izz: 6d,
+            Ixy: 1d, Ixz: 0.5d, Iyz: 0.25d);
+
+        Assert.True(inertia.TryMultiply(new Vector3(1f, -2f, 0.5f), out Vector3 momentum));
+        Assert.Equal(2.25f, momentum.X, 6);
+        Assert.Equal(-8.875f, momentum.Y, 6);
+        Assert.Equal(3f, momentum.Z, 6);
+    }
+
+    [Fact]
     public void TrySolve_UsesDiagonalInertiaToCalculateAngularAcceleration()
     {
         var inertia = new StructureInertiaTensor(
