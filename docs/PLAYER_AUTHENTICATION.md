@@ -47,7 +47,7 @@ Keep the PFX, private key and password out of the repository and logs. Back up t
 The merged server/client networking layer implements:
 - TLS 1.2/1.3 before any JSON protocol bytes; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
 - A protocol-v19 two-step handshake: client sends P-256 SubjectPublicKeyInfo, server issues a 256-bit one-time challenge, client signs the domain-separated challenge, and server returns the stable PlayerId only after verification.
-- Client PKCS##8 key persistence via `PlayerKeyPairStore`; the private key is never sent over the network.
+- Client PKCS#8 key persistence via `PlayerKeyPairStore`; the private key is never sent over the network.
 - A per-IP limit of five failed authentication proofs per minute and a global cap on pending challenges.
 - The authenticated PlayerId is stored on the server-side ClientConnection; the temporary TCP client ID remains a routing identifier.
 
