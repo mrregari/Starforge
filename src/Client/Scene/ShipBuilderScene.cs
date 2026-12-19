@@ -104,6 +104,12 @@ public sealed class ShipBuilderScene
     private float _droneAngle;
     private float _inspectAngle;
     private bool _inspect;
+    private Vector3 _debugPreviousPosition;
+    private Quaternion _debugPreviousRotation = Quaternion.Identity;
+    private Vector3 _debugMeasuredVelocity;
+    private Vector3 _debugMeasuredAcceleration;
+    private float _debugAngularSpeedDegreesPerSecond;
+    private bool _hasDebugTelemetrySample;
 
     private BlockStructure? _targetStructure;
     private BlockRaycastHit _target;
@@ -200,6 +206,7 @@ public sealed class ShipBuilderScene
         _builderShip.Parameters.Set("Название", ParameterValue.Text("Строительный корабль"));
         _gameplayShip.Parameters.Set("Название", ParameterValue.Text("Игровой корабль"));
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
+        _debugPreviousPosition = Ship.Transform.Position;
         PrintStats();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
@@ -224,6 +231,26 @@ public sealed class ShipBuilderScene
     public ShipSteeringMode SteeringMode { get; private set; } = ShipSteeringMode.Mouse;
 
     public FreeCamera Camera { get; private set; }
+
+    /// <summary>Показывать ли локальный визуальный полигон в игровом режиме.</summary>
+    public bool DebugArenaVisible { get; private set; } = true;
+
+    /// <summary>Показывать ли окно телеметрии движения.</summary>
+    public bool DebugTelemetryVisible { get; private set; } = true;
+
+    /// <summary>Измеренная по изменению клиентского трансформа скорость, м/с.</summary>
+    public float DebugSpeedMetersPerSecond => _debugMeasuredVelocity.Length();
+    public float DebugSpeedKilometersPerHour => DebugSpeedMetersPerSecond * 3.6f;
+    public float DebugAccelerationMetersPerSecondSquared => _debugMeasuredAcceleration.Length();
+    public float DebugAngularSpeedDegreesPerSecond => _debugAngularSpeedDegreesPerSecond;
+    public Vector3 DebugMeasuredVelocity => _debugMeasuredVelocity;
+    public Vector3 DebugPosition => Ship.Transform.Position;
+    public string DebugTelemetrySource => _networkClient is null
+        ? "LOCAL TRANSFORM SAMPLE"
+        : "NETWORK-INTERPOLATED TRANSFORM SAMPLE";
+
+    public void SetDebugArenaVisible(bool visible) => DebugArenaVisible = visible;
+    public void SetDebugTelemetryVisible(bool visible) => DebugTelemetryVisible = visible;
 
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
     public BlockDefinition SelectedBlock { get; private set; }
@@ -556,6 +583,18 @@ public sealed class ShipBuilderScene
             Console.WriteLine($"Управление кораблём: {SteeringMode}.");
         }
 
+        if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
+        {
+            DebugArenaVisible = !DebugArenaVisible;
+            Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
+        }
+
+        if (input.ConsumeToggleDebugTelemetry() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
+        {
+            DebugTelemetryVisible = !DebugTelemetryVisible;
+            Console.WriteLine(DebugTelemetryVisible ? "Телеметрия включена." : "Телеметрия скрыта.");
+        }
+
         // Сначала применяем серверный snapshot. При переходе между секторами
         // он содержит новую принадлежность корабля и актуальное ECS-состояние.
         ApplyNetworkMessages();
@@ -576,6 +615,8 @@ public sealed class ShipBuilderScene
                 Ship.Transform.Rotation = state.Rotation.ToQuaternion();
             }
         }
+
+        UpdateDebugTelemetry(deltaSeconds);
 
         if (input.ConsumeSectorTransition() && !uiWantsKeyboard)
             RequestSectorTransition();
@@ -1164,6 +1205,66 @@ public sealed class ShipBuilderScene
         }
     }
 
+    /// <summary>
+    /// Оценивает телеметрию по движению клиентского трансформа. Это диагностическое измерение,
+    /// а не серверная скорость: отдельные PhysicsComponent ещё не передаются клиенту.
+    /// Телепорты и смена сектора сбрасывают выборку, чтобы не показывать ложный пик скорости.
+    /// </summary>
+    private void UpdateDebugTelemetry(float deltaSeconds)
+    {
+        if (Mode != ClientGameMode.Gameplay || !float.IsFinite(deltaSeconds)
+            || deltaSeconds <= 1e-5f || deltaSeconds > 1f)
+        {
+            _hasDebugTelemetrySample = false;
+            _debugMeasuredVelocity = Vector3.Zero;
+            _debugMeasuredAcceleration = Vector3.Zero;
+            _debugAngularSpeedDegreesPerSecond = 0f;
+            return;
+        }
+
+        Vector3 position = Ship.Transform.Position;
+        Quaternion rotation = Ship.Transform.Rotation;
+        if (!_hasDebugTelemetrySample)
+        {
+            _debugPreviousPosition = position;
+            _debugPreviousRotation = rotation;
+            _debugMeasuredVelocity = Vector3.Zero;
+            _debugMeasuredAcceleration = Vector3.Zero;
+            _debugAngularSpeedDegreesPerSecond = 0f;
+            _hasDebugTelemetrySample = true;
+            return;
+        }
+
+        Vector3 displacement = position - _debugPreviousPosition;
+        // Переход/телепорт не является физическим ускорением.
+        if (!IsFinite(displacement) || displacement.LengthSquared() > 10_000f)
+        {
+            _debugMeasuredVelocity = Vector3.Zero;
+            _debugMeasuredAcceleration = Vector3.Zero;
+            _debugAngularSpeedDegreesPerSecond = 0f;
+            _debugPreviousPosition = position;
+            _debugPreviousRotation = rotation;
+            return;
+        }
+
+        Vector3 measuredVelocity = displacement / deltaSeconds;
+        _debugMeasuredAcceleration = (measuredVelocity - _debugMeasuredVelocity) / deltaSeconds;
+        _debugMeasuredVelocity = measuredVelocity;
+
+        Quaternion deltaRotation = Quaternion.Normalize(
+            rotation * Quaternion.Inverse(_debugPreviousRotation));
+        float absoluteW = Math.Clamp(MathF.Abs(deltaRotation.W), 0f, 1f);
+        float angleRadians = 2f * MathF.Acos(absoluteW);
+        _debugAngularSpeedDegreesPerSecond =
+            angleRadians / deltaSeconds * (180f / MathF.PI);
+
+        _debugPreviousPosition = position;
+        _debugPreviousRotation = rotation;
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
     /// <summary>Шаг симуляции с фиксированным интервалом.</summary>
     public void FixedUpdate(float stepSeconds)
     {
@@ -1186,6 +1287,9 @@ public sealed class ShipBuilderScene
 
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
+
+        if (Mode == ClientGameMode.Gameplay && DebugArenaVisible)
+            DebugTestArena.AppendDrawItems(viewProjection, items, DebugSpeedKilometersPerHour);
 
         if (CanUseSpatialScaleGizmo)
             AddSpatialScaleGizmo(viewProjection, items);
