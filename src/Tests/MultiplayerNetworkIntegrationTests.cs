@@ -560,6 +560,52 @@ public sealed class MultiplayerNetworkIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task BuilderRoom_TamperedSaveRejectsLoginWithoutOverwritingFile()
+    {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.BuilderTamperTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Guid playerId = Guid.Empty;
+
+        try
+        {
+            await using (RunningServer server = RunningServer.Start(persistenceDirectory))
+            {
+                TestPeer peer = await TestPeer.ConnectAsync(server, identityKey);
+                playerId = peer.Handshake.PlayerId;
+                await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                await peer.DisposeAsync();
+                await WaitForPlayerDisconnectAsync(server);
+            }
+
+            string builderPath = Path.Combine(
+                persistenceDirectory, "builders", $"builder-{playerId:N}.sfbuilder");
+            byte[] tampered = await File.ReadAllBytesAsync(builderPath);
+            tampered[^1] ^= 0x40;
+            await File.WriteAllBytesAsync(builderPath, tampered);
+            byte[] expectedUnchangedContents = await File.ReadAllBytesAsync(builderPath);
+
+            await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
+            {
+                await using TestPeer rejected = await TestPeer.OpenAsync(
+                    restarted, NetworkProtocol.Version, restarted.Content.Hash, identityKey);
+                Assert.False(rejected.Handshake.Accepted);
+                Assert.Contains("сохранение Builder повреждено", rejected.Handshake.Message, StringComparison.OrdinalIgnoreCase);
+            }
+
+            byte[] actualContents = await File.ReadAllBytesAsync(builderPath);
+            Assert.Equal(expectedUnchangedContents, actualContents);
+        }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
+
     private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
