@@ -49,7 +49,8 @@ public sealed class TcpGameClient : IDisposable
         string host,
         int port,
         string contentHash,
-        string? serverCertificateSha256 = null)
+        string? serverCertificateSha256 = null,
+        string? playerKeyPath = null)
     {
         var client = new TcpClient { NoDelay = true };
         StreamReader? reader = null;
@@ -95,7 +96,10 @@ public sealed class TcpGameClient : IDisposable
                 AutoFlush = true
             };
 
-            using ECDsa playerKey = PlayerKeyPairStore.LoadOrCreate();
+            // Профильный путь загружает только уже существующий ключ: потерянная личность не заменяется автоматически.
+            using ECDsa playerKey = string.IsNullOrWhiteSpace(playerKeyPath)
+                ? PlayerKeyPairStore.LoadOrCreate()
+                : PlayerKeyPairStore.LoadExisting(playerKeyPath);
             byte[] publicKey = playerKey.ExportSubjectPublicKeyInfo();
             var request = new ClientHandshake(
                 NetworkProtocol.Version,
