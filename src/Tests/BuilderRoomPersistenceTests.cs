@@ -172,7 +172,7 @@ public sealed class BuilderRoomPersistenceTests
                 .Select(seconds => later with { SavedAtUtc = earlier.SavedAtUtc.AddSeconds(seconds) })
                 .ToArray();
             await Task.WhenAll(competingSnapshots
-                .Select(store.SaveAsync)
+                .Select(snapshot => store.SaveAsync(snapshot))
                 .Append(store.SaveAsync(earlier)));
 
             BuilderRoomSnapshot loaded = (await store.LoadAsync(playerId))!;
