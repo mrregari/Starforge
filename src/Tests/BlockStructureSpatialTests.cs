@@ -822,4 +822,81 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.IsSpatialBlockConnected(ids[1]));
     }
 
+    [Fact]
+    public void LegacyBlockCanResizeIntoSpatialGeometryAndKeepItsSupportFace()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long instanceId = legacy.InstanceId;
+
+        var dimensions = new BlockDimensions(new Vector3(1f, 2f, 0.5f));
+        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions));
+
+        Assert.False(structure.IsLegacySpatialBlock(instanceId));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock resized));
+        Assert.Equal(dimensions, resized.Geometry.Dimensions);
+        Assert.Equal(new Vector3(1f, 0f, 0f), resized.Geometry.Center);
+        Assert.True(structure.IsSpatialBlockConnected(instanceId));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+
+        SpatialBlock core = Assert.Single(
+            structure.SpatialBlocks,
+            block => block.InstanceId == structure.CoreSpatialInstanceId);
+        Assert.True(core.TouchesFace(resized));
+    }
+
+    [Fact]
+    public void LegacyBlockCanRotateItsOwnGeometryWithoutChangingItsSupportContact()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long instanceId = legacy.InstanceId;
+
+        Assert.True(structure.TryResizeSpatialBlock(
+            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f))));
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock before));
+
+        Assert.True(structure.CanRotateSpatialBlocks(
+            [instanceId], before.Geometry.Center, BlockRotationAxis.X, 1));
+        Assert.True(structure.TryRotateSpatialBlocks(
+            [instanceId], before.Geometry.Center, BlockRotationAxis.X, 1));
+
+        Assert.False(structure.IsLegacySpatialBlock(instanceId));
+        Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock after));
+        Quaternion expected = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(expected, after.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.Equal(before.Geometry.Center, after.Geometry.Center);
+        Assert.Equal(before.Geometry.Dimensions, after.Geometry.Dimensions);
+        SpatialBlock core = Assert.Single(
+            structure.SpatialBlocks,
+            block => block.InstanceId == structure.CoreSpatialInstanceId);
+        Assert.True(core.TouchesFace(after));
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void SpatialRemovalCanRemoveAnUnmodifiedLegacyBlock()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+
+        Assert.Equal(1, structure.RemoveSpatialBlocks([legacy.InstanceId]));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.False(structure.TryGetSpatialBlock(legacy.InstanceId, out _));
+        Assert.Equal(1, structure.Stats.BlockCount);
+    }
+
 }
