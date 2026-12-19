@@ -26,6 +26,8 @@ public sealed class BlockDefinition
         CanResize = data.CanResize;
         MinimumSize = data.MinimumSize;
         MaximumSize = data.MaximumSize;
+        Shape = data.Shape;
+        ShapeGeometry = ConvexBlockShapeLibrary.Get(data.Shape);
     }
 
     public ushort Id { get; }
@@ -40,6 +42,8 @@ public sealed class BlockDefinition
     public bool CanResize { get; }
     public Vector3 MinimumSize { get; }
     public Vector3 MaximumSize { get; }
+    public BlockShapeKind Shape { get; }
+    public ConvexBlockShape ShapeGeometry { get; }
 
     /// <summary>Проверяет, допустим ли физический размер экземпляра для этого прототипа.</summary>
     public bool AllowsSize(Vector3 size) =>
