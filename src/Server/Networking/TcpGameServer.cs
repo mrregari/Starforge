@@ -66,6 +66,7 @@ public sealed class TcpGameServer(
     public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
     public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
     public int ConnectedClientCount => _clients.Count;
+    public int ConnectedIdentityCount => _onlinePlayerIds.Count;
 
     public void Start()
     {
@@ -669,7 +670,6 @@ public sealed class TcpGameServer(
                         }
                     }
 
-                    _onlinePlayerIds.Remove(connection.PlayerId);
                     // Удаление сущности будет видно остальным клиентам как EntityDelta.
                     connection.Runtime.Sectors.RemoveEntity(connection.ControlledEntityId);
                     connection.Entities.Remove(connection.ControlledEntityId);
@@ -694,6 +694,13 @@ public sealed class TcpGameServer(
                 {
                     Console.WriteLine($"Ошибка финального сохранения Builder игрока {finalBuilderSnapshot.PlayerId}: {exception}");
                 }
+            }
+
+            if (connection is not null)
+            {
+                // Не допускаем повторный вход до завершения финального сохранения.
+                lock (_simulationLock)
+                    _onlinePlayerIds.Remove(connection.PlayerId);
             }
 
             if (connection is null)
