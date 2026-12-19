@@ -119,7 +119,6 @@ public sealed class ShipBuilderScene
     private SpatialClipboardBlock[]? _spatialClipboard;
     private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
     private Vector3 _spatialPlacementDimensions = Vector3.One;
-    private bool _spatialPlacementEnabled = true;
     private bool _matchSupportSize;
     private float _spatialMoveSnap = 0.25f;
     private bool _spatialMoveGizmoDragging;
@@ -400,7 +399,6 @@ public sealed class ShipBuilderScene
             return;
 
         SelectedBlock = definition;
-        _spatialPlacementEnabled = true;
         _spatialPlacementDimensions = Vector3.Clamp(
             _spatialPlacementDimensions,
             definition.MinimumSize,
@@ -409,7 +407,6 @@ public sealed class ShipBuilderScene
 
     public void SetSpatialPlacementEnabled(bool enabled)
     {
-        _spatialPlacementEnabled = true;
         ActiveTool = ShipBuilderTool.Place;
         if (!enabled)
             Console.WriteLine("Размещение по фиксированной сетке отключено: используется точная привязка к граням.");
@@ -3990,7 +3987,6 @@ public sealed class ShipBuilderScene
         CancelLegacyRotationGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
-        _spatialPlacementEnabled = false;
         _spatialGhostPreview = null;
         _clipboard = null;
         _targetStructure = null;
