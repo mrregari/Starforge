@@ -1,5 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Engine.Structures;
@@ -452,28 +456,46 @@ public sealed class MultiplayerNetworkIntegrationTests
     private sealed class RunningServer : IAsyncDisposable
     {
         private readonly TcpGameServer _server;
+        private readonly X509Certificate2 _certificate;
         private readonly CancellationTokenSource _simulationShutdown = new();
         private readonly Task _simulationTask;
 
         private RunningServer(GameContent content)
         {
             Content = content;
+            _certificate = CreateServerCertificate();
+            CertificateSha256 = CertificatePin.Compute(_certificate);
             _server = new TcpGameServer(
                 IPAddress.Loopback,
                 0,
                 content,
                 () => CreateTestShip(content.Blocks),
-                GalaxyRegistry.CreateDevelopmentRegistry());
+                GalaxyRegistry.CreateDevelopmentRegistry(),
+                tlsCertificate: _certificate);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
 
         public GameContent Content { get; }
+        public string CertificateSha256 { get; }
         public IPEndPoint EndPoint => _server.LocalEndpoint;
         public int LoadedSectorRuntimeCount => _server.LoadedSectorRuntimeCount;
         public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
 
         public static RunningServer Start() => new(ContentLoader.Load());
+
+        private static X509Certificate2 CreateServerCertificate()
+        {
+            using RSA rsa = RSA.Create(2048);
+            var request = new CertificateRequest(
+                "CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(names.Build());
+            return request.CreateSelfSigned(
+                DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        }
 
         private async Task RunSimulationAsync()
         {
@@ -503,6 +525,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             _simulationShutdown.Cancel();
             await _simulationTask;
             await _server.DisposeAsync();
+            _certificate.Dispose();
             _simulationShutdown.Dispose();
         }
     }
@@ -512,14 +535,17 @@ public sealed class MultiplayerNetworkIntegrationTests
         private readonly TcpClient _client;
         private readonly StreamReader _reader;
         private readonly StreamWriter _writer;
+        private readonly SslStream _transport;
 
         private TestPeer(
             TcpClient client,
+            SslStream transport,
             StreamReader reader,
             StreamWriter writer,
             ServerHandshakeResponse handshake)
         {
             _client = client;
+            _transport = transport;
             _reader = reader;
             _writer = writer;
             Handshake = handshake;
@@ -540,10 +566,20 @@ public sealed class MultiplayerNetworkIntegrationTests
             string contentHash)
         {
             var client = new TcpClient { NoDelay = true };
+            SslStream? tlsStream = null;
             try
             {
-                await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
-                NetworkStream stream = client.GetStream();
+                using var timeout = new CancellationTokenSource(NetworkTimeout);
+                await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port, timeout.Token);
+                tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false,
+                    (_, certificate, _, errors) => CertificatePin.Validate(certificate, server.CertificateSha256, errors));
+                await tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                }, timeout.Token);
+                Stream stream = tlsStream;
                 var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
                 var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
                 {
@@ -553,7 +589,6 @@ public sealed class MultiplayerNetworkIntegrationTests
                 var handshake = new ClientHandshake(protocolVersion, contentHash);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
-                using var timeout = new CancellationTokenSource(NetworkTimeout);
                 string? line = await reader.ReadLineAsync(timeout.Token);
                 if (line is null)
                     throw new EndOfStreamException("Сервер закрыл соединение до ответа handshake.");
@@ -562,10 +597,11 @@ public sealed class MultiplayerNetworkIntegrationTests
                     JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
                     ?? throw new InvalidDataException("Сервер прислал пустой ответ handshake.");
 
-                return new TestPeer(client, reader, writer, response);
+                return new TestPeer(client, tlsStream, reader, writer, response);
             }
             catch
             {
+                tlsStream?.Dispose();
                 client.Dispose();
                 throw;
             }
@@ -622,6 +658,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         {
             _writer.Dispose();
             _reader.Dispose();
+            _transport.Dispose();
             _client.Dispose();
             return ValueTask.CompletedTask;
         }
