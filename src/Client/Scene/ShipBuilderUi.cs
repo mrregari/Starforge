@@ -94,6 +94,17 @@ public static class ShipBuilderUi
             }
 
             ImGui.Separator();
+            if (scene.CanUseSpatialMoveGizmo)
+            {
+                ImGui.Separator();
+                ImGui.Text("SPATIAL MOVE GIZMO"u8);
+                float moveSnap = scene.SpatialMoveSnap;
+                if (ImGui.InputFloat("MOVE SNAP (m)", ref moveSnap))
+                    scene.SetSpatialMoveSnap(moveSnap);
+                ImGui.Text("DRAG X / Y / Z AXIS HANDLES"u8);
+                ImGui.Text("RELEASE TO COMMIT  |  RED = X, GREEN = Y, BLUE = Z"u8);
+            }
+
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
