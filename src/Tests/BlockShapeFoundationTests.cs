@@ -230,6 +230,39 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void ExampleModLoadsBuildableConvexHullPrototypesWithShapeScaledMassAndHealth()
+    {
+        GameContent content = ContentLoader.Load();
+
+        BlockDefinition wedge = content.Blocks.Get("example_wedge_hull");
+        BlockDefinition corner = content.Blocks.Get("example_corner_wedge_hull");
+        BlockDefinition beveled = content.Blocks.Get("example_beveled_hull");
+
+        Assert.True(wedge.Buildable);
+        Assert.True(corner.Buildable);
+        Assert.True(beveled.Buildable);
+        Assert.Equal(BlockShapeKind.Wedge, wedge.Shape);
+        Assert.Equal(BlockShapeKind.CornerWedge, corner.Shape);
+        Assert.Equal(BlockShapeKind.BeveledBox, beveled.Shape);
+
+        Assert.Equal((ushort)30, wedge.GetMaximumHealth(BlockDimensions.Unit));
+        Assert.Equal((ushort)10, corner.GetMaximumHealth(BlockDimensions.Unit));
+        Assert.Equal((ushort)50, beveled.GetMaximumHealth(BlockDimensions.Unit));
+
+        ConvexShapeMassProperties wedgeMass = wedge.ShapeGeometry.CalculateMassProperties(
+            BlockDimensions.Unit, wedge.Mass);
+        ConvexShapeMassProperties cornerMass = corner.ShapeGeometry.CalculateMassProperties(
+            BlockDimensions.Unit, corner.Mass);
+        ConvexShapeMassProperties beveledMass = beveled.ShapeGeometry.CalculateMassProperties(
+            BlockDimensions.Unit, beveled.Mass);
+
+        Assert.Equal(0.75d, wedgeMass.Mass, 5);
+        Assert.Equal(0.25d, cornerMass.Mass, 5);
+        Assert.Equal(1.25d, beveledMass.Mass, 5);
+        Assert.False(string.IsNullOrWhiteSpace(content.Hash));
+    }
+
+    [Fact]
     public void RemoteSnapshotValidationUsesConvexShapeMaximumHealth()
     {
         var prototypes = new PrototypeManager();
