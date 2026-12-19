@@ -165,7 +165,7 @@ public sealed class SectorPersistenceTests
 
             SectorSnapshot? loaded = await store.LoadAsync(runtime.Id);
             Assert.NotNull(loaded);
-            Assert.Equal(newer.SavedAtUtc, loaded.SavedAtUtc);
+            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(newer.SavedAtUtc.ToUnixTimeMilliseconds()), loaded.SavedAtUtc);
         }
         finally
         {

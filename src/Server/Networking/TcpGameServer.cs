@@ -486,7 +486,7 @@ public sealed class TcpGameServer(
                     false,
                     NetworkProtocol.Version,
                     content.Hash,
-                    "Не удалось восстановить личную верфь или принадлежащий игроку корабль; сохранения не изменены.");
+                    "Сохранение Builder повреждено или несовместимо либо не удалось восстановить принадлежащий игровой корабль; сохранения не изменены.");
                 await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
                 return;
             }

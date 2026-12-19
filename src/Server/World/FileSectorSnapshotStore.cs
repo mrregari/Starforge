@@ -78,7 +78,7 @@ public sealed class FileSectorSnapshotStore : IDisposable
             }
 
             if (_latestSavedAtUtcTicks.TryGetValue(snapshot.SectorId, out latestSavedAtTicks)
-                && savedAtTicks <= latestSavedAtTicks)
+                && savedAtTicks < latestSavedAtTicks)
             {
                 return;
             }
