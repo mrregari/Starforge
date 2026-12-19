@@ -66,7 +66,14 @@ public sealed class TcpGameServer(
     public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
     public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
     public int ConnectedClientCount => _clients.Count;
-    public int ConnectedIdentityCount => _onlinePlayerIds.Count;
+    public int ConnectedIdentityCount
+    {
+        get
+        {
+            lock (_simulationLock)
+                return _onlinePlayerIds.Count;
+        }
+    }
 
     public void Start()
     {
