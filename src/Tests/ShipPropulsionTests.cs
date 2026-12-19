@@ -148,6 +148,47 @@ public sealed class ShipPropulsionTests
     }
 
     [Fact]
+    public void ShipControlSystem_ModelsGyroscopicPrecessionWithoutAppliedTorque()
+    {
+        Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 0.35f);
+
+        Vector3 initialLocalAngularVelocity = new(0.35f, 0.55f, 0.2f);
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        physics.AngularVelocity = Vector3.Transform(initialLocalAngularVelocity, transform.Rotation);
+
+        var inertia = fixture.Structure.Stats.InertiaTensor;
+        Assert.True(inertia.TryMultiply(initialLocalAngularVelocity, out Vector3 initialAngularMomentum));
+        Vector3 gyroscopicTorque = Vector3.Cross(initialLocalAngularVelocity, initialAngularMomentum);
+        Assert.True(gyroscopicTorque.Length() > 1e-3f);
+        Assert.True(inertia.TrySolve(-gyroscopicTorque, out Vector3 expectedLocalAngularAcceleration));
+
+        const float deltaSeconds = 0.02f;
+        Vector3 expectedLocalAngularVelocity =
+            initialLocalAngularVelocity + expectedLocalAngularAcceleration * deltaSeconds;
+        Vector3 expectedWorldAngularVelocity = Vector3.Transform(
+            expectedLocalAngularVelocity, transform.Rotation);
+        expectedWorldAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
+
+        ship.GetComponent<ShipControlComponent>().SetInput(ShipControlState.Neutral);
+        new ShipControlSystem().Update(entities, deltaSeconds);
+
+        Assert.Equal(expectedWorldAngularVelocity.X, physics.AngularVelocity.X, 5);
+        Assert.Equal(expectedWorldAngularVelocity.Y, physics.AngularVelocity.Y, 5);
+        Assert.Equal(expectedWorldAngularVelocity.Z, physics.AngularVelocity.Z, 5);
+
+        Vector3 dampingOnly = Vector3.Transform(
+            initialLocalAngularVelocity, transform.Rotation)
+            * MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
+        Assert.True(Vector3.Distance(physics.AngularVelocity, dampingOnly) > 1e-5f);
+    }
+
+    [Fact]
     public void ShipControlSystem_EngineWithoutReactorProducesNoPoweredThrust()
     {
         Fixture fixture = CreateFixture(engineCount: 1, includeReactor: false);
