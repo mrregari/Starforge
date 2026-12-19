@@ -142,20 +142,19 @@
 
 ## Выпуклые формы блоков — реализация и следующие шаги
 
-**В master — PR #97–#99, CI 263/263:**
+**В master — PR #97–#102:**
 - `shipBlock` prototype accepts `shape`: `Box`, `Wedge`, `CornerWedge`, `BeveledBox`; default is `Box`.
-- `ConvexBlockShape` builds vertices/faces from half-spaces. `SpatialBlockWorld` uses OBB AABB only for broadphase and SAT for exact convex overlap.
+- `ConvexBlockShape` builds vertices/faces from half-spaces. `SpatialBlockWorld` uses AABB only for broadphase and SAT for exact convex overlap.
 - Face connectivity requires coplanar opposing faces with positive clipped intersection area; edge/vertex-only contact does not connect.
-- Point query and spatial/legacy raycast test the real convex volume, not the empty part of the OBB.
-- Mass, volume, COM, inertia and maximum health use the actual shape. Non-Box damage checks the true hit point and currently uses scalar integrity rather than box voxel subdivision.
-- All base-game prototypes are still Box; renderer and builder previews are currently cube-based. Do not enable a new shape in default content before mesh/render/picking preview work is complete.
+- Point query and spatial/legacy raycast test the actual convex volume, not the empty part of the OBB.
+- Mass, volume, COM, inertia and maximum health use the actual shape. Non-Box damage checks the true hit point and currently uses scalar integrity, not box voxel subdivision.
+- PR #101 renders convex geometry for local/remote legacy and OBB blocks and uses the same shape mesh for place/paste/move/rotate previews.
+- PR #102 exposes Wedge/CornerWedge/BeveledBox as buildable prototypes in the Example mod. Base-game hull prototypes intentionally remain Box until manual runtime workflow is verified.
 
-**Следующий порядок:**
-1. Build convex meshes from shape vertices/faces, preserve hard face normals.
-2. Render local and remote legacy/OBB blocks using the prototype shape.
-3. Render shape-aware place/paste/move/rotate previews.
-4. Only then enable Wedge/CornerWedge/BeveledBox prototypes in game content.
-5. Implement convex-shape-aware adaptive voxel subdivision and localized armor damage separately.
+**Остаётся:**
+1. Ручная Vulkan/ImGui-проверка placement, selection, removal, mixed Copy/Paste и Move/Rotate для каждой convex-формы.
+2. Чертежи/шаблоны: stable PrototypeId, версия формата, проверка применимости, import/export и зеркалирование.
+3. Convex-shape-aware adaptive voxel subdivision и локализованный урон брони — отдельный поздний этап.
 ## Переменные размеры блоков — фундаментальная модель
 
 - Прототип `shipBlock` определяет, можно ли менять размер экземпляра, а также минимальные и максимальные габариты по X/Y/Z.

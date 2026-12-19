@@ -57,9 +57,15 @@ public static class GameComponentFactories
         Vector3 minSize = reader.ReadVector3("minSize", defaultMinSize);
         Vector3 maxSize = reader.ReadVector3("maxSize", defaultMaxSize);
         BlockShapeKind shape = reader.EnumValue("shape", BlockShapeKind.Box);
+        float maxThrust = reader.Single("maxThrust", 0f);
+        float maneuveringTorque = reader.Single("maneuveringTorque", 0f);
+        float powerDraw = reader.Single("powerDraw", 0f);
+        float powerOutput = reader.Single("powerOutput", 0f);
         reader.ThrowIfUnknown();
         return new ShipBlockComponent(
-            mass, maxHealth, isCore, buildable, color, sortOrder, canResize, minSize, maxSize, shape);
+            mass, maxHealth, isCore, buildable, color, sortOrder,
+            canResize, minSize, maxSize, shape,
+            maxThrust, maneuveringTorque, powerDraw, powerOutput);
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)

@@ -30,14 +30,14 @@ public sealed class MultiplayerNetworkIntegrationTests
     [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
-        await using RunningServer server = RunningServer.Start();
+        await using RunningServer server = RunningServer.Start(withPropulsionModules: true);
         await using TestPeer first = await TestPeer.ConnectAsync(server);
         await using TestPeer second = await TestPeer.ConnectAsync(server);
 
         ServerMessage firstWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
 
-        Assert.Equal(2, firstWorld.Blocks!.Length);
+        Assert.Equal(4, firstWorld.Blocks!.Length);
         Assert.Single(firstEntities.Entities!);
         Assert.Equal(GalaxyRegistry.HomeSectorId, firstEntities.ControlledSectorId);
         Assert.Equal(new SectorCoordinates(0, 0, 0), firstEntities.ControlledSectorCoordinates);
@@ -47,7 +47,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage secondWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
 
-        Assert.Equal(2, secondWorld.Blocks!.Length);
+        Assert.Equal(4, secondWorld.Blocks!.Length);
         Assert.Equal(2, secondEntities.Entities!.Length);
         Assert.Contains(secondEntities.Entities, entity => entity.EntityId == firstEntityId);
 
@@ -63,7 +63,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
             NetworkTimeout);
         Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
-        Assert.Equal(2, joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
+        Assert.Equal(4, joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId).Blocks.Length);
 
         // Each session starts in its own Builder space. Editing it must not produce
         // a WorldDelta or changed remote geometry for another player.
@@ -109,7 +109,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         await second.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
 
         ServerMessage publishedWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(3, publishedWorld.Blocks!.Length);
+        Assert.Equal(5, publishedWorld.Blocks!.Length);
 
         ServerMessage publishResult = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
@@ -121,14 +121,14 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage publishedGeometry = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
                 && (message.RemoteShips?.Any(ship =>
-                        ship.EntityId == secondEntityId && ship.Blocks.Length == 3) == true
+                        ship.EntityId == secondEntityId && ship.Blocks.Length == 5) == true
                     || message.RemoteShipDeltas?.Any(delta =>
                         delta.EntityId == secondEntityId
                         && delta.BlockChanges.Any(block => block.BlockId == hullId)) == true),
             NetworkTimeout);
         if (publishedGeometry.RemoteShips?.SingleOrDefault(ship => ship.EntityId == secondEntityId) is RemoteShipState publishedShip)
         {
-            Assert.Equal(3, publishedShip.Blocks.Length);
+            Assert.Equal(5, publishedShip.Blocks.Length);
         }
         else
         {
@@ -141,7 +141,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         // Both clients leave their private Builder rooms before a sector transition.
         await first.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
         ServerMessage firstPublishedWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        Assert.Equal(2, firstPublishedWorld.Blocks!.Length);
+        Assert.Equal(4, firstPublishedWorld.Blocks!.Length);
         ServerMessage firstPublishResult = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.Accepted,
             NetworkTimeout);
@@ -898,7 +898,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -920,7 +920,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks),
+                () => CreateTestShip(content.Blocks, withPropulsionModules),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 snapshotStore: sectorSnapshotStore,
@@ -938,8 +938,10 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
 
-        public static RunningServer Start(string? persistenceDirectory = null) =>
-            new(ContentLoader.Load(), persistenceDirectory);
+        public static RunningServer Start(
+            string? persistenceDirectory = null,
+            bool withPropulsionModules = false) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules);
 
         private static X509Certificate2 CreateServerCertificate()
         {
@@ -968,11 +970,18 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry)
+        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
                 throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
+
+            if (withPropulsionModules
+                && (!ship.PlaceBlockAt(ship.Core.X - 1, ship.Core.Y, ship.Core.Z, "block_engine")
+                    || !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y + 1, ship.Core.Z, "block_reactor")))
+            {
+                throw new InvalidOperationException("Не удалось установить тестовые двигатель и реактор.");
+            }
 
             return ship;
         }

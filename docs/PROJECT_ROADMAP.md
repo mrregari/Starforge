@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенная кодовая база master:** `04fbee8d86ef03e396a0a311698087cf8cede571` (PR #71–#99 merged). PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
+**Последняя проверенная кодовая база master:** `3e718d33998e0d91dc2952191f5c02019fe3b95f` (PR #101–#102 merged). PR #86/#87/#89/#93 завершили смешанные Move/Rotate, общий gizmo, ghost preview и clipboard Copy/Paste (protocol v23–v25). PR #95 расширил ship analysis до объёма, bounds, COM и полного inertia tensor (CI 238/238). PR #97 добавил convex shape catalog и prototype metadata (CI 250/250); PR #98 подключил SAT, реальный face contact, point lookup и raycast (CI 257/257); PR #99 добавил реальную массу/COM/инерцию и shape-aware прочность (CI 263/263). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo; PR #78 — OBB Rotation Gizmo (protocol v22); PR #82/#84 — единый Transform для legacy-grid и OBB.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#99 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#102 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, mixed Transform/clipboard, ship analysis и convex shape physics находятся в master.
 
 ---
 
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `582f93eb115a0a0955ce1d82f37b07403bd08560`. PR #31–#93 входят в `master`. PR #86/#87/#89 завершили смешанный Move/Rotate и общий gizmo; PR #93 завершил смешанный clipboard Copy/Paste с общей атомарной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков.
+Проверенная кодовая база: `master` на commit `3e718d33998e0d91dc2952191f5c02019fe3b95f`. PR #31–#102 входят в `master`, включая convex Vulkan rendering и buildable convex hulls в Example-моде. PR #86/#87/#89 завершили смешанный Move/Rotate и общий gizmo; PR #93 завершил смешанный clipboard Copy/Paste с общей атомарной Builder-транзакцией и protocol v25. CI PR #93: Release Build, 232/232 теста, 0 ошибок/пропусков.
 
 ## Уже реализовано
 
@@ -196,7 +196,7 @@ Starforge — многопользовательская космическая 
 - Сетевая интерполяция, предсказание и серверная коррекция движения.
 - Физика обломков — после появления стабильной базовой модели.
 
-**Статус:** Transform, масса/центр масс блочной структуры и базовая кинематика есть; полноценные столкновения, инерция, модульная тяга и энергия/тепло не реализованы.
+**Статус:** Transform, фактическая масса/центр масс и базовая кинематика есть. Начата модульная тяга и энергетика от установленных прототипов (текущая ветка): агрегирование тяги/момента, потребления/выработки энергии и учёт повреждения модулей. Полноценные коллизии, интеграция тензора инерции в угловую динамику, распределение тяги по направлениям и тепловая модель остаются незавершёнными.
 
 ## Этап V. Строительство кораблей
 
@@ -218,7 +218,7 @@ Starforge — многопользовательская космическая 
 
 **Правило:** личная строительная комната остаётся изолированной. Совместное редактирование опубликованных кораблей, если оно появится, будет отдельной серверной системой прав и репликации.
 
-**Статус:** основа редактора, приватная песочница, публикация, базовые инструменты выделения/копирования и атомарный перенос групп реализованы в PR #44/#45; формы разных размеров, поворот модулей, ghost placement, чертежи и версионирование не завершены.
+**Статус:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, масштабируемые блоки и convex shapes с физикой/рендером реализованы. Wedge/CornerWedge/BeveledBox доступны в Example-моде (PR #101–#102). Остаются ручная Vulkan UX-проверка и чертежи/шаблоны с версионированием; convex adaptive fracture отложен.
 
 ## Этап VI. Игровой персонаж и экипаж
 
@@ -524,9 +524,9 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 **Ограничения, оставленные на следующие этапы:** adaptive voxel tree и внутренние фрагменты пока не передаются; универсальная репликация произвольных ECS-компонентов, spatial interest внутри сектора, client prediction/server correction и fuzz/load остаются отдельными задачами. Ручной графический тест двух клиентов не выполнялся.
 
-## Следующий этап — верфь и продвинутое строительство
+## Обновление: convex rendering и включение форм в Example-мод
 
-Первый UI-проход, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview и mixed clipboard Copy/Paste находятся в master (PR #75–#93). PR #95 добавил ship analysis; PR #97–#99 добавили convex shapes: prototype metadata, SAT narrowphase, реальный контакт граней, shape raycast/picking, объём, centroid, inertia и shape-aware max health. CI: 263/263 на PR #99. 19 декабря 2026 пользователь подтвердил runtime smoke test: сервер с TLS слушает порт, клиент успешно подтвердил сертификат/личность, hashes контента совпали и получен ECS snapshot revision 1. Этот запуск не проверяет интерактивный drag gizmo, Copy/Paste или другие UX-сценарии. Следующий технический этап — Vulkan mesh rendering и shape-aware ghost preview; после него можно включать новые формы в игровые prototypes. Adaptive voxel subdivision для не-Box shapes остаётся отдельной задачей.
+PR #75–#102 завершили первый UI-проход верфи, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview/clipboard, ship analysis, convex shape physics, Vulkan mesh rendering и shape-aware place/paste/move/rotate previews. PR #101 добавил единые выпуклые меши для локальных/удалённых legacy и OBB блоков; PR #102 добавил Wedge/CornerWedge/BeveledBox в Example-мод и ContentLoader integration test. Base-game prototypes пока остаются Box. CI PR #102: Release Build и полный test job — success. Ручная Vulkan/ImGui проверка drag/clipboard остаётся отдельным обязательным smoke test; она не заменяется CI. Следующий технический приоритет — модульная тяга и питание от установленных блоков. Shape-aware adaptive fracture и blueprints остаются отдельными этапами.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -556,9 +556,11 @@ PR #73/#74 завершили базовый цикл репликации ship 
 17. [ ] Ручной Vulkan/ImGui UX-тест: Move/Rotate drag, Copy/Paste preview/commit, удаление и повторное подключение в двух окнах.
 18. [x] Базовый ship analysis — PR #95: объём, AABB bounds, COM, полный inertia tensor и adaptive Box voxel remnants; CI 238/238.
 19. [x] Convex shape foundation + physics — PR #97–#99: Box/Wedge/CornerWedge/BeveledBox catalog, prototype metadata, SAT, face contact, point lookup/raycast, точные объём/centroid/inertia и shape-aware health/damage checks; CI PR #99 263/263.
-20. [ ] Vulkan mesh rendering для convex shapes, shape-aware ghost preview и единая визуальная геометрия для local/remote кораблей.
-21. [ ] Shape-aware adaptive voxel subdivision/damage для клиньев/скошенных форм.
-22. [ ] Чертежи/шаблоны, версионирование, зеркалирование и проверка применимости blueprint.
+20. [x] Vulkan mesh rendering для convex shapes, единая геометрия local/remote и shape-aware place/paste/move/rotate previews — PR #101.
+21. [x] Первые buildable Wedge/CornerWedge/BeveledBox prototypes в Example-мод, с ContentLoader integration test — PR #102.
+22. [ ] Ручная Vulkan/ImGui UX-проверка всех инструментов для convex shapes.
+23. [ ] Чертежи/шаблоны: стабильные PrototypeId, версия формата, валидация совместимости, импорт/экспорт и зеркалирование.
+24. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
 
@@ -567,7 +569,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 98% | Все операции включая mixed clipboard и общий Undo/Redo реализованы; остаётся ручная проверка Vulkan/ImGui UX |
 | Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87/#89/#93 — атомарные mixed Move/Rotate/Copy/Paste и ghost preview; CI 232/232. Не выполнен ручной Vulkan UX-тест |
-| Convex shapes и чертежи | 45% | Convex catalog, prototype metadata, SAT, contact/raycast, mass properties и shape-aware health готовы (PR #97–#99); не готовы Vulkan mesh, ghost preview, включение в content, adaptive voxel damage и blueprints |
+| Convex shapes и чертежи | 65% | Геометрия, SAT/contact/raycast, mass properties, Vulkan meshes/previews и Example prototypes готовы (PR #97–#102); остались ручной UX-тест, blueprints и поздний adaptive fracture |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
 

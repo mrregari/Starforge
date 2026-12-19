@@ -8,3 +8,4 @@ components:
       maxHealth: "15"
       color: "0.30,0.80,0.40"
       sortOrder: "30"
+      powerOutput: "100"

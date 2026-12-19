@@ -28,6 +28,10 @@ public sealed class BlockDefinition
         MaximumSize = data.MaximumSize;
         Shape = data.Shape;
         ShapeGeometry = ConvexBlockShapeLibrary.Get(data.Shape);
+        MaxThrust = data.MaxThrust;
+        ManeuveringTorque = data.ManeuveringTorque;
+        PowerDraw = data.PowerDraw;
+        PowerOutput = data.PowerOutput;
     }
 
     public ushort Id { get; }
@@ -44,6 +48,10 @@ public sealed class BlockDefinition
     public Vector3 MaximumSize { get; }
     public BlockShapeKind Shape { get; }
     public ConvexBlockShape ShapeGeometry { get; }
+    public float MaxThrust { get; }
+    public float ManeuveringTorque { get; }
+    public float PowerDraw { get; }
+    public float PowerOutput { get; }
 
     /// <summary>Максимальная прочность экземпляра с учётом фактического объёма его convex-формы.</summary>
     public ushort GetMaximumHealth(BlockDimensions dimensions)

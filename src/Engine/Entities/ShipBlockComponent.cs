@@ -19,7 +19,11 @@ public sealed class ShipBlockComponent : IComponent
         bool canResize = true,
         Vector3? minSize = null,
         Vector3? maxSize = null,
-        BlockShapeKind shape = BlockShapeKind.Box)
+        BlockShapeKind shape = BlockShapeKind.Box,
+        float maxThrust = 0f,
+        float maneuveringTorque = 0f,
+        float powerDraw = 0f,
+        float powerOutput = 0f)
     {
         if (!float.IsFinite(mass) || mass <= 0f)
             throw new ArgumentOutOfRangeException(nameof(mass), "Масса блока должна быть положительным конечным числом.");
@@ -32,8 +36,16 @@ public sealed class ShipBlockComponent : IComponent
 
         if (!Enum.IsDefined(shape))
             throw new ArgumentOutOfRangeException(nameof(shape));
+        ValidateNonNegative(maxThrust, nameof(maxThrust));
+        ValidateNonNegative(maneuveringTorque, nameof(maneuveringTorque));
+        ValidateNonNegative(powerDraw, nameof(powerDraw));
+        ValidateNonNegative(powerOutput, nameof(powerOutput));
 
         Shape = shape;
+        MaxThrust = maxThrust;
+        ManeuveringTorque = maneuveringTorque;
+        PowerDraw = powerDraw;
+        PowerOutput = powerOutput;
         CanResize = canResize;
         if (!canResize)
         {
@@ -99,6 +111,18 @@ public sealed class ShipBlockComponent : IComponent
     /// <summary>Максимальный размер экземпляра по каждой оси, в метрах.</summary>
     public Vector3 MaximumSize { get; }
 
+    /// <summary>Максимальная тяга на кубический метр.</summary>
+    public float MaxThrust { get; }
+
+    /// <summary>Управляющий момент на кубический метр.</summary>
+    public float ManeuveringTorque { get; }
+
+    /// <summary>Потребление энергии на кубический метр при полной мощности.</summary>
+    public float PowerDraw { get; }
+
+    /// <summary>Выработка энергии на кубический метр.</summary>
+    public float PowerOutput { get; }
+
     /// <summary>Проверяет, разрешён ли заданный размер этим прототипом.</summary>
     public bool AllowsSize(Vector3 size) =>
         BlockDimensions.IsSupported(size)
@@ -106,4 +130,10 @@ public sealed class ShipBlockComponent : IComponent
         && size.X <= MaximumSize.X && size.Y <= MaximumSize.Y && size.Z <= MaximumSize.Z;
 
     private static bool IsUnit(float value) => float.IsFinite(value) && value is >= 0f and <= 1f;
+
+    private static void ValidateNonNegative(float value, string parameterName)
+    {
+        if (!float.IsFinite(value) || value < 0f)
+            throw new ArgumentOutOfRangeException(parameterName, "Характеристика модуля должна быть конечным неотрицательным числом.");
+    }
 }

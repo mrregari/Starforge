@@ -1,0 +1,172 @@
+using System.Numerics;
+using Engine.Entities;
+using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Components;
+using GameShared.Content;
+using GameShared.Systems;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class ShipPropulsionTests
+{
+    private const string CorePrototype = """
+        id: block_core
+        name: Ядро
+        components:
+          - type: shipBlock
+            properties:
+              mass: "1"
+              maxHealth: "50"
+              isCore: "true"
+              buildable: "false"
+        """;
+
+    private const string EnginePrototype = """
+        id: block_engine
+        name: Двигатель
+        components:
+          - type: shipBlock
+            properties:
+              mass: "2"
+              maxHealth: "20"
+              maxThrust: "120"
+              maneuveringTorque: "30"
+              powerDraw: "20"
+        """;
+
+    private const string ReactorPrototype = """
+        id: block_reactor
+        name: Реактор
+        components:
+          - type: shipBlock
+            properties:
+              mass: "3"
+              maxHealth: "60"
+              powerOutput: "60"
+        """;
+
+    private const string BaseShipPrototype = """
+        id: base_ship
+        abstract: true
+        components:
+          - type: transform
+          - type: physics
+            properties:
+              mass: "100"
+          - type: shipControl
+        """;
+
+    private const string ScoutPrototype = """
+        id: ship_scout
+        parent: base_ship
+        name: Тестовый корабль
+        """;
+
+    [Fact]
+    public void PropulsionStats_AggregateModulesAndScaleWithReactorIntegrity()
+    {
+        Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
+        var component = new ShipStructureComponent(fixture.Structure);
+
+        ShipPropulsionStats initial = component.GetPropulsionStats();
+        Assert.Equal(240f, initial.MaximumThrust, 3);
+        Assert.Equal(60f, initial.MaximumManeuveringTorque, 3);
+        Assert.Equal(60f, initial.PowerOutput, 3);
+        Assert.Equal(40f, initial.PowerDemand, 3);
+        Assert.Equal(1f, initial.PowerAvailability, 3);
+        Assert.Equal(240f, initial.AvailableThrust, 3);
+
+        Block reactor = fixture.Structure.Grid.GetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z);
+        Assert.True(fixture.Structure.Grid.SetBlock(
+            fixture.ReactorPosition.X, fixture.ReactorPosition.Y, fixture.ReactorPosition.Z,
+            reactor.WithHealth(30)));
+        fixture.Structure.Refresh();
+
+        ShipPropulsionStats damaged = component.GetPropulsionStats();
+        Assert.Equal(30f, damaged.PowerOutput, 2);
+        Assert.Equal(40f, damaged.PowerDemand, 3);
+        Assert.Equal(0.75f, damaged.PowerAvailability, 2);
+        Assert.Equal(180f, damaged.AvailableThrust, 2);
+        Assert.Equal(45f, damaged.AvailableManeuveringTorque, 2);
+    }
+
+    [Fact]
+    public void ShipControlSystem_UsesInstalledThrustAndCurrentShipMass()
+    {
+        Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+
+        new ShipControlSystem().Update(entities, 0.1f);
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        Assert.Equal(fixture.Structure.Stats.TotalMass, physics.Mass, 4);
+        Assert.True(physics.LinearVelocity.Z < 0f);
+        Assert.True(physics.LinearVelocity.Length() > 0f);
+    }
+
+    [Fact]
+    public void ShipControlSystem_EngineWithoutReactorProducesNoPoweredThrust()
+    {
+        Fixture fixture = CreateFixture(engineCount: 1, includeReactor: false);
+        var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        ship.GetComponent<ShipControlComponent>().SetInput(
+            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+
+        new ShipControlSystem().Update(entities, 0.1f);
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        Assert.Equal(0f, physics.LinearVelocity.Length(), 5);
+        Assert.Equal(0f, ship.GetComponent<ShipStructureComponent>()
+            .GetPropulsionStats().AvailableThrust, 5);
+    }
+
+    private static Fixture CreateFixture(int engineCount, bool includeReactor)
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml(CorePrototype);
+        prototypes.LoadYaml(EnginePrototype);
+        prototypes.LoadYaml(ReactorPrototype);
+        prototypes.LoadYaml(BaseShipPrototype);
+        prototypes.LoadYaml(ScoutPrototype);
+
+        var factories = GameComponentFactories.CreateDefault();
+        factories.ValidateAll(prototypes);
+        var registry = BlockRegistry.Build(prototypes, factories);
+        var structure = new BlockStructure("propulsion-test", 5, 5, 5, registry);
+
+        for (int i = 0; i < engineCount; i++)
+        {
+            int x = structure.Core.X + (i == 0 ? -1 : 1);
+            Assert.True(structure.PlaceBlockAt(x, structure.Core.Y, structure.Core.Z, "block_engine"));
+        }
+
+        (int X, int Y, int Z) reactorPosition = default;
+        if (includeReactor)
+        {
+            reactorPosition = (structure.Core.X, structure.Core.Y + 1, structure.Core.Z);
+            Assert.True(structure.PlaceBlockAt(
+                reactorPosition.X,
+                reactorPosition.Y,
+                reactorPosition.Z,
+                "block_reactor"));
+        }
+
+        return new Fixture(prototypes, factories, structure, reactorPosition);
+    }
+
+    private sealed record Fixture(
+        PrototypeManager Prototypes,
+        ComponentFactoryRegistry Factories,
+        BlockStructure Structure,
+        (int X, int Y, int Z) ReactorPosition);
+}

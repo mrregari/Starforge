@@ -19,7 +19,16 @@ public sealed class PhysicsComponent : IComponent
         AngularVelocity = angularVelocity;
     }
 
-    public float Mass { get; }
+    public float Mass { get; private set; }
+
+    /// <summary>Обновляет массу после изменения состава модулей корабля.</summary>
+    public void SetMass(float mass)
+    {
+        if (!float.IsFinite(mass) || mass <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(mass), "Масса должна быть положительным конечным числом.");
+
+        Mass = mass;
+    }
 
     public Vector3 LinearVelocity
     {
