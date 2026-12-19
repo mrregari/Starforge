@@ -100,7 +100,11 @@ public sealed class StaticArenaCollisionTests
         physics.LinearVelocity = new Vector3(0f, 0f, -100f);
 
         int hullBefore = structure.Stats.TotalHealth;
-        EntitySystemRunner systems = content.CreateSystemRunner(enableDebugArenaCollision: true);
+        // Исключаем ShipControlSystem: тест задаёт начальную скорость напрямую,
+        // чтобы проверить непрерывный collision pass на заведомо большом перемещении.
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(new StaticBoxCollisionSystem());
 
         systems.Update(entities, 1f);
 
