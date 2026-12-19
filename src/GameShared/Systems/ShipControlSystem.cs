@@ -34,6 +34,20 @@ public sealed class ShipControlSystem : IEntitySystem
 
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
+            float maximumThrust = MaximumThrust;
+            float maximumTorque = MaximumTorque;
+            if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+                && shipStructure is not null)
+            {
+                ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
+                maximumThrust = propulsion.AvailableThrust;
+                maximumTorque = propulsion.AvailableManeuveringTorque;
+
+                float structureMass = shipStructure.Structure.Stats.TotalMass;
+                if (float.IsFinite(structureMass) && structureMass > 0f)
+                    physics.SetMass(structureMass);
+            }
+
             ShipControlState input = control.Input;
 
             // W/S задают продольную тягу вдоль локальной оси Z,
@@ -44,7 +58,7 @@ public sealed class ShipControlSystem : IEntitySystem
             if (inputLengthSquared > 1f)
                 translationInput /= MathF.Sqrt(inputLengthSquared);
 
-            float accelerationMagnitude = MaximumThrust / physics.Mass;
+            float accelerationMagnitude = maximumThrust / physics.Mass;
             Vector3 localAcceleration = new(
                 translationInput.X * accelerationMagnitude,
                 0f,
@@ -62,9 +76,9 @@ public sealed class ShipControlSystem : IEntitySystem
 
             // Ввод вращения задаёт угловое ускорение, а не мгновенную угловую скорость.
             Vector3 localAngularAcceleration = new(
-                input.Pitch * MaximumTorque / physics.Mass,
-                input.Yaw * MaximumTorque / physics.Mass,
-                input.Roll * MaximumTorque / physics.Mass);
+                input.Pitch * maximumTorque / physics.Mass,
+                input.Yaw * maximumTorque / physics.Mass,
+                input.Roll * maximumTorque / physics.Mass);
             Vector3 angularAcceleration = Vector3.Transform(localAngularAcceleration, transform.Rotation);
             Vector3 angularVelocity = physics.AngularVelocity + angularAcceleration * deltaSeconds;
 
