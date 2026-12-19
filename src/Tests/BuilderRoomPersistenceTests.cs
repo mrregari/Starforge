@@ -106,7 +106,8 @@ public sealed class BuilderRoomPersistenceTests
             Assert.Equal(42.5, parameters.Get("temperature").AsNumber());
 
             SpatialBlock restoredSpatial = Assert.Single(
-                restored.EnumerateSpatialBlocks().Where(block => block.InstanceId == expectedSpatialId));
+                restored.EnumerateSpatialBlocks(),
+                block => block.InstanceId == expectedSpatialId);
             Assert.Equal(hullId, restoredSpatial.Block.Id);
             Assert.Equal(new Vector3(1f, 2f, 0.25f), restoredSpatial.Geometry.Dimensions.Value);
             Assert.Equal(expectedGeometry.Center, restoredSpatial.Geometry.Center);
