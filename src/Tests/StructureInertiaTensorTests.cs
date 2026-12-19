@@ -31,12 +31,14 @@ public sealed class StructureInertiaTensorTests
         StructureInertiaTensor rotated = local.Rotated(
             Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 4f));
 
-        Assert.Equal(52d, rotated.Ixx, 8);
-        Assert.Equal(30d, rotated.Iyy, 8);
-        Assert.Equal(30d, rotated.Izz, 8);
-        Assert.Equal(0d, rotated.Ixy, 8);
-        Assert.Equal(0d, rotated.Ixz, 8);
-        Assert.Equal(10d, rotated.Iyz, 8);
+        // Quaternion inputs are float precision; four decimal places are more than
+        // sufficient for the rigid-body tensor rotation check.
+        Assert.Equal(52d, rotated.Ixx, 4);
+        Assert.Equal(30d, rotated.Iyy, 4);
+        Assert.Equal(30d, rotated.Izz, 4);
+        Assert.Equal(0d, rotated.Ixy, 4);
+        Assert.Equal(0d, rotated.Ixz, 4);
+        Assert.Equal(10d, rotated.Iyz, 4);
     }
 
     [Fact]
