@@ -116,7 +116,18 @@ public sealed class StaticArenaCollisionTests
             - 0.05f;
         Assert.True(transform.Position.Z >= requiredMinimumZ);
         Assert.True(transform.Position.Z < 0f);
-        Assert.True(physics.LinearVelocity.Z > 0f);
+
+        // Контакт может развернуть корпус вокруг центра масс, поэтому проверяем
+        // скорость самой точки контакта, а не только линейную скорость центра.
+        Vector3 estimatedContactPoint = new(0f, 3.225f, -51.5f);
+        Vector3 worldCenterOfMass = transform.Position
+            + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
+        Vector3 contactArm = estimatedContactPoint - worldCenterOfMass;
+        Vector3 contactVelocity = physics.LinearVelocity
+            + Vector3.Cross(physics.AngularVelocity, contactArm);
+        Assert.True(
+            Vector3.Dot(contactVelocity, Vector3.UnitZ) > 0f,
+            $"Контактная точка должна отскакивать от стены; linear={physics.LinearVelocity}, angular={physics.AngularVelocity}, contact={contactVelocity}.");
         Assert.True(structure.Stats.TotalHealth < hullBefore);
     }
 }
