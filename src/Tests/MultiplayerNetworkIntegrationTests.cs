@@ -474,6 +474,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         }
 
         await first.DisposeAsync();
+        await WaitForPlayerDisconnectAsync(server);
 
         await using TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey);
         Assert.Equal(firstPlayerId, reconnected.Handshake.PlayerId);
