@@ -33,6 +33,16 @@ public sealed class BlockStructureSpatialTests
                   mass: "2"
                   maxHealth: "100"
             """);
+        prototypes.LoadYaml("""
+            id: fixed_hull
+            name: Fixed Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  canResize: "false"
+            """);
         return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
 
@@ -897,6 +907,69 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
         Assert.False(structure.TryGetSpatialBlock(legacy.InstanceId, out _));
         Assert.Equal(1, structure.Stats.BlockCount);
+    }
+
+    [Fact]
+    public void FixedSizeSpatialBlockCanBePlacedMovedRotatedAndPublished()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var builder = new BlockStructure("builder", 5, 5, 5, registry);
+        var gameplay = new BlockStructure("gameplay", 5, 5, 5, registry);
+        BlockDefinition fixedDefinition = registry.Get("fixed_hull");
+        var placement = new SpatialBlockPlacement(
+            fixedDefinition.Id,
+            new BlockInstanceGeometry(
+                Vector3.UnitX,
+                BlockDimensions.Unit,
+                Quaternion.Identity));
+
+        Assert.False(fixedDefinition.CanResize);
+        Assert.True(builder.CanPlaceSpatialBlocks([placement]));
+        Assert.True(builder.TryPlaceSpatialBlocks([placement], out long[] ids));
+        Assert.Single(ids);
+
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        Assert.True(builder.TryRotateSpatialBlocks(
+            ids, Vector3.UnitX, BlockRotationAxis.Z, 1));
+        Assert.True(builder.TryGetSpatialBlock(ids[0], out SpatialBlock rotated));
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, rotated.Geometry.Orientation)), 0.99999f, 1f);
+
+        Assert.True(gameplay.TryReplaceContentsFrom(builder));
+        Assert.True(gameplay.TryGetSpatialBlock(ids[0], out SpatialBlock published));
+        Assert.Equal(fixedDefinition.Id, published.Block.Id);
+        Assert.InRange(MathF.Abs(Quaternion.Dot(rotation, published.Geometry.Orientation)), 0.99999f, 1f);
+        Assert.Equal(0, gameplay.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void LegacyPromotionResizeCanBeUndoneAndRedoneWithoutLosingGeometry()
+    {
+        var structure = CreateStructure();
+        int x = structure.Core.X + 1;
+        int y = structure.Core.Y;
+        int z = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(x, y, z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacy));
+        long id = legacy.InstanceId;
+        BlockDimensions resized = new(new Vector3(1f, 2f, 0.5f));
+
+        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized)));
+        Assert.False(structure.IsLegacySpatialBlock(id));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock promoted));
+        Assert.Equal(resized, promoted.Geometry.Dimensions);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.True(structure.IsLegacySpatialBlock(id));
+        Assert.False(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock restoredLegacy));
+        Assert.Equal(BlockDimensions.Unit, restoredLegacy.Geometry.Dimensions);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.False(structure.IsLegacySpatialBlock(id));
+        Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
+        Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock restoredSpatial));
+        Assert.Equal(resized, restoredSpatial.Geometry.Dimensions);
     }
 
 }
