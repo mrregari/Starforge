@@ -33,8 +33,6 @@ public enum ShipBuilderTool
     Paste,
     /// <summary>Единый инструмент преобразования: режим перемещения или вращения.</summary>
     Transform,
-    /// <summary>Совместимость со старым выбором инструмента перемещения.</summary>
-    Move,
     /// <summary>Совместимость со старым выбором инструмента вращения.</summary>
     Rotate,
 }
