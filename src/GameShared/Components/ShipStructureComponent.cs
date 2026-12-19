@@ -11,6 +11,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private ShipPropulsionStats _cachedPropulsionStats;
     private ShipThruster[] _cachedThrusters = [];
     private float _cachedPowerOutput;
+    private float _cachedNonThrusterPowerDemand;
 
     public BlockStructure Structure { get; } =
         structure ?? throw new ArgumentNullException(nameof(structure));
@@ -29,6 +30,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         double maneuveringTorque = 0d;
         double powerDraw = 0d;
         double powerOutput = 0d;
+        double nonThrusterPowerDemand = 0d;
         var thrusters = new List<ShipThruster>();
 
         foreach (var block in Structure.EnumerateSpatialBlocks())
@@ -71,6 +73,11 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                         ToFiniteFloat(definition.PowerDraw * contribution)));
                 }
             }
+            else
+            {
+                // Не-двигательные потребители остаются базовой нагрузкой корабля.
+                nonThrusterPowerDemand += definition.PowerDraw * contribution;
+            }
         }
 
         _cachedPropulsionStats = new ShipPropulsionStats(
@@ -79,6 +86,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             ToFiniteFloat(powerOutput),
             ToFiniteFloat(powerDraw));
         _cachedPowerOutput = _cachedPropulsionStats.PowerOutput;
+        _cachedNonThrusterPowerDemand = ToFiniteFloat(nonThrusterPowerDemand);
         _cachedThrusters = thrusters.ToArray();
         _cachedGeometryRevision = revision;
         return _cachedPropulsionStats;
@@ -106,7 +114,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         // Сначала считаем потребление только тех двигателей, которые реально
         // проецируются на текущую команду. Установленный, но не задействованный
         // боковой/вертикальный двигатель не расходует полную мощность впустую.
-        double activePowerDemand = 0d;
+        double activePowerDemand = _cachedNonThrusterPowerDemand;
         foreach (ShipThruster thruster in _cachedThrusters)
         {
             float alignment = Vector3.Dot(thruster.Direction, requestedDirection);
