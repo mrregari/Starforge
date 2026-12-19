@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 19 декабря 2026.  
-**Проверенный master:** `3a1ef664fea454703a6e7fc6d7076a45340682e4` (PR #71–#74 merged). PR #64 — автоматическая загрузка/autosave/unload секторов; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями, snapshot v6; PR #72 — монотонная сериализация sector saves; PR #73 — серверные geometry deltas; PR #74 — клиентское применение legacy/OBB delta, проверка ревизий и восстановление полным snapshot (protocol v21). CI PR #74: Release Build успешен, 202 теста пройдены, 0 ошибок/пропусков.
+**Проверенная кодовая база master:** `6f4888713bde91637f46c1dc8f894cd2c6398bf8` (PR #71–#77 merged). PR #64 — SectorRuntime autosave/unload; PR #67–#69 — PlayerId, TLS и ECDSA challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — постоянное владение gameplay-кораблями; PR #72 — монотонная запись sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery (protocol v21); PR #75 — корректный ImGui keyboard capture; PR #76/#77 — OBB Move Gizmo с metric snap и исправленной drag-плоскостью. Последний полный CI PR #76/#77: Release Build успешен, 207/207 тестов, 0 ошибок/пропусков.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -11,7 +11,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#74 влиты: OBB group editing, Undo/Redo, persistence SectorRuntime, стабильная PlayerId, TLS, challenge-response, приватные Builder-комнаты, постоянное владение gameplay-кораблями, защита от пропуска быстрых sector saves и серверные ship-geometry deltas находятся в master.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. PR #61–#77 влиты: OBB group editing, Undo/Redo, persistence, PlayerId/TLS, приватная Builder persistence, постоянное владение gameplay-кораблями, ship geometry replication, UI input capture и spatial Move Gizmo находятся в master.
 
 ---
 
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенный baseline: `master` на commit `3a1ef664fea454703a6e7fc6d7076a45340682e4`. PR #31–#74 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — постоянную идентичность игроков, TLS и ECDSA challenge-response; PR #70 — зашифрованные приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId и сохранение gameplay-кораблей; PR #72 — монотонную версионность sector save timestamp; PR #73 — серверные geometry deltas; PR #74 — клиентское применение дельт и восстановление snapshot.
+Проверенная кодовая база: `master` на commit `6f4888713bde91637f46c1dc8f894cd2c6398bf8`. PR #31–#77 включительно входят в `master`. PR #61 добавил OBB clipboard/paste/Move/Rotate; PR #62 — серверно-авторитетный Undo/Redo; PR #64 — persistence секторов; PR #67–#69 — PlayerId/TLS/challenge-response; PR #70 — приватные Builder-комнаты; PR #71 — ShipId/OwnerPlayerId; PR #72 — монотонную версионность sector saves; PR #73/#74 — server/client ship geometry deltas и snapshot recovery; PR #75 — keyboard focus capture для UI; PR #76/#77 — пространственный Move Gizmo и metric snap.
 
 ## Уже реализовано
 
@@ -75,7 +75,7 @@ Starforge — многопользовательская космическая 
 | Геометрия | Плоская блочная сетка и адаптивное дерево фрагментов; PR #41 сохраняет базовую сетку в snapshot v3 |
 | Adaptive voxel | Локальное subdivision, общий бюджет, учёт прочности, массы и центра масс |
 | Fracture rendering | Raycast через повреждённую геометрию, объединённый mesh, Vulkan GPU buffers |
-| Проверка | CI PR #74: Release Build успешен, 202 теста пройдены, 0 ошибок/пропусков; protocol v21, клиентский consumer, snapshot recovery и TCP/TLS integration coverage находятся в master. Ручная проверка Vulkan-клиента выполняется отдельно. |
+| Проверка | PR #74: 202/202; PR #75: 203/203; PR #76/#77: Release Build успешен, 207/207 тестов, 0 ошибок/пропусков. Протокол v21; ручная проверка Vulkan-клиента и drag gizmo остаётся отдельной задачей. |
 
 ## Реализовано частично — важные ограничения
 
@@ -372,7 +372,7 @@ Starforge — многопользовательская космическая 
 
 ## Очередь A — закрыть сетевые пробелы и постоянное владение кораблями
 
-Проверенный `master` после PR #74: `3a1ef664fea454703a6e7fc6d7076a45340682e4`.
+Проверенная кодовая база `master` после PR #77: `6f4888713bde91637f46c1dc8f894cd2c6398bf8`.
 
 1. **Выполнено в PR #33 (в master):** тесты запускают настоящий TCP-сервер и два сокет-клиента; CI прошёл (81 тест, Release Build).
 2. **Частично выполнено:** проверены движение по серверному вводу, переходы между секторами и обновление interest set. PR #71 проверяет восстановление принадлежащего корабля после reconnect/full server restart. Общая сессия персонажа/инвентаря пока не реализована; обработка некорректных пакетов и ручная проверка графического клиента ещё нужны.
@@ -520,13 +520,13 @@ Starforge — многопользовательская космическая 
 
 # Следующий сетевой приоритет и развитие конструктора
 
-PR #73/#74 завершили базовый цикл репликации ship geometry для legacy grid и OBB: сервер отправляет full snapshot при появлении корабля и per-client deltas при изменениях; клиент атомарно применяет их по BaseGeometryRevision/GeometryRevision и запрашивает full snapshot при рассинхронизации. Протокол v21. TCP/TLS tests покрывают recovery, повторное изменение уже опубликованного корабля и повторное появление после смены interest set. CI PR #74: Release Build успешен, 202/202 теста, 0 ошибок/пропусков.
+PR #73/#74 завершили базовый цикл репликации ship geometry для legacy grid и OBB: сервер отправляет full snapshot при появлении корабля и per-client deltas при изменениях; клиент атомарно применяет их по BaseGeometryRevision/GeometryRevision и запрашивает full snapshot при рассинхронизации. Протокол v21. TCP/TLS tests покрывают recovery, повторное изменение уже опубликованного корабля и повторное появление после смены interest set. CI PR #74: 202/202. PR #75/#76/#77 улучшили верфь: keyboard focus capture и OBB Move Gizmo. Последний CI: Release Build, 207/207 тестов, 0 ошибок/пропусков.
 
 **Ограничения, оставленные на следующие этапы:** adaptive voxel tree и внутренние фрагменты пока не передаются; универсальная репликация произвольных ECS-компонентов, spatial interest внутри сектора, client prediction/server correction и fuzz/load остаются отдельными задачами. Ручной графический тест двух клиентов не выполнялся.
 
 ## Следующий этап — верфь и продвинутое строительство
 
-Переходим к интерфейсу и инструментам Builder. Сначала доводим ежедневный цикл постройки до цельного редактора; после него связываем собранную геометрию с функциональными системами корабля и более полной физикой.
+Первый UI-проход и базовые OBB-операции уже в master. Дальше доводим transform-инструменты: OBB Move Gizmo с осями и метрическим snap готов в PR #76/#77; следующая задача — Rotation Gizmo с кольцами, угловой привязкой и серверно-авторитетным произвольным поворотом. После инструментов редактора связываем геометрию с функциональными системами корабля.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.
@@ -534,7 +534,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 - Инспектор корабля: количество блоков, масса, прочность и несвязанные части.
 - Инспектор выбранного типа блока.
 - Кнопка публикации корабля и возврата в личную верфь.
-- UI перехватывает мышь над панелями, чтобы клики по интерфейсу не ставили блоки в мир.
+- UI отдельно перехватывает мышь и клавиатуру: клики по панелям не редактируют корабль, shortcuts не срабатывают при вводе в текстовые поля (PR #75).
 
 **Следующие итерации строительства:**
 1. Прототипы и геометрия переменного размера — PR #54 в master.
@@ -548,7 +548,9 @@ PR #73/#74 завершили базовый цикл репликации ship 
 9. [x] Undo/Redo — PR #62 в master: история последних 100 успешных строительных транзакций, серверная авторитетность, Ctrl+Z/Ctrl+Y; CI после синхронизации с master: Release Build успешен, 169 тестов пройдены.
 10. [x] Приватное сохранение Builder-комнат, восстановление личной верфи при переподключении — PR #70 в master.
 11. [x] Автосохранение/загрузка SectorRuntime и безопасная выгрузка неактивных секторов из RAM — PR #64 в master.
-12. [ ] Треугольные/клиновидные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
+12. [x] OBB Move Gizmo: оси X/Y/Z, drag, metric snap, ghost preview и server-authoritative commit — PR #76/#77; CI 207/207.
+13. [ ] Rotation Gizmo: кольца X/Y/Z, угловой snap, preview и серверная атомарная команда для произвольного OBB-поворота.
+14. [ ] Треугольные/клиновидные/скошенные формы, чертежи, шаблоны, зеркалирование и анализ характеристик корабля.
 
 Подробные границы UI и порядок развития конструктора описаны в `SHIP_BUILDER_UI.md`. Жизненный цикл владения опубликованным кораблём описан в `SHIP_OWNERSHIP.md`.
 
@@ -578,5 +580,8 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - [x] Владение gameplay-кораблями в PR #71 (master): ShipId/OwnerPlayerId, snapshot v6, disconnect/reconnect, сохранение публикации и межсекторного перехода; Release Build и 195 тестов успешны.
 - [x] Монотонная запись sector snapshots в PR #72 (master): сериализация сохранений по SectorId и продвижение timestamp на 1 ms при совпадении сериализованной метки; Release Build и 196 тестов успешны.
 - [x] Серверные ship geometry deltas в PR #73 (master): protocol v20, per-client baseline, revisions, legacy block changes и OBB add/update/remove.
-- [x] Клиентский consumer и snapshot recovery в PR #74 (master): protocol v21, атомарное применение дельт, отказ от устаревших revisions, восстановление полного снимка, interest-set re-entry. CI Release Build успешен, 202/202 теста, 0 пропусков. Adaptive voxel tree пока не реплицируется.
+- [x] Клиентский consumer и snapshot recovery в PR #74 (master): protocol v21, атомарное применение дельт, проверка revisions, восстановление snapshot и interest-set re-entry. CI: 202/202. Adaptive voxel tree пока не реплицируется.
+- [x] UI keyboard capture в PR #75: редакторские shortcuts не срабатывают, когда ImGui владеет клавиатурным фокусом. CI: 203/203.
+- [x] OBB Move Gizmo в PR #76/#77: X/Y/Z axis drag, настраиваемый snap, ghost preview, server-authoritative commit, устойчивый view-aligned drag plane. CI: Release Build и 207/207 тестов.
+- [ ] OBB Rotation Gizmo с угловой привязкой и произвольным вращением — следующая задача.
 
