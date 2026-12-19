@@ -179,6 +179,14 @@ public partial class BlockStructure
             if (!Grid.IsInside(state.X, state.Y, state.Z))
                 return false;
 
+        BuilderGridBlock? coreBlock = snapshot.GridBlocks
+            .Where(block => (block.X, block.Y, block.Z) == Core)
+            .Select(block => (BuilderGridBlock?)block)
+            .FirstOrDefault();
+        if (coreBlock is not BuilderGridBlock savedCore
+            || Registry.Find(savedCore.Block.Id)?.IsCore != true)
+            return false;
+
         for (int z = 0; z < Grid.SizeZ; z++)
         for (int y = 0; y < Grid.SizeY; y++)
         for (int x = 0; x < Grid.SizeX; x++)
@@ -187,8 +195,16 @@ public partial class BlockStructure
         _blockParameters.Clear();
         _adaptiveBlocks.Clear();
 
+        // Оставляем только ядро, чтобы безопасно удалить прежние spatial instances.
+        // Иначе восстановление legacy-ячейки могло бы столкнуться с ещё не удалённым promoted OBB.
+        Grid.SetBlock(savedCore.X, savedCore.Y, savedCore.Z, savedCore.Block);
+        Recalculate();
+        if (!TryReplaceSpatialBlocks([]))
+            return false;
+
         foreach (BuilderGridBlock block in snapshot.GridBlocks)
-            Grid.SetBlock(block.X, block.Y, block.Z, block.Block);
+            if ((block.X, block.Y, block.Z) != Core)
+                Grid.SetBlock(block.X, block.Y, block.Z, block.Block);
 
         foreach (BuilderParameterState state in snapshot.Parameters)
         {
@@ -198,7 +214,7 @@ public partial class BlockStructure
             _blockParameters[Index(state.X, state.Y, state.Z)] = set;
         }
 
-        // Сначала восстанавливаем spatial-проекцию legacy-сетки, затем заменяем набор свободных OBB-блоков.
+        // Сначала строим legacy-проекцию целевого снимка, затем атомарно добавляем его spatial instances.
         Recalculate();
         if (!TryReplaceSpatialBlocks(snapshot.SpatialBlocks))
             return false;
