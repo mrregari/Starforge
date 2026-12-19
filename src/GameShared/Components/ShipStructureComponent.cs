@@ -33,6 +33,10 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
 
         foreach (var block in Structure.EnumerateSpatialBlocks())
         {
+            // Отсоединённая от ядра группа уже не является частью управляемого корабля.
+            if (!Structure.IsSpatialBlockConnected(block.InstanceId))
+                continue;
+
             var definition = Structure.Registry.Find(block.Block.Id);
             if (definition is null || block.Block.Health == 0)
                 continue;
