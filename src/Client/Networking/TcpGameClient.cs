@@ -247,6 +247,70 @@ public sealed class TcpGameClient : IDisposable
         int quarterTurns) =>
         SendRotateBlocks(sources, pivot, axis, quarterTurns, out _);
 
+    /// <summary>Отправляет один атомарный перенос legacy-ячеек и OBB-экземпляров.</summary>
+    public bool SendMoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        int deltaX,
+        int deltaY,
+        int deltaZ,
+        out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested
+            || legacySources is null || legacySources.Count == 0
+            || spatialInstanceIds is null || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientMixedBlockTransformCommand(
+            NetworkMessageTypes.TransformMixedBlocks,
+            requestId,
+            legacySources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            SpatialBlockTransformKind.Move,
+            deltaX, deltaY, deltaZ);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
+    /// <summary>Отправляет один атомарный поворот legacy-ячеек и OBB вокруг pivot grid-ячейки.</summary>
+    public bool SendRotateMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacySources,
+        IReadOnlyList<long> spatialInstanceIds,
+        (int X, int Y, int Z) pivot,
+        BlockRotationAxis axis,
+        int quarterTurns,
+        out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested
+            || legacySources is null || legacySources.Count == 0
+            || spatialInstanceIds is null || spatialInstanceIds.Count == 0
+            || legacySources.Count + spatialInstanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientMixedBlockTransformCommand(
+            NetworkMessageTypes.TransformMixedBlocks,
+            requestId,
+            legacySources.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            SpatialBlockTransformKind.Rotate,
+            Pivot: new BlockCell(pivot.X, pivot.Y, pivot.Z),
+            Axis: axis,
+            QuarterTurns: quarterTurns);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     /// <summary>Запрашивает атомарное размещение freeform-блоков в личной верфи.</summary>
     public bool SendPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements)
     {
