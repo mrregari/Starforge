@@ -238,14 +238,10 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.False(unknownSectorResult.Accepted);
         Assert.Contains("GalaxyRegistry", unknownSectorResult.Message, StringComparison.Ordinal);
 
-        // Closing the second socket removes its network entity from the first player's
-        // interest set; the first player receives a despawn delta.
+        // Disconnecting the owner no longer destroys the gameplay ship. It remains
+        // in the shared sector, so the first client must not receive a despawn delta.
         await second.DisposeAsync();
-        ServerMessage despawn = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemovedEntityIds?.Contains(secondEntityId) == true,
-            NetworkTimeout);
-        Assert.Contains(secondEntityId, despawn.RemovedEntityIds!);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(300)));
     }
 
     [Fact]
@@ -505,7 +501,10 @@ public sealed class MultiplayerNetworkIntegrationTests
                     playerId = first.Handshake.PlayerId;
                     ServerMessage initialWorld = await first.ReadExpectedAsync(
                         NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-                    await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    ServerMessage initialEntities = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    long originalShipEntityId = initialEntities.ControlledEntityId;
+                    Assert.Single(initialEntities.Entities!);
                     Assert.Equal(2, initialWorld.Blocks!.Length);
 
                     ushort hullId = server.Content.Blocks.Get("block_hull").Id;
@@ -534,7 +533,11 @@ public sealed class MultiplayerNetworkIntegrationTests
                 Assert.Equal(playerId, reconnected.Handshake.PlayerId);
                 ServerMessage restoredWorld = await reconnected.ReadExpectedAsync(
                     NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-                await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                ServerMessage restoredEntities = await reconnected.ReadExpectedAsync(
+                    NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
+                Assert.Single(restoredEntities.Entities!);
+                Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
@@ -548,7 +551,11 @@ public sealed class MultiplayerNetworkIntegrationTests
                 Assert.Equal(playerId, afterRestart.Handshake.PlayerId);
                 ServerMessage restoredWorld = await afterRestart.ReadExpectedAsync(
                     NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-                await afterRestart.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                ServerMessage restoredEntities = await afterRestart.ReadExpectedAsync(
+                    NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
+                Assert.Single(restoredEntities.Entities!);
+                Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(3, restoredWorld.Blocks!.Length);
                 Assert.Contains(restoredWorld.Blocks, block =>
                     block.X == 6 && block.Y == 4 && block.Z == 4);
@@ -624,6 +631,8 @@ public sealed class MultiplayerNetworkIntegrationTests
         private readonly Task _simulationTask;
         private static readonly byte[] BuilderTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge integration test key; not for production."));
+        private static readonly byte[] SectorTestKey =
+            SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
         private RunningServer(GameContent content, string? persistenceDirectory)
         {
@@ -638,6 +647,11 @@ public sealed class MultiplayerNetworkIntegrationTests
             var builderRoomStore = new FileBuilderRoomStore(
                 Path.Combine(_identityDirectory, "builders"),
                 BuilderTestKey);
+            FileSectorSnapshotStore? sectorSnapshotStore = persistenceDirectory is null
+                ? null
+                : new FileSectorSnapshotStore(
+                    Path.Combine(_identityDirectory, "sectors"),
+                    SectorTestKey);
             _server = new TcpGameServer(
                 IPAddress.Loopback,
                 0,
@@ -645,6 +659,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 () => CreateTestShip(content.Blocks),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
+                snapshotStore: sectorSnapshotStore,
                 tlsCertificate: _certificate,
                 builderRoomStore: builderRoomStore);
             _server.Start();

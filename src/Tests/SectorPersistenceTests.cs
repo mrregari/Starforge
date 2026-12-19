@@ -42,6 +42,9 @@ public sealed class SectorPersistenceTests
             out long[] spatialIds));
         long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
+        Guid expectedShipId = Guid.NewGuid();
+        Guid expectedOwnerPlayerId = Guid.NewGuid();
+        ship.SetComponent(new ShipOwnershipComponent(expectedShipId, expectedOwnerPlayerId));
         var expectedPosition = new Vector3(12.5f, -4f, 90f);
         var expectedVelocity = new Vector3(3f, 0.5f, -2f);
         ship.GetComponent<TransformComponent>().Position = expectedPosition;
@@ -51,7 +54,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(5, captured.Version);
+        Assert.Equal(6, captured.Version);
         SpatialBlockSnapshot capturedSpatial = Assert.Single(
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
         Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
@@ -88,6 +91,8 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.SectorId, loaded.SectorId);
             Assert.Equal(captured.Entities.Length, loaded.Entities.Length);
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
+            Assert.Equal(expectedShipId, Assert.Single(loaded.Entities).ShipId);
+            Assert.Equal(expectedOwnerPlayerId, Assert.Single(loaded.Entities).OwnerPlayerId);
             SpatialBlockSnapshot loadedSpatial = Assert.Single(
                 Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
             Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
@@ -102,6 +107,9 @@ public sealed class SectorPersistenceTests
             Entity restored = Assert.Single(destination.Entities.All);
             Assert.Equal(ship.Id, restored.Id);
             Assert.Equal(ship.PrototypeId, restored.PrototypeId);
+            ShipOwnershipComponent restoredOwnership = restored.GetComponent<ShipOwnershipComponent>();
+            Assert.Equal(expectedShipId, restoredOwnership.ShipId);
+            Assert.Equal(expectedOwnerPlayerId, restoredOwnership.OwnerPlayerId);
             Assert.Equal(expectedPosition, restored.GetComponent<TransformComponent>().Position);
             Assert.Equal(expectedVelocity, restored.GetComponent<PhysicsComponent>().LinearVelocity);
             Assert.Equal(source.Id, restored.GetComponent<SectorComponent>().Id);
@@ -134,6 +142,34 @@ public sealed class SectorPersistenceTests
         }
         finally
         {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task EncryptedSnapshotStore_DoesNotOverwriteNewerSnapshotWithOlderState()
+    {
+        var (runtime, _, _) = CreateRuntimeWithShip();
+        SectorSnapshot captured = SectorSnapshotService.Capture(runtime);
+        SectorSnapshot newer = captured with { SavedAtUtc = captured.SavedAtUtc.AddMinutes(2) };
+        SectorSnapshot older = captured with { SavedAtUtc = captured.SavedAtUtc.AddMinutes(-2) };
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+
+        try
+        {
+            using var store = new FileSectorSnapshotStore(directory, key);
+            await store.SaveAsync(newer);
+            await store.SaveAsync(older);
+
+            SectorSnapshot? loaded = await store.LoadAsync(runtime.Id);
+            Assert.NotNull(loaded);
+            Assert.Equal(newer.SavedAtUtc, loaded.SavedAtUtc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
             if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
         }
