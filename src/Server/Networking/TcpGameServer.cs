@@ -2821,7 +2821,7 @@ public sealed class TcpGameServer(
         private readonly TokenBucket _builderEditBudget = new(8d, 16d);
         private readonly TokenBucket _damageBudget = new(10d, 20d);
         private readonly TokenBucket _snapshotBudget = new(4d, 8d);
-        private readonly TokenBucket _sectorTransitionBudget = new(0.2d, 1d);
+        private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
         private ShipControlState? _pendingShipInput;
         private long _lastShipInputSequence;
         private int _disposed;
