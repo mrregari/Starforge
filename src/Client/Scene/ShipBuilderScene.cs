@@ -690,9 +690,11 @@ public sealed class ShipBuilderScene
                 var cursor = input.GetCursorPosition(viewportWidth, viewportHeight);
                 (aimPitch, aimYaw) = ShipCursorSteering.FromCursorPosition(
                     cursor.X, cursor.Y, viewportWidth, viewportHeight);
+                input.DiscardMouseDelta();
             }
-            else
+            else if (!input.IsRightMouseDown || uiWantsMouse)
             {
+                // На ПКМ без захвата интерфейса не очищаем delta: ниже её забирает камера.
                 input.DiscardMouseDelta();
             }
 
