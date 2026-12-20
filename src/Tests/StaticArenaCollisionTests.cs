@@ -151,6 +151,29 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
+    public void RotationalSweep_DoesNotHitWhenTouchingBodyMovesAway()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBox = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+        var touchingObstacle = new BlockInstanceGeometry(
+            Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBox,
+            Vector3.Zero,
+            -Vector3.UnitX,
+            Vector3.UnitZ * 0.2f,
+            box,
+            touchingObstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
+    [Fact]
     public void RotationalSweep_RejectsObstacleOutsideTheAngularPath()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);

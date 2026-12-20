@@ -273,18 +273,34 @@ public static class ConvexBlockCollision
                 shapeA, currentGeometry, shapeB, geometryB,
                 out float separation, out currentNormal);
 
-            // A gap smaller than tolerance is treated as contact. This is intentionally a
-            // conservative early contact, bounded by the configured world-space tolerance.
-            if (separation <= tolerance)
-            {
-                normal = currentNormal;
-                timeOfImpact = time;
-                return true;
-            }
-
             float remaining = 1f - time;
             if (remaining <= 1e-7f)
                 return false;
+
+            // A near-touching pose is a hit only when the support point is closing along the
+            // obstacle-to-moving-body normal. If it is separating, advance a small bounded step
+            // instead of generating an impulse that would pull the body back into the obstacle.
+            if (separation <= tolerance)
+            {
+                Vector3 supportPoint = shapeA.GetSupportPoint(currentGeometry, -currentNormal);
+                Vector3 supportVelocity = linearDisplacement
+                    + Vector3.Cross(angularDisplacement, supportPoint - rotationPivot);
+                float normalVelocity = Vector3.Dot(supportVelocity, currentNormal);
+                if (normalVelocity < -1e-5f)
+                {
+                    normal = currentNormal;
+                    timeOfImpact = time;
+                    return true;
+                }
+
+                float separatingAdvance = MathF.Max(
+                    1e-5f,
+                    (tolerance - separation + 1e-4f) / maximumPointSpeed);
+                if (separatingAdvance > remaining)
+                    return false;
+                time += separatingAdvance;
+                continue;
+            }
 
             // Safety factor prevents numerical error in the gap/speed bound from stepping through
             // the first contact. The speed bound includes every vertex's rotational travel.
