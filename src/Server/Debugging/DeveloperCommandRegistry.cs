@@ -39,7 +39,7 @@ public sealed class DeveloperSpawnedEntityComponent : IComponent
 {
 }
 
-/// <summary>Минимальный снимок серверного состояния для developer-команд.</summary>
+/// <summary>Серверный контекст для диагностических developer-команд.</summary>
 public readonly record struct DeveloperCommandContext(
     Guid PlayerId,
     bool IsBuilderMode,

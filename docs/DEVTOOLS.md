@@ -62,7 +62,7 @@ $env:STARFORGE_DEVELOPER_PLAYER_IDS = "00000000-0000-0000-0000-000000000000"
 
 The list accepts comma-, semicolon-, or whitespace-separated GUIDs. An empty value disables developer access. Malformed GUIDs stop server startup rather than silently granting or guessing access.
 
-Implemented commands are currently read-only:
+Read-only diagnostic commands:
 
 | Command | Result |
 |---|---|
@@ -74,4 +74,5 @@ Implemented commands are currently read-only:
 
 The client sends a `developerCommand` request and receives a normal `commandResult` with the matching request ID. The server independently checks the PlayerId and applies a dedicated rate limit. Editing a local client or sending a forged role field cannot grant access.
 
-\`spawnship\` and \`arena_reset\` are now implemented with server-side authorization and lifecycle handling. Spawned test ships are replicated and participate in collision physics, but are excluded from persistent sector snapshots. Teleport and general-purpose entity spawn commands are not implemented yet.
+
+The commands `spawnship` and `arena_reset` modify the world and are restricted to Home Sector. `spawnship` creates a temporary ship ahead of the current ship and sends it toward the player ship, so the two can be used to exercise authoritative collision handling. `arena_reset` removes only entities created by developer spawn commands. These temporary ships replicate to nearby clients but are excluded from persistent sector snapshots. Teleport and general-purpose entity spawning remain unimplemented.

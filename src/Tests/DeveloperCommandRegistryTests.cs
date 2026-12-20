@@ -45,14 +45,14 @@ public sealed class DeveloperCommandRegistryTests
     }
 
     [Fact]
-    public void HelpCommand_ListsOnlyImplementedReadOnlyCommands()
+    public void HelpCommand_ListsAllImplementedCommandsAndMarksWorldMutations()
     {
         var registry = new DeveloperCommandRegistry();
 
         Assert.True(registry.TryExecute("help", CreateContext(), out string response));
 
-        Assert.Contains("help, status, arena", response);
-        Assert.Contains("только читают", response, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("help, status, arena, spawnship, arena_reset", response);
+        Assert.Contains("Home Sector", response, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
