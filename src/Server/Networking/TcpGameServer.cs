@@ -2549,7 +2549,7 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRay(
+        DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRayScalar(
             bestStructure.Structure,
             bestLocalOrigin,
             bestLocalDirection,

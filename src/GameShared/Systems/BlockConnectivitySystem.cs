@@ -93,6 +93,27 @@ public static class BlockConnectivitySystem
         return outcome;
     }
 
+    /// <summary>
+    /// Alpha combat path: scalar block integrity changes are represented by the existing
+    /// network BlockState, then disconnected cells are removed with the usual core rule.
+    /// </summary>
+    public static DamageOutcome DamageBlockFromRayScalar(
+        BlockStructure structure,
+        Vector3 worldOrigin,
+        Vector3 worldDirection,
+        float reach,
+        float amount,
+        out BlockRaycastHit hit)
+    {
+        ArgumentNullException.ThrowIfNull(structure);
+        DamageOutcome outcome = structure.DamageBlockFromRayScalar(
+            worldOrigin, worldDirection, reach, amount, out hit);
+        if (outcome == DamageOutcome.Destroyed)
+            DestroyDisconnected(structure);
+
+        return outcome;
+    }
+
     /// <summary>Удаляет все блоки без пути к ядру. При гибели ядра удаляет всю конструкцию.</summary>
     public static int DestroyDisconnected(BlockStructure structure)
     {

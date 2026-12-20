@@ -2405,6 +2405,75 @@ public partial class BlockStructure : SceneObject
     }
 
     /// <summary>
+    /// Наносит обычный сетевой урон прочности блока без адаптивного voxel-дробления.
+    /// Используется для первой multiplayer-альфы: BlockState.Health уже входит в remote snapshots
+    /// и deltas. Полное состояние adaptive voxel tree будет добавлено в сетевой протокол отдельно.
+    /// </summary>
+    public DamageOutcome DamageBlockFromRayScalar(
+        Vector3 worldOrigin,
+        Vector3 worldDirection,
+        float reach,
+        float amount,
+        out BlockRaycastHit hit)
+    {
+        hit = default;
+        if (!float.IsFinite(amount) || amount <= 0f
+            || !Raycast(worldOrigin, worldDirection, reach, out hit))
+        {
+            return DamageOutcome.None;
+        }
+
+        Vector3 localPoint = hit.Point - new Vector3(hit.X, hit.Y, hit.Z);
+        if (!TryClampRayHitPoint(localPoint, out Vector3 normalizedHitPoint))
+            return DamageOutcome.None;
+
+        Block block = Grid.GetBlock(hit.X, hit.Y, hit.Z);
+        if (block.IsAir)
+            return DamageOutcome.None;
+
+        BlockDefinition? definition = Registry.Find(block.Id);
+        if (definition is null)
+            return DamageOutcome.None;
+
+        if (definition.Shape != BlockShapeKind.Box
+            && !definition.ShapeGeometry.ContainsNormalizedPoint(normalizedHitPoint - new Vector3(0.5f)))
+        {
+            return DamageOutcome.None;
+        }
+
+        int index = Index(hit.X, hit.Y, hit.Z);
+        // Если блок ранее имел локальное adaptive-состояние, сетевой scalar hit не может
+        // частично синхронизировать его фрагменты. Для этого alpha-пути источником истины
+        // становится компактное целочисленное здоровье блока.
+        _adaptiveBlocks.Remove(index);
+
+        if (amount >= block.Health)
+        {
+            if (!Grid.RemoveBlock(hit.X, hit.Y, hit.Z))
+                return DamageOutcome.None;
+
+            _blockParameters.Remove(index);
+            bool wasCore = (hit.X, hit.Y, hit.Z) == Core;
+            if (wasCore)
+                IsDestroyed = true;
+
+            Recalculate();
+            BlockDestroyed?.Invoke(new BlockDestroyedInfo(hit.X, hit.Y, hit.Z, block, wasCore));
+            return DamageOutcome.Destroyed;
+        }
+
+        ushort remainingHealth = (ushort)Math.Clamp(
+            Math.Ceiling(block.Health - amount),
+            1d,
+            definition.GetMaximumHealth(BlockDimensions.Unit));
+        if (!Grid.SetBlock(hit.X, hit.Y, hit.Z, block.WithHealth(remainingHealth)))
+            return DamageOutcome.None;
+
+        Recalculate();
+        return DamageOutcome.Damaged;
+    }
+
+    /// <summary>
     /// Converts a DDA hit into block-local coordinates. Only small floating-point boundary drift
     /// is clamped; a point materially outside the hit cell is treated as a miss.
     /// </summary>
