@@ -213,7 +213,7 @@ public static class ShipBuilderUi
             }
             else
             {
-                ImGui.Text("TEST ARENA: HOME SECTOR ONLY"u8);
+                ImGui.Text("PRESS F3 TO RETURN HOME AND OPEN TEST ARENA"u8);
             }
 
             bool telemetryVisible = scene.DebugTelemetryVisible;

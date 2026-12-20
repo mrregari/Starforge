@@ -41,7 +41,6 @@ public sealed class InputState
     private int _blockSelection;
     private bool _toggleInspect;
     private bool _toggleMode;
-    private bool _transitionSector;
     private bool _fire;
     private bool _toggleSteeringMode;
     private bool _toggleDebugArena;
@@ -55,8 +54,6 @@ public sealed class InputState
 
             if (key == GlfwKey.B)
                 _toggleMode = true;
-            else if (key == GlfwKey.T)
-                _transitionSector = true;
             else if (key == GlfwKey.R)
                 _toggleInspect = true;
             else if (key == GlfwKey.F)
@@ -300,14 +297,6 @@ public sealed class InputState
     {
         bool result = _toggleMode;
         _toggleMode = false;
-        return result;
-    }
-
-    /// <summary>Запрашивает переход в соседний сектор по направлению носа корабля (T).</summary>
-    public bool ConsumeSectorTransition()
-    {
-        bool result = _transitionSector;
-        _transitionSector = false;
         return result;
     }
 
