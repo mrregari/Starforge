@@ -120,6 +120,117 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task WeaponFire_DamagesAnotherPlayersShipAndReplicatesTheHit()
+    {
+        using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(withWeaponModule: true);
+        await using TestPeer first = await TestPeer.ConnectAsync(server, firstKey);
+        await using TestPeer second = await TestPeer.ConnectAsync(server, secondKey);
+
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        long firstShipId = firstEntities.ControlledEntityId;
+        long secondShipId = secondEntities.ControlledEntityId;
+        Assert.NotEqual(firstShipId, secondShipId);
+
+        // Сразу после входа оба клиента находятся в личной Builder-комнате.
+        // Для боевого сценария каждый публикует свою конструкцию в общий сектор.
+        await first.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstPublish = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(firstPublish.Accepted, firstPublish.Message);
+
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondPublish = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(secondPublish.Accepted, secondPublish.Message);
+
+        // Дожидаемся, пока первый клиент получит реплику второго корабля в общем секторе.
+        ServerMessage joined = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
+                && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
+            NetworkTimeout);
+        RemoteShipState baselineTarget =
+            Assert.Single(joined.RemoteShips!.Where(ship => ship.EntityId == secondShipId));
+
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9101,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0));
+
+        ServerMessage shotResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
+            NetworkTimeout);
+        Assert.True(shotResult.Accepted, shotResult.Message);
+        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 30 → 20", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("обновление поставлено в очередь 1 клиентам", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Сообщение с геометрией может прийти до или после CommandResult. ReadUntilAsync
+        // сохраняет неподходящие сообщения в буфере, поэтому порядок доставки не влияет на тест.
+        ServerMessage remoteDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && (
+                    message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondShipId
+                        && (delta.BlockChanges.Length > 0
+                            || delta.SpatialBlockChanges.Length > 0
+                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
+                    || message.RemoteShips?.Any(snapshot =>
+                        snapshot.EntityId == secondShipId
+                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
+                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
+            NetworkTimeout);
+
+        if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
+        {
+            Assert.True(
+                targetDelta.BlockChanges.Length > 0
+                || targetDelta.SpatialBlockChanges.Length > 0
+                || targetDelta.RemovedSpatialBlockIds.Length > 0,
+                "Сервер прислал пустую geometry delta вместо повреждённого состояния.");
+        }
+        else
+        {
+            RemoteShipState updatedTarget =
+                Assert.Single(remoteDamage.RemoteShips!.Where(snapshot => snapshot.EntityId == secondShipId));
+            bool legacyGeometryChanged =
+                !updatedTarget.Blocks.SequenceEqual(baselineTarget.Blocks);
+            bool spatialGeometryChanged =
+                !(updatedTarget.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []);
+            Assert.True(
+                legacyGeometryChanged || spatialGeometryChanged,
+                "Snapshot пришёл, но ни legacy-, ни spatial-геометрия цели не изменилась после попадания.");
+        }
+
+        // Владелец корабля получает WorldDelta для своей локальной геометрии, а не только удалённый snapshot.
+        ServerMessage ownerDamage = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.WorldDelta
+                && message.Blocks is { Length: > 0 },
+            NetworkTimeout);
+        Assert.NotEmpty(ownerDamage.Blocks!);
+    }
+
+    [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
         await using RunningServer server = RunningServer.Start(withPropulsionModules: true);
@@ -1166,7 +1277,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -1191,7 +1302,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks, withPropulsionModules),
+                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 snapshotStore: sectorSnapshotStore,
@@ -1218,8 +1329,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         public static RunningServer Start(
             string? persistenceDirectory = null,
             bool withPropulsionModules = false,
-            ECDsa? developerKey = null) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey);
+            ECDsa? developerKey = null,
+            bool withWeaponModule = false) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule);
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
         {
@@ -1285,11 +1397,17 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules)
+        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules, bool withWeaponModule)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
                 throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
+
+            if (withWeaponModule
+                && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z + 1, "block_weapon"))
+            {
+                throw new InvalidOperationException("Не удалось установить тестовое оружие.");
+            }
 
             if (withPropulsionModules)
             {
@@ -1339,6 +1457,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private readonly StreamReader _reader;
         private readonly StreamWriter _writer;
         private readonly SslStream _transport;
+        private readonly Queue<ServerMessage> _pendingMessages = new();
 
         private TestPeer(
             TcpClient client,
@@ -1512,10 +1631,48 @@ public sealed class MultiplayerNetworkIntegrationTests
             Func<ServerMessage, bool> predicate,
             TimeSpan timeout)
         {
+            ArgumentNullException.ThrowIfNull(predicate);
+
+            // Повторно проверяем уже прочитанные сообщения, сохраняя исходный порядок.
+            int bufferedCount = _pendingMessages.Count;
+            for (int i = 0; i < bufferedCount; i++)
+            {
+                ServerMessage pending = _pendingMessages.Dequeue();
+                if (predicate(pending))
+                    return pending;
+
+                _pendingMessages.Enqueue(pending);
+            }
+
             using var timeoutSource = new CancellationTokenSource(timeout);
             while (true)
             {
-                string? line = await _reader.ReadLineAsync(timeoutSource.Token);
+                string? line;
+                try
+                {
+                    line = await _reader.ReadLineAsync(timeoutSource.Token);
+                }
+                catch (OperationCanceledException exception) when (timeoutSource.IsCancellationRequested)
+                {
+                    string buffered = string.Join(
+                        " | ",
+                        _pendingMessages.Select(message =>
+                        {
+                            string remoteStates = string.Join(
+                                "; ",
+                                (message.RemoteShips ?? Array.Empty<RemoteShipState>()).Select(ship =>
+                                    $"#{ship.EntityId}/g{ship.GeometryRevision}/legacy=[{string.Join(",", ship.Blocks.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", (ship.SpatialBlocks ?? []).Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]"));
+                            string deltaStates = string.Join(
+                                "; ",
+                                (message.RemoteShipDeltas ?? Array.Empty<RemoteShipGeometryDelta>()).Select(delta =>
+                                    $"#{delta.EntityId}/g{delta.BaseGeometryRevision}->{delta.GeometryRevision}/blocks=[{string.Join(",", delta.BlockChanges.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", delta.SpatialBlockChanges.Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]/removed=[{string.Join(",", delta.RemovedSpatialBlockIds)}]"));
+                            return $"{message.Type}(req={message.RequestId}, rev={message.EntityRevision}, remote=[{remoteStates}], deltas=[{deltaStates}])";
+                        }));
+                    throw new TimeoutException(
+                        $"Timeout waiting for server message. Buffered messages: {buffered}",
+                        exception);
+                }
+
                 if (line is null)
                     throw new EndOfStreamException("Сервер закрыл соединение до ожидаемого сообщения.");
 
@@ -1524,6 +1681,8 @@ public sealed class MultiplayerNetworkIntegrationTests
 
                 if (predicate(message))
                     return message;
+
+                _pendingMessages.Enqueue(message);
             }
         }
 
