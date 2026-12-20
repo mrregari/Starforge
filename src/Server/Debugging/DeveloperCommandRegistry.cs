@@ -1,3 +1,4 @@
+using Engine.Entities;
 using GameShared.Debugging;
 using GameShared.World;
 
@@ -30,7 +31,15 @@ public static class DeveloperAccessList
     }
 }
 
-/// <summary>Минимальный снимок серверного состояния для read-only developer-команд.</summary>
+/// <summary>
+/// Маркер временной сущности, созданной developer-командой. Такие сущности участвуют
+/// в симуляции и репликации, но не попадают в постоянные snapshots секторов.
+/// </summary>
+public sealed class DeveloperSpawnedEntityComponent : IComponent
+{
+}
+
+/// <summary>Минимальный снимок серверного состояния для developer-команд.</summary>
 public readonly record struct DeveloperCommandContext(
     Guid PlayerId,
     bool IsBuilderMode,
@@ -55,7 +64,7 @@ public sealed class DeveloperCommandRegistry
     public DeveloperCommandRegistry()
     {
         Register("help", _ =>
-            "Доступные команды: help, status, arena. Все команды этого этапа только читают состояние сервера.");
+            "Доступные команды: help, status, arena, spawnship, arena_reset. Изменяющие команды доступны только в Home Sector.");
 
         Register("status", context =>
             $"PlayerId={context.PlayerId:D}; mode={(context.IsBuilderMode ? "Builder" : "Gameplay")}; " +

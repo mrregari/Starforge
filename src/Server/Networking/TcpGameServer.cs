@@ -1516,7 +1516,7 @@ public sealed class TcpGameServer(
                     _sectorRuntimes.LoadedRuntimeCount,
                     _sectorRuntimes.ActiveRuntimeCount);
 
-                accepted = _developerCommands.TryExecute(command.Command, context, out message);
+                accepted = TryExecuteDeveloperCommand(sender, command.Command, context, out message);
             }
         }
 
@@ -1526,6 +1526,147 @@ public sealed class TcpGameServer(
             Accepted: accepted,
             Message: message,
             Revision: sender.Revision), cancellationToken);
+    }
+
+    private bool TryExecuteDeveloperCommand(
+        ClientConnection sender,
+        string commandLine,
+        DeveloperCommandContext context,
+        out string message)
+    {
+        message = "Некорректная developer-команда.";
+        if (string.IsNullOrWhiteSpace(commandLine)
+            || commandLine.Length > DeveloperCommandRegistry.MaximumCommandLength
+            || commandLine.Any(char.IsControl))
+            return false;
+
+        string[] parts = commandLine.Split(
+            (char[]?)null,
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return false;
+
+        if (parts[0].Equals("spawnship", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length != 1)
+            {
+                message = "Использование: spawnship";
+                return false;
+            }
+
+            return TrySpawnDeveloperShip(sender, context, out message);
+        }
+
+        if (parts[0].Equals("arena_reset", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length != 1)
+            {
+                message = "Использование: arena_reset";
+                return false;
+            }
+
+            return TryResetDeveloperArena(sender, context, out message);
+        }
+
+        return _developerCommands.TryExecute(commandLine, context, out message);
+    }
+
+    private bool TrySpawnDeveloperShip(
+        ClientConnection sender,
+        DeveloperCommandContext context,
+        out string message)
+    {
+        if (!context.IsHomeSector)
+        {
+            message = "Тестовый корабль можно создать только в Home Sector.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? controlledShip)
+            || controlledShip is null
+            || !controlledShip.TryGetComponent<TransformComponent>(out TransformComponent? sourceTransform)
+            || sourceTransform is null)
+        {
+            message = "Не удалось найти текущий корабль для размещения тестовой цели.";
+            return false;
+        }
+
+        Quaternion rotation = sourceTransform.Rotation;
+        float rotationLength = rotation.LengthSquared();
+        if (!float.IsFinite(rotationLength) || rotationLength < 1e-8f
+            || !IsFinite(sourceTransform.Position))
+        {
+            message = "Текущий корабль содержит некорректный Transform.";
+            return false;
+        }
+
+        rotation = Quaternion.Normalize(rotation);
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, rotation);
+        float forwardLength = forward.LengthSquared();
+        if (!IsFinite(forward) || !float.IsFinite(forwardLength) || forwardLength < 1e-8f)
+        {
+            message = "Не удалось вычислить направление тестового корабля.";
+            return false;
+        }
+
+        forward = Vector3.Normalize(forward);
+        Entity testShip = sender.Entities.Spawn("ship_scout");
+        try
+        {
+            testShip.Name = $"[DEV] Collision Test Ship {testShip.Id}";
+            var structure = StarterShipFactory.Create(content.Blocks);
+            testShip.SetComponent(new ShipStructureComponent(structure));
+            testShip.AddComponent(new DeveloperSpawnedEntityComponent());
+
+            TransformComponent transform = testShip.GetComponent<TransformComponent>();
+            transform.Position = sourceTransform.Position + forward * 30f;
+            transform.Rotation = rotation;
+
+            PhysicsComponent physics = testShip.GetComponent<PhysicsComponent>();
+            physics.SetMass(structure.Stats.TotalMass);
+            physics.LinearVelocity = -forward * 10f;
+            physics.AngularVelocity = Vector3.Zero;
+
+            ShipControlComponent control = testShip.GetComponent<ShipControlComponent>();
+            control.SetInput(ShipControlState.Neutral);
+
+            sender.Runtime.Sectors.Register(testShip, sender.Runtime.Id);
+        }
+        catch
+        {
+            sender.Entities.Remove(testShip.Id);
+            throw;
+        }
+
+        message = $"Создан тестовый корабль #{testShip.Id}: он движется к вашему кораблю для проверки столкновений.";
+        return true;
+    }
+
+    private static bool TryResetDeveloperArena(
+        ClientConnection sender,
+        DeveloperCommandContext context,
+        out string message)
+    {
+        if (!context.IsHomeSector)
+        {
+            message = "Сброс тестовых сущностей доступен только в Home Sector.";
+            return false;
+        }
+
+        long[] spawnedIds = sender.Entities
+            .Query<DeveloperSpawnedEntityComponent>()
+            .Select(entity => entity.Id)
+            .Order()
+            .ToArray();
+
+        foreach (long entityId in spawnedIds)
+            sender.Entities.Remove(entityId);
+
+        sender.Runtime.Sectors.Update(sender.Entities);
+        message = spawnedIds.Length == 0
+            ? "Тестовая арена уже чиста: временных сущностей нет."
+            : $"Удалено временных тестовых сущностей: {spawnedIds.Length}.";
+        return true;
     }
 
     private async Task ProcessCommandAsync(
