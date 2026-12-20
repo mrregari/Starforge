@@ -38,7 +38,7 @@ public sealed class ConvexContactManifoldTests
     }
 
     [Fact]
-    public void EdgeContactFallsBackToSingleStablePoint()
+    public void CornerContactProducesFiniteBoundedPoints()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
         var first = new BlockInstanceGeometry(
