@@ -92,7 +92,6 @@ public sealed class ShipBuilderScene
     private long _entityRevision = -1;
     private long _controlledEntityId;
     private SectorId? _controlledSectorId;
-    private SectorCoordinates? _controlledSector;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
     private readonly Dictionary<long, long> _remoteShipSnapshotRequests = [];
@@ -211,6 +210,7 @@ public sealed class ShipBuilderScene
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
+        Console.WriteLine("Перемещение между секторами временно отключено; тестовая арена остаётся в домашнем секторе.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
         Console.WriteLine("Transform: выбери режим Move или Rotate; перетаскивай X/Y/Z gizmo для legacy-grid и OBB-групп.");
@@ -622,9 +622,6 @@ public sealed class ShipBuilderScene
 
         UpdateDebugTelemetry(deltaSeconds);
 
-        if (input.ConsumeSectorTransition() && !uiWantsKeyboard)
-            RequestSectorTransition();
-
         ShipControlState shipInput = Mode == ClientGameMode.Gameplay
             ? input.GetShipControlState(SteeringMode, deltaSeconds)
             : ShipControlState.Neutral;
@@ -1005,7 +1002,6 @@ public sealed class ShipBuilderScene
                 ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
                 _controlledSectorId = controlledSectorId;
-                _controlledSector = controlledSectorCoordinates;
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;
@@ -4016,68 +4012,6 @@ public sealed class ShipBuilderScene
         }
 
         ApplyModeLocally(mode);
-    }
-
-    private void RequestSectorTransition()
-    {
-        if (Mode != ClientGameMode.Gameplay || _networkClient is null)
-        {
-            Console.WriteLine("Переход между секторами доступен только в сетевом игровом режиме.");
-            return;
-        }
-
-        if (_controlledEntityId <= 0
-            || _controlledSector is not SectorCoordinates current
-            || !_networkEntities.TryGetValue(_controlledEntityId, out EntityTransformInterpolator? ownShip))
-        {
-            Console.WriteLine("Пока нельзя определить текущий сектор управляемого корабля.");
-            return;
-        }
-
-        EntityTransformState state = ownShip.Current;
-        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, state.Rotation.ToQuaternion());
-
-        int targetX = current.X;
-        int targetY = current.Y;
-        int targetZ = current.Z;
-
-        // Выбираем ось, в направлении которой нос корабля смотрит сильнее всего.
-        float absX = MathF.Abs(forward.X);
-        float absY = MathF.Abs(forward.Y);
-        float absZ = MathF.Abs(forward.Z);
-        if (absX >= absY && absX >= absZ)
-        {
-            if (!TryOffsetSector(current.X, forward.X, out targetX))
-                return;
-        }
-        else if (absY >= absZ)
-        {
-            if (!TryOffsetSector(current.Y, forward.Y, out targetY))
-                return;
-        }
-        else if (!TryOffsetSector(current.Z, forward.Z, out targetZ))
-        {
-            return;
-        }
-
-        if (_networkClient.SendSectorTransition(targetX, targetY, targetZ))
-            Console.WriteLine($"Запрошен гиперпрыжок в сектор ({targetX}, {targetY}, {targetZ}).");
-        else
-            Console.WriteLine("Не удалось отправить запрос перехода между секторами.");
-    }
-
-    private static bool TryOffsetSector(int coordinate, float direction, out int target)
-    {
-        long next = (long)coordinate + Math.Sign(direction);
-        if (next < int.MinValue || next > int.MaxValue)
-        {
-            target = coordinate;
-            Console.WriteLine("Достигнута граница поддерживаемых координат секторов.");
-            return false;
-        }
-
-        target = (int)next;
-        return true;
     }
 
     private void ApplyModeLocally(ClientGameMode mode)
