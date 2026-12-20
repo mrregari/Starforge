@@ -124,7 +124,7 @@ public sealed class MultiplayerNetworkIntegrationTests
     {
         using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using ECDsa secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        await using RunningServer server = RunningServer.Start();
+        await using RunningServer server = RunningServer.Start(withWeaponModule: true);
         await using TestPeer first = await TestPeer.ConnectAsync(server, firstKey);
         await using TestPeer second = await TestPeer.ConnectAsync(server, secondKey);
 
@@ -1247,7 +1247,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -1272,7 +1272,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks, withPropulsionModules),
+                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 snapshotStore: sectorSnapshotStore,
@@ -1299,8 +1299,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         public static RunningServer Start(
             string? persistenceDirectory = null,
             bool withPropulsionModules = false,
-            ECDsa? developerKey = null) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey);
+            ECDsa? developerKey = null,
+            bool withWeaponModule = false) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule);
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
         {
@@ -1366,11 +1367,17 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules)
+        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules, bool withWeaponModule)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
                 throw new InvalidOperationException("Не удалось создать тестовый корпус корабля.");
+
+            if (withWeaponModule
+                && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z + 1, "block_weapon"))
+            {
+                throw new InvalidOperationException("Не удалось установить тестовое оружие.");
+            }
 
             if (withPropulsionModules)
             {
