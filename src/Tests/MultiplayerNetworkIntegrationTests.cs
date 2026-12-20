@@ -1647,7 +1647,30 @@ public sealed class MultiplayerNetworkIntegrationTests
             using var timeoutSource = new CancellationTokenSource(timeout);
             while (true)
             {
-                string? line = await _reader.ReadLineAsync(timeoutSource.Token);
+                string? line;
+                try
+                {
+                    line = await _reader.ReadLineAsync(timeoutSource.Token);
+                }
+                catch (OperationCanceledException exception) when (timeoutSource.IsCancellationRequested)
+                {
+                    string buffered = string.Join(
+                        " | ",
+                        _pendingMessages.Select(message =>
+                        {
+                            string remoteIds = string.Join(
+                                ",",
+                                (message.RemoteShips ?? Array.Empty<RemoteShipState>()).Select(ship => ship.EntityId));
+                            string deltaIds = string.Join(
+                                ",",
+                                (message.RemoteShipDeltas ?? Array.Empty<RemoteShipGeometryDelta>()).Select(delta => delta.EntityId));
+                            return $"{message.Type}(req={message.RequestId}, rev={message.EntityRevision}, remote=[{remoteIds}], deltas=[{deltaIds}])";
+                        }));
+                    throw new TimeoutException(
+                        $"Timeout waiting for server message. Buffered messages: {buffered}",
+                        exception);
+                }
+
                 if (line is null)
                     throw new EndOfStreamException("Сервер закрыл соединение до ожидаемого сообщения.");
 
