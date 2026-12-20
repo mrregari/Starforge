@@ -177,34 +177,27 @@ public sealed class MultiplayerNetworkIntegrationTests
             DirectionZ: 0f,
             BlockId: 0));
 
-        // Сервер сначала помещает обновлённую геометрию цели в очередь атакующего,
-        // а затем отправляет результат команды. Поэтому читаем репликацию до CommandResult.
-        ServerMessage remoteDamage = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && (
-                    message.RemoteShipDeltas?.Any(delta =>
-                        delta.EntityId == secondShipId
-                        && (delta.BlockChanges.Length > 0
-                            || delta.SpatialBlockChanges.Length > 0
-                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
-                    || message.RemoteShips?.Any(snapshot =>
-                        snapshot.EntityId == secondShipId
-                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
-                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
-            NetworkTimeout);
-
         ServerMessage shotResult = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
             NetworkTimeout);
         Assert.True(shotResult.Accepted, shotResult.Message);
         Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        // Сообщение с геометрией может прийти до или после CommandResult. ReadUntilAsync
+        // сохраняет неподходящие сообщения в буфере, поэтому порядок доставки не влияет на тест.
+        ServerMessage remoteDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && (message.RemoteShipDeltas?.Any(delta => delta.EntityId == secondShipId) == true
+                    || message.RemoteShips?.Any(snapshot => snapshot.EntityId == secondShipId) == true),
+            NetworkTimeout);
+
         if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
         {
             Assert.True(
                 targetDelta.BlockChanges.Length > 0
                 || targetDelta.SpatialBlockChanges.Length > 0
-                || targetDelta.RemovedSpatialBlockIds.Length > 0);
+                || targetDelta.RemovedSpatialBlockIds.Length > 0,
+                "Сервер прислал пустую geometry delta вместо повреждённого состояния.");
         }
         else
         {
@@ -214,7 +207,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                 !updatedTarget.Blocks.SequenceEqual(baselineTarget.Blocks);
             bool spatialGeometryChanged =
                 !(updatedTarget.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []);
-            Assert.True(legacyGeometryChanged || spatialGeometryChanged);
+            Assert.True(
+                legacyGeometryChanged || spatialGeometryChanged,
+                "Snapshot пришёл, но ни legacy-, ни spatial-геометрия цели не изменилась после попадания.");
         }
 
         // Владелец корабля получает WorldDelta для своей локальной геометрии, а не только удалённый snapshot.
@@ -1452,6 +1447,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private readonly StreamReader _reader;
         private readonly StreamWriter _writer;
         private readonly SslStream _transport;
+        private readonly Queue<ServerMessage> _pendingMessages = new();
 
         private TestPeer(
             TcpClient client,
@@ -1625,6 +1621,19 @@ public sealed class MultiplayerNetworkIntegrationTests
             Func<ServerMessage, bool> predicate,
             TimeSpan timeout)
         {
+            ArgumentNullException.ThrowIfNull(predicate);
+
+            // Повторно проверяем уже прочитанные сообщения, сохраняя исходный порядок.
+            int bufferedCount = _pendingMessages.Count;
+            for (int i = 0; i < bufferedCount; i++)
+            {
+                ServerMessage pending = _pendingMessages.Dequeue();
+                if (predicate(pending))
+                    return pending;
+
+                _pendingMessages.Enqueue(pending);
+            }
+
             using var timeoutSource = new CancellationTokenSource(timeout);
             while (true)
             {
@@ -1637,6 +1646,8 @@ public sealed class MultiplayerNetworkIntegrationTests
 
                 if (predicate(message))
                     return message;
+
+                _pendingMessages.Enqueue(message);
             }
         }
 
