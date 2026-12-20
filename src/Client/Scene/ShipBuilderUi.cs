@@ -12,12 +12,19 @@ namespace Starforge.Client;
 /// </summary>
 public static class ShipBuilderUi
 {
+    public static bool DeveloperConsoleVisible { get; private set; }
+
+    public static void ToggleDeveloperConsole() =>
+        DeveloperConsoleVisible = !DeveloperConsoleVisible;
     public static void Draw(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {
         if (scene.Mode == ClientGameMode.Builder)
             DrawBuilder(scene, viewportWidth, viewportHeight);
         else
             DrawGameplay(scene);
+
+        if (DeveloperConsoleVisible)
+            DeveloperConsoleUi.Draw(scene, viewportWidth, viewportHeight);
     }
 
     private static void DrawBuilder(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
@@ -207,8 +214,8 @@ public static class ShipBuilderUi
             ImGui.Text("X / Z  ROLL LEFT / RIGHT"u8);
             ImGui.Text("THRUSTERS  AUTOMATIC"u8);
             ImGui.Separator();
-            ImGui.Text("B  RETURN TO PRIVATE SHIPYARD"u8);
-            ImGui.Text("F3  TEST ARENA  |  F4  TELEMETRY"u8);
+            ImGui.Text("B  RETURN TO PRIVATE SHIPYARD  |  F2  DEVELOPER CONSOLE"u8);
+            ImGui.Text("F2  DEVELOPER CONSOLE  |  F3  TEST ARENA  |  F4  TELEMETRY"u8);
 
             if (scene.DebugArenaAvailable)
             {
@@ -246,8 +253,12 @@ public static class ShipBuilderUi
             ImGui.Text($"POSITION   {position.X:0.0}, {position.Y:0.0}, {position.Z:0.0}");
             ImGui.Separator();
             ImGui.Text(scene.DebugTelemetrySource);
-            ImGui.Text("ARENA GEOMETRY IS CLIENT-SIDE ONLY");
-            ImGui.Text("COLLISION RESPONSE: NOT INTEGRATED");
+            ImGui.Text("ARENA VISUALS: CLIENT-SIDE RENDER");
+            ImGui.Text(scene.DebugArenaServerCollisionAvailable
+                ? "OBSTACLE COLLISION: SERVER-AUTHORITATIVE"
+                : scene.DebugArenaAvailable
+                    ? "COLLISION: LOCAL MODE (NO SERVER)"
+                    : "COLLISION: HOME SECTOR ONLY");
         }
         ImGui.End();
     }

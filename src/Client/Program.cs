@@ -928,10 +928,15 @@ static unsafe void Run(string[] args)
         var now = clock.Elapsed.TotalSeconds;
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
-        bool uiWantsMouse = isLoginMenu || scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse;
-        bool uiWantsKeyboard = isLoginMenu || scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureKeyboard;
+        if (input.ConsumeToggleDeveloperConsole())
+            ShipBuilderUi.ToggleDeveloperConsole();
+
+        bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
+        bool uiWantsMouse = isLoginMenu || developerConsoleOpen
+            || (scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse);
+        bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
 

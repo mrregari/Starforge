@@ -31,6 +31,47 @@ public sealed class MultiplayerNetworkIntegrationTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task DeveloperCommand_IsExecutedForPlayerInServerAllowList()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9002,
+            Command: "status"));
+
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9002,
+            NetworkTimeout);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Contains("PlayerId=", result.Message);
+        Assert.Contains("mode=Builder", result.Message);
+        Assert.Contains("clients=1", result.Message);
+    }
+
+    [Fact]
+    public async Task DeveloperCommand_IsRejectedForAuthenticatedPlayerWithoutServerGrant()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9001,
+            Command: "status"));
+
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9001,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("доступ разработчика", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
         await using RunningServer server = RunningServer.Start(withPropulsionModules: true);
@@ -1077,7 +1118,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -1087,6 +1128,9 @@ public sealed class MultiplayerNetworkIntegrationTests
             _ownsIdentityDirectory = persistenceDirectory is null;
             Directory.CreateDirectory(_identityDirectory);
             var identityRegistry = new PlayerIdentityRegistry(Path.Combine(_identityDirectory, "identities.json"));
+            IReadOnlySet<Guid> developerPlayerIds = developerKey is null
+                ? new HashSet<Guid>()
+                : new HashSet<Guid> { RegisterDeveloperIdentity(identityRegistry, developerKey) };
             var builderRoomStore = new FileBuilderRoomStore(
                 Path.Combine(_identityDirectory, "builders"),
                 BuilderTestKey);
@@ -1104,7 +1148,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 identityRegistry,
                 snapshotStore: sectorSnapshotStore,
                 tlsCertificate: _certificate,
-                builderRoomStore: builderRoomStore);
+                builderRoomStore: builderRoomStore,
+                developerPlayerIds: developerPlayerIds);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -1124,8 +1169,46 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         public static RunningServer Start(
             string? persistenceDirectory = null,
-            bool withPropulsionModules = false) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules);
+            bool withPropulsionModules = false,
+            ECDsa? developerKey = null) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey);
+
+        private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
+        {
+            byte[] publicKey = key.ExportSubjectPublicKeyInfo();
+            try
+            {
+                PlayerAuthenticationChallenge challenge = registry.BeginChallenge(publicKey);
+                byte[] payload = PlayerAuthenticationProtocol.BuildSignedPayload(
+                    challenge.ChallengeId,
+                    challenge.Nonce);
+                byte[] signature;
+                try
+                {
+                    signature = key.SignData(
+                        payload,
+                        HashAlgorithmName.SHA256,
+                        DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(payload);
+                }
+
+                try
+                {
+                    return registry.CompleteChallenge(challenge.ChallengeId, signature).PlayerId;
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(signature);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(publicKey);
+            }
+        }
 
         private static X509Certificate2 CreateServerCertificate()
         {
