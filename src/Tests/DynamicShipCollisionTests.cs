@@ -45,6 +45,9 @@ public sealed class DynamicShipCollisionTests
         Assert.True(collision.LastNarrowphaseTestCount > 0);
         Assert.Equal(1, collision.LastResolvedContactCount);
         Assert.True(
+            collision.LastResolvedManifoldPointCount >= 2,
+            $"Expected a multi-point face manifold, got {collision.LastResolvedManifoldPointCount} point(s).");
+        Assert.True(
             collision.LastNormalImpulse > 0f,
             $"No normal impulse: normal={collision.LastContactNormal}, " +
             $"firstVelocity={firstPhysics.LinearVelocity}, secondVelocity={secondPhysics.LinearVelocity}, " +
