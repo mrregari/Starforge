@@ -1795,13 +1795,13 @@ public sealed class ShipBuilderScene
             }
 
             int groupCount = legacyGroup.Count + freeformGroup.Count;
-            int resultingCount = addToSelection
+            int spatialSelectionResultingCount = addToSelection
                 ? _selectedBlocks.Union(legacyGroup).Count()
                     + _selectedSpatialBlocks.Union(freeformGroup).Count()
                 : groupCount;
             if (groupCount == 0
                 || groupCount > BlockStructure.MaximumBatchPlacementCount
-                || resultingCount > BlockStructure.MaximumBatchPlacementCount)
+                || spatialSelectionResultingCount > BlockStructure.MaximumBatchPlacementCount)
             {
                 Console.WriteLine("Выделение ограничено 256 блоками; прежнее выделение сохранено.");
                 return;
