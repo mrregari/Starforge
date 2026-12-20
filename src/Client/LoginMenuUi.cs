@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -23,6 +24,7 @@ public static class LoginMenuUi
     private static readonly ImInputString ServerFingerprint = new(192, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
     private static readonly Dictionary<Guid, Process> RunningInstances = [];
+    private static readonly ConcurrentQueue<string> ClientAuthStatusMessages = new();
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
     private static readonly byte[] HostHint = "127.0.0.1 или game.example.net\0"u8.ToArray();
@@ -43,6 +45,9 @@ public static class LoginMenuUi
 
     public static void Draw(int viewportWidth, int viewportHeight)
     {
+        while (ClientAuthStatusMessages.TryDequeue(out string? message))
+            _status = message;
+
         EnsureInitialized();
         CleanupExitedProcesses();
 
@@ -266,6 +271,8 @@ public static class LoginMenuUi
             FileName = executable,
             UseShellExecute = false,
             RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
             WorkingDirectory = Environment.CurrentDirectory
         };
 
@@ -289,6 +296,11 @@ public static class LoginMenuUi
 
         try
         {
+            process.OutputDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
+            process.ErrorDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
             // Пароль не попадает в аргументы командной строки или переменные окружения.
             // Он передаётся дочернему процессу один раз через приватный анонимный stdin pipe.
             using (StreamWriter input = process.StandardInput)
@@ -315,5 +327,18 @@ public static class LoginMenuUi
         _status = wasRegistration
             ? $"Клиент профиля «{profile.Name}» запущен: регистрация аккаунта «{accountName}»."
             : $"Клиент профиля «{profile.Name}» запущен: вход в аккаунт «{accountName}».";
+    }
+
+    /// <summary>Показывает в лаунчере только результат серверной аутентификации, не весь debug-лог.</summary>
+    private static void QueueClientAuthStatus(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return;
+
+        if (line.StartsWith("Авторизация успешна:", StringComparison.Ordinal)
+            || line.StartsWith("Ошибка входа:", StringComparison.Ordinal))
+        {
+            ClientAuthStatusMessages.Enqueue(line.Trim());
+        }
     }
 }

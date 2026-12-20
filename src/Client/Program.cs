@@ -236,31 +236,41 @@ static unsafe void Run(string[] args)
                 ?? throw new ArgumentException("Указанный локальный профиль не найден.")
             : profileStore.GetOrCreatePrimaryProfile();
 
-        if (!authFromStdin)
-            throw new ArgumentException("Для сетевого входа требуется защищённый канал учётных данных --auth-stdin.");
+        try
+        {
+            if (!authFromStdin)
+                throw new ArgumentException("Для сетевого входа требуется защищённый канал учётных данных --auth-stdin.");
 
-        string? credentialLine = Console.In.ReadLine();
-        if (string.IsNullOrWhiteSpace(credentialLine) || credentialLine.Length > 4096)
-            throw new InvalidOperationException("Лаунчер не передал данные учётной записи.");
+            string? credentialLine = Console.In.ReadLine();
+            if (string.IsNullOrWhiteSpace(credentialLine) || credentialLine.Length > 4096)
+                throw new InvalidOperationException("Лаунчер не передал данные учётной записи.");
 
-        ClientLoginCredentials credentials = JsonSerializer.Deserialize<ClientLoginCredentials>(
-            credentialLine,
-            new JsonSerializerOptions(JsonSerializerDefaults.Web))
-            ?? throw new InvalidDataException("Лаунчер передал некорректные данные учётной записи.");
+            ClientLoginCredentials credentials = JsonSerializer.Deserialize<ClientLoginCredentials>(
+                credentialLine,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                ?? throw new InvalidDataException("Лаунчер передал некорректные данные учётной записи.");
 
-        string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
+            string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
 
-        // Сначала проверяется TLS pin/сертификат, затем сервер проверяет логин и пароль
-        // и отдельно доказывает владение закрытым ключом выбранного устройства.
-        networkClient = TcpGameClient.ConnectAsync(
-            host,
-            port,
-            content.Hash,
-            playerKeyPath: playerKeyPath,
-            userName: credentials.UserName,
-            password: credentials.Password,
-            registerAccount: credentials.RegisterAccount)
-            .GetAwaiter().GetResult();
+            // Сначала проверяется TLS pin/сертификат, затем сервер проверяет логин и пароль
+            // и отдельно доказывает владение закрытым ключом выбранного устройства.
+            networkClient = TcpGameClient.ConnectAsync(
+                host,
+                port,
+                content.Hash,
+                playerKeyPath: playerKeyPath,
+                userName: credentials.UserName,
+                password: credentials.Password,
+                registerAccount: credentials.RegisterAccount)
+                .GetAwaiter().GetResult();
+
+            Console.WriteLine($"Авторизация успешна: {credentials.UserName}.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
+            throw;
+        }
     }
 
     using var activeConnection = networkClient;
