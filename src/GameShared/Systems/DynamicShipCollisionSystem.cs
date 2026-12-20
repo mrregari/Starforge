@@ -60,7 +60,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     continue;
 
                 LastBroadphasePairCount++;
-                if (!TryFindContact(first, second, deltaSeconds, out CollisionContact contact))
+                if (!TryFindContact(first, second, out CollisionContact contact))
                     continue;
 
                 if (contact.IsSwept)
@@ -162,7 +162,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     private bool TryFindContact(
         CollisionBody first,
         CollisionBody second,
-        float deltaSeconds,
         out CollisionContact contact)
     {
         contact = default;
@@ -209,13 +208,12 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             found = true;
         }
 
-        return found || TryFindSweptContact(first, second, deltaSeconds, out contact);
+        return found || TryFindSweptContact(first, second, out contact);
     }
 
     private bool TryFindSweptContact(
         CollisionBody first,
         CollisionBody second,
-        float deltaSeconds,
         out CollisionContact contact)
     {
         contact = default;
@@ -241,16 +239,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 second.StartPosition, second.StartRotation, secondBlock.Geometry);
 
             LastNarrowphaseTestCount++;
-            // Начальное пересечение не является новым swept impact. Оно разрешается
-            // дискретным контактом, если тела всё ещё пересекаются в конце шага.
-            if (ConvexBlockCollision.TryGetOverlap(
-                    firstBlock.Shape, firstStartGeometry,
-                    secondBlock.Shape, secondStartGeometry,
-                    out _, out _))
-            {
-                continue;
-            }
-
             if (!ConvexBlockCollision.TrySweepRotationalPair(
                     firstBlock.Shape,
                     firstStartGeometry,
