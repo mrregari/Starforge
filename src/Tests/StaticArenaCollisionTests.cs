@@ -161,9 +161,12 @@ public sealed class StaticArenaCollisionTests
             new BlockDimensions(new Vector3(1f, 0.01f, 0.01f)),
             Quaternion.Identity);
         var obstacle = new BlockInstanceGeometry(
-            new Vector3(0f, 0.5052f, 0f),
+            new Vector3(0.5f, 0.0102f, 0f),
             new BlockDimensions(new Vector3(0.01f)),
             Quaternion.Identity);
+
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, movingBox, box, obstacle, out _, out _));
 
         bool hit = ConvexBlockCollision.TrySweepRotational(
             box,
