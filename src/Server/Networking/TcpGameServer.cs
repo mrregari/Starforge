@@ -40,6 +40,8 @@ public sealed class TcpGameServer(
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
+    // Временная заморозка гиперпрыжков до завершения отладки секторного persistence.
+    private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
     private const int MaximumConcurrentConnections = 256;
     private const int MaximumConcurrentHandshakes = 32;
@@ -498,7 +500,6 @@ public sealed class TcpGameServer(
                     if (savedShip is OwnedShipLocation existing)
                     {
                         scout = existing.Entity;
-                        gameplayRuntime = existing.Runtime;
                         if (!scout.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
                             || structure is null)
                         {
@@ -512,9 +513,16 @@ public sealed class TcpGameServer(
                             throw new InvalidDataException("Сохранённый корабль владельца не содержит ShipControl.");
                         }
 
+                        SectorRuntime savedRuntime = existing.Runtime;
+                        gameplayRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+                        Vector3 homeSpawn = FindAvailableHomeSpawnPosition(
+                            gameplayRuntime, clientId, scout.Id);
+                        gameplayRuntime = HomeSectorReturnService.ReturnToHome(
+                            _sectorRuntimes, savedRuntime, scout, homeSpawn);
                         control.SetInput(ShipControlState.Neutral);
                         Console.WriteLine(
-                            $"Восстановлен корабль {existing.Entity.GetComponent<ShipOwnershipComponent>().ShipId} игрока {identity.PlayerId} в секторе {gameplayRuntime.Id}.");
+                            $"Восстановлен корабль {scout.GetComponent<ShipOwnershipComponent>().ShipId} игрока {identity.PlayerId} " +
+                            $"в домашнем секторе (перенос из {savedRuntime.Id}, позиция {homeSpawn}).");
                     }
                     else
                     {
@@ -523,11 +531,10 @@ public sealed class TcpGameServer(
                         scout = gameplayRuntime.Entities.Spawn("ship_scout");
                         scout.SetComponent(new ShipStructureComponent(gameplayWorld));
                         scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
-                        // Spawn above the home debug arena floor. The starter ship includes
-                        // lower/offset modules, so placing its structure origin at Y=0 embeds
-                        // some blocks inside the floor before the first physics tick.
+                        // Стартуем в свободной точке домашнего стенда и не выходим
+                        // за его границы при последовательных reconnect/новых профилях.
                         scout.GetComponent<TransformComponent>().Position =
-                            new Vector3((clientId - 1) * 12f, 2f, 0f);
+                            FindAvailableHomeSpawnPosition(gameplayRuntime, clientId, scout.Id);
                         gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
                     }
 
@@ -639,6 +646,17 @@ public sealed class TcpGameServer(
                         JsonSerializer.Deserialize<ClientSectorTransition>(line, JsonOptions);
                     if (transition is null || !transition.IsValid)
                         break;
+
+                    if (!SectorTravelEnabled)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: transition.RequestId,
+                            Accepted: false,
+                            Message: "Переходы между секторами временно отключены. После входа корабль возвращается в домашний сектор.",
+                            Revision: connection.Revision), serverToken);
+                        continue;
+                    }
 
                     await ProcessSectorTransitionAsync(connection, transition, serverToken);
                     continue;
@@ -2742,6 +2760,49 @@ public sealed class TcpGameServer(
             throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
 
         return ownedShips.Length == 0 ? null : ownedShips[0];
+    }
+
+    private static Vector3 FindAvailableHomeSpawnPosition(
+        SectorRuntime homeRuntime,
+        long clientId,
+        long ignoredEntityId)
+    {
+        ArgumentNullException.ThrowIfNull(homeRuntime);
+
+        // Не ставим корабли в секторных координатах clientId * 12: это постепенно
+        // уводило новые подключения за стены тестового полигона. Используем конечные
+        // безопасные парковочные точки в открытой части домашней арены.
+        Vector3[] candidates =
+        [
+            new(0f, 2f, 0f), new(-12f, 2f, 0f), new(12f, 2f, 0f),
+            new(0f, 2f, 12f), new(-12f, 2f, 12f), new(12f, 2f, 12f),
+            new(0f, 2f, 24f), new(-12f, 2f, 24f), new(12f, 2f, 24f),
+            new(0f, 2f, 36f), new(-12f, 2f, 36f), new(12f, 2f, 36f),
+            new(0f, 2f, 48f), new(-12f, 2f, 48f), new(12f, 2f, 48f)
+        ];
+
+        Vector2[] occupied = homeRuntime.Entities
+            .Query<TransformComponent, ShipStructureComponent>()
+            .Where(entity => entity.Id != ignoredEntityId)
+            .Select(entity => entity.GetComponent<TransformComponent>().Position)
+            .Select(position => new Vector2(position.X, position.Z))
+            .ToArray();
+
+        int startIndex = (int)((Math.Max(1L, clientId) - 1L) % candidates.Length);
+        const float minimumSeparationSquared = 100f;
+        for (int offset = 0; offset < candidates.Length; offset++)
+        {
+            Vector3 candidate = candidates[(startIndex + offset) % candidates.Length];
+            Vector2 candidatePosition = new(candidate.X, candidate.Z);
+            if (occupied.All(position =>
+                    Vector2.DistanceSquared(position, candidatePosition) >= minimumSeparationSquared))
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException(
+            "В домашнем секторе нет свободного места для корабля. Освободите парковочную точку и повторите вход.");
     }
 
     private static bool IsOwnedBy(Entity entity, Guid playerId) =>
