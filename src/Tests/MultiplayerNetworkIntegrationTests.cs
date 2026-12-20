@@ -1058,6 +1058,49 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task AccountAuthentication_RequiresPasswordAndCanLinkAnotherDevice()
+    {
+        await using RunningServer server = RunningServer.Start();
+        using ECDsa firstDevice = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondDevice = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        const string userName = "alpha_pilot";
+        const string password = "Correct-Horse-Battery-2026!";
+
+        await using TestPeer registered = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, firstDevice,
+            userName, password, registerAccount: true);
+        Assert.True(registered.Handshake.Accepted, registered.Handshake.Message);
+        Guid playerId = registered.Handshake.PlayerId;
+        await registered.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await registered.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        await registered.DisposeAsync();
+        await WaitForPlayerDisconnectAsync(server);
+
+        await using TestPeer wrongPassword = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, firstDevice,
+            userName, "Definitely-Wrong-Password!", registerAccount: false);
+        Assert.False(wrongPassword.Handshake.Accepted);
+
+        await using TestPeer loggedIn = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, firstDevice,
+            userName, password, registerAccount: false);
+        Assert.True(loggedIn.Handshake.Accepted, loggedIn.Handshake.Message);
+        Assert.Equal(playerId, loggedIn.Handshake.PlayerId);
+        await loggedIn.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await loggedIn.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        await loggedIn.DisposeAsync();
+        await WaitForPlayerDisconnectAsync(server);
+
+        await using TestPeer linkedDevice = await TestPeer.OpenAsync(
+            server, NetworkProtocol.Version, server.Content.Hash, secondDevice,
+            userName, password, registerAccount: false);
+        Assert.True(linkedDevice.Handshake.Accepted, linkedDevice.Handshake.Message);
+        Assert.Equal(playerId, linkedDevice.Handshake.PlayerId);
+        await linkedDevice.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        await linkedDevice.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+    }
+
+    [Fact]
     public async Task PlayerAuthentication_ReusesStableIdentityForTheSameKey()
     {
         await using RunningServer server = RunningServer.Start();
@@ -1270,6 +1313,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private readonly X509Certificate2 _certificate;
         private readonly string _identityDirectory;
         private readonly bool _ownsIdentityDirectory;
+        private readonly PlayerAccountRegistry _accountRegistry;
         private readonly CancellationTokenSource _simulationShutdown = new();
         private readonly Task _simulationTask;
         private static readonly byte[] BuilderTestKey =
@@ -1287,6 +1331,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             _ownsIdentityDirectory = persistenceDirectory is null;
             Directory.CreateDirectory(_identityDirectory);
             var identityRegistry = new PlayerIdentityRegistry(Path.Combine(_identityDirectory, "identities.json"));
+            _accountRegistry = new PlayerAccountRegistry(Path.Combine(_identityDirectory, "accounts.json"));
             IReadOnlySet<Guid> developerPlayerIds = developerKey is null
                 ? new HashSet<Guid>()
                 : new HashSet<Guid> { RegisterDeveloperIdentity(identityRegistry, developerKey) };
@@ -1305,6 +1350,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
+                _accountRegistry,
                 snapshotStore: sectorSnapshotStore,
                 tlsCertificate: _certificate,
                 builderRoomStore: builderRoomStore,
@@ -1320,6 +1366,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
+        public bool AccountExists(string userName) => _accountRegistry.ContainsUserName(userName);
         public Exception? LastSimulationException => _server.LastSimulationException;
         public long SimulationUpdateCount => _server.SimulationUpdateCount;
         public long EntityReplicationPassCount => _server.EntityReplicationPassCount;
@@ -1487,7 +1534,10 @@ public sealed class MultiplayerNetworkIntegrationTests
             RunningServer server,
             int protocolVersion,
             string contentHash,
-            ECDsa? identityKey = null)
+            ECDsa? identityKey = null,
+            string? userName = null,
+            string? password = null,
+            bool? registerAccount = null)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -1515,7 +1565,17 @@ public sealed class MultiplayerNetworkIntegrationTests
                     : null;
                 ECDsa signingKey = identityKey ?? generatedKey!;
                 byte[] publicKey = signingKey.ExportSubjectPublicKeyInfo();
-                var handshake = new ClientHandshake(protocolVersion, contentHash, Convert.ToBase64String(publicKey));
+                string effectiveUserName = userName
+                    ?? "test_" + Convert.ToHexString(SHA256.HashData(publicKey)).Substring(0, 20).ToLowerInvariant();
+                string effectivePassword = password ?? "Starforge-Test-Password-2026!";
+                bool effectiveRegister = registerAccount ?? !server.AccountExists(effectiveUserName);
+                var handshake = new ClientHandshake(
+                    protocolVersion,
+                    contentHash,
+                    Convert.ToBase64String(publicKey),
+                    effectiveUserName,
+                    effectivePassword,
+                    effectiveRegister);
                 CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
