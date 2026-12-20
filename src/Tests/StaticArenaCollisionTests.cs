@@ -1,0 +1,158 @@
+using System.Numerics;
+using Engine.Entities;
+using Engine.Structures;
+using GameShared.Components;
+using GameShared.Content;
+using GameShared.Debugging;
+using GameShared.Physics;
+using GameShared.Systems;
+using GameShared.World;
+using Starforge.Server.World;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class StaticArenaCollisionTests
+{
+    [Fact]
+    public void SweptSat_PreventsFastShipFromPassingThroughThinPanel()
+    {
+        var ship = new OrientedBox3(
+            Vector3.Zero,
+            new Vector3(1f, 1f, 1f),
+            Quaternion.Identity);
+        var thinPanel = new OrientedBox3(
+            new Vector3(5f, 0f, 0f),
+            new Vector3(0.125f, 5f, 5f),
+            Quaternion.Identity);
+
+        bool hit = StaticBoxCollisionSolver.TrySweep(
+            ship, new Vector3(100f, 0f, 0f), thinPanel,
+            out float timeOfImpact, out Vector3 normal);
+
+        Assert.True(hit);
+        Assert.InRange(timeOfImpact, 0.038f, 0.040f);
+        Assert.Equal(-Vector3.UnitX, normal);
+    }
+
+    [Fact]
+    public void OverlapSat_ReturnsMinimumTranslationDirectionAndDepth()
+    {
+        var first = new OrientedBox3(
+            new Vector3(1.5f, 0f, 0f),
+            Vector3.One,
+            Quaternion.Identity);
+        var second = new OrientedBox3(
+            Vector3.Zero,
+            Vector3.One,
+            Quaternion.Identity);
+
+        bool overlap = StaticBoxCollisionSolver.TryGetOverlap(
+            first, second, out Vector3 normal, out float penetration);
+
+        Assert.True(overlap);
+        Assert.Equal(Vector3.UnitX, normal);
+        Assert.Equal(0.5f, penetration, 4);
+    }
+
+    [Fact]
+    public void SweptSat_DoesNotReportContactWhenShipMovesAwayFromTouchingWall()
+    {
+        var ship = new OrientedBox3(Vector3.Zero, Vector3.One, Quaternion.Identity);
+        var wall = new OrientedBox3(
+            new Vector3(2f, 0f, 0f),
+            Vector3.One,
+            Quaternion.Identity);
+
+        bool hit = StaticBoxCollisionSolver.TrySweep(
+            ship, new Vector3(-5f, 0f, 0f), wall,
+            out _, out _);
+
+        Assert.False(hit);
+    }
+
+    [Fact]
+    public void HomeSector_RegistersArenaCollisionButOtherSectorsRemainUnchanged()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+
+        Assert.Equal(3, home.Systems.Count);
+        Assert.Equal(2, destination.Systems.Count);
+        Assert.Equal(DebugArenaGeometry.ObstacleCount, new StaticBoxCollisionSystem().ColliderCount);
+    }
+
+    [Fact]
+    public void AuthoritativeSimulation_SweepsShipIntoRunwayWallAndAppliesHullDamage()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+        BlockStructure structure = StarterShipFactory.Create(content.Blocks);
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        transform.Position = new Vector3(0f, 2f, 0f);
+        physics.LinearVelocity = new Vector3(0f, 0f, -100f);
+
+        int hullBefore = structure.Stats.TotalHealth;
+        // Исключаем ShipControlSystem: тест задаёт начальную скорость напрямую,
+        // чтобы проверить непрерывный collision pass на заведомо большом перемещении.
+        var collisionSystem = new StaticBoxCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collisionSystem);
+
+        systems.Update(entities, 1f);
+
+        // Финишная стена расположена на Z=-52. Корабль должен остановить swept SAT,
+        // хотя за один тик без collision он пролетел бы далеко за границы полигона.
+        float requiredMinimumZ = -52f + 0.5f
+            + MathF.Max(MathF.Abs(structure.Stats.BoundsMin.Z), MathF.Abs(structure.Stats.BoundsMax.Z))
+            - 0.05f;
+        Assert.True(transform.Position.Z >= requiredMinimumZ);
+        Assert.True(transform.Position.Z < 0f);
+
+        // Контакт может развернуть корпус вокруг центра масс, поэтому проверяем
+        // скорость самой точки контакта, а не только линейную скорость центра.
+        Vector3 estimatedContactPoint = new(0f, 3.225f, -51.5f);
+        Vector3 worldCenterOfMass = transform.Position
+            + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
+        Vector3 contactArm = estimatedContactPoint - worldCenterOfMass;
+        Vector3 contactVelocity = physics.LinearVelocity
+            + Vector3.Cross(physics.AngularVelocity, contactArm);
+        Assert.True(
+            Vector3.Dot(contactVelocity, Vector3.UnitZ) > 0f,
+            $"Контактная точка должна отскакивать от стены; linear={physics.LinearVelocity}, angular={physics.AngularVelocity}, contact={contactVelocity}.");
+        Assert.Equal(DamageOutcome.Damaged, collisionSystem.LastImpactDamageOutcome);
+        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
+        Assert.True(collisionSystem.LastImpactClosingSpeed >= 2f);
+        Assert.True(collisionSystem.LastImpactDamage > 0);
+
+        // Adaptive voxel damage can destroy a small fragment while the legacy integer HP
+        // compatibility summary remains unchanged due to upward rounding. Verify lost material,
+        // not an unrelated coarse integer health counter.
+        bool hasDestroyedVoxelMaterial = false;
+        for (int z = 0; z < structure.Grid.SizeZ && !hasDestroyedVoxelMaterial; z++)
+        for (int y = 0; y < structure.Grid.SizeY && !hasDestroyedVoxelMaterial; y++)
+        for (int x = 0; x < structure.Grid.SizeX; x++)
+        {
+            if (structure.TryGetAdaptiveBlock(x, y, z, out var adaptive)
+                && adaptive.DestroyedVolume > 1e-6f)
+            {
+                hasDestroyedVoxelMaterial = true;
+                break;
+            }
+        }
+
+        Assert.True(
+            hasDestroyedVoxelMaterial,
+            $"Collision reported {collisionSystem.LastImpactDamage} damage to block " +
+            $"{collisionSystem.LastImpactTargetBlockId}, but no adaptive material was removed.");
+    }
+}

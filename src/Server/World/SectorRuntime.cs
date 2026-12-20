@@ -19,7 +19,10 @@ public sealed class SectorRuntime
 
         ContentHash = content.Hash;
         Entities = content.CreateEntityManager();
-        Systems = content.CreateSystemRunner();
+        // Физический полигон является временным стендом домашнего сектора.
+        // В остальных секторах его коллайдеры отсутствуют.
+        Systems = content.CreateSystemRunner(
+            enableDebugArenaCollision: descriptor.Id == GalaxyRegistry.HomeSectorId);
     }
 
     public SectorDescriptor Descriptor { get; }
