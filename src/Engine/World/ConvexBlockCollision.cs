@@ -203,7 +203,6 @@ public static class ConvexBlockCollision
         return true;
     }
 
-
     /// <summary>
     /// Continuous collision detection while A both translates and rotates around a world-space pivot.
     /// Uses conservative advancement: the separating-axis gap is a lower bound on distance, while
@@ -239,14 +238,16 @@ public static class ConvexBlockCollision
             || maximumIterations is < 1 or > 512)
             return false;
 
-        if (TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
-                out normal, out _, tolerance: 0f))
-            return true;
-
+        // Preserve the established linear-only fast path. TrySweep performs its own initial
+        // overlap test, so checking it here as well would run SAT twice for the common zero-rotation case.
         if (angularSpeed <= 1e-8f)
             return TrySweep(
                 shapeA, geometryA, linearDisplacement, shapeB, geometryB,
                 out timeOfImpact, out normal, tolerance);
+
+        if (TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
+                out normal, out _, tolerance: 0f))
+            return true;
 
         float radius = GetMaximumRadius(shapeA, geometryA, rotationPivot);
         float maximumPointSpeed = linearSpeed + angularSpeed * radius;
