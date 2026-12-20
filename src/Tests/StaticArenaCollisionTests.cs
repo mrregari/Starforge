@@ -170,6 +170,40 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
+    public void StarterShip_FliesForwardWithHomeArenaCollisionEnabled()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+        var structure = StarterShipFactory.Create(content.Blocks);
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
+        transform.Position = new Vector3(0f, 2f, 0f);
+        control.SetInput(new ShipControlState(
+            Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+
+        var systems = new EntitySystemRunner();
+        systems.Add(new ShipControlSystem());
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(new StaticBoxCollisionSystem());
+
+        for (int tick = 0; tick < 120; tick++)
+            systems.Update(entities, 1f / 60f);
+
+        Assert.True(
+            physics.LinearVelocity.Z < -1f,
+            $"Starter engines produced no forward velocity: linear={physics.LinearVelocity}, " +
+            $"actuators={structure.SpatialBlockCount}, propulsion={ship.GetComponent<ShipStructureComponent>().GetPropulsionStats()}.");
+        Assert.True(
+            transform.Position.Z < -1f,
+            $"Starter ship did not move through the home arena: position={transform.Position}, " +
+            $"linear={physics.LinearVelocity}, angular={physics.AngularVelocity}.");
+    }
+
+    [Fact]
     public void RotationalSweep_DetectsMidArcHitWhenBothEndpointPosesAreClear()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
