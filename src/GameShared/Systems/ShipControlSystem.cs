@@ -16,6 +16,7 @@ public sealed class ShipControlSystem : IEntitySystem
     public const float MaximumTorque = 200f;
     public const float LinearDamping = 0.06f;
     public const float AngularDamping = 1f;
+    private const float AutomaticBrakeStopSpeed = 0.05f;
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -88,6 +89,11 @@ public sealed class ShipControlSystem : IEntitySystem
                 velocity *= MaximumForwardSpeed / MathF.Sqrt(speedSquared);
 
             velocity *= MathF.Exp(-LinearDamping * deltaSeconds);
+            if (requestedLocalThrust.LengthSquared() <= 1e-12f
+                && velocity.LengthSquared() <= AutomaticBrakeStopSpeed * AutomaticBrakeStopSpeed)
+            {
+                velocity = Vector3.Zero;
+            }
             physics.LinearVelocity = velocity;
 
             // Ручное вращение задаёт дополнительный управляющий момент.

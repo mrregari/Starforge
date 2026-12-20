@@ -167,6 +167,38 @@ public sealed class ShipActuatorAllocationTests
     }
 
     [Fact]
+    public void NeutralTranslationInput_UsesAvailableManeuveringThrustersToStopTheShip()
+    {
+        const string reverseThruster = """
+            id: block_reverse_thruster
+            name: Обратное сопло
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "1"
+                  maxHealth: "20"
+              - type: shipActuator
+                properties:
+                  role: "ManeuveringThruster"
+                  maxThrust: "60"
+                  thrustDirection: "0,0,-1"
+                  responseTimeSeconds: "0"
+                  powerDraw: "2"
+            """;
+        Fixture fixture = CreateFixture(100f, [reverseThruster], ("block_reverse_thruster", 1, 0, 0));
+
+        ShipThrustWrench wrench = fixture.Component.SimulateActuators(
+            ShipControlState.Neutral,
+            Vector3.UnitZ,
+            0.1f,
+            3f);
+
+        Assert.Equal(-30f, wrench.Force.Z, 3);
+        Assert.Equal(0f, wrench.Force.X, 5);
+        Assert.Equal(0f, wrench.Force.Y, 5);
+    }
+
+    [Fact]
     public void ReactionWheel_SaturatesThenCanUnloadByReversingCommand()
     {
         const string wheel = """
