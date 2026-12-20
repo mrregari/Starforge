@@ -209,26 +209,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 continue;
             }
 
-            // SAT возвращает нормаль от B к A, но у составного корабля отдельные блоки
-            // могут уже оказаться по разные стороны друг друга из-за глубокого перекрытия.
-            // Для одной пары rigid bodies фиксируем полусферу по центрам масс кораблей,
-            // чтобы локальные пары блоков не создавали встречные импульсы при расхождении.
-            Vector3 bodyCenterDirection =
-                GetWorldCenterOfMass(first) - GetWorldCenterOfMass(second);
-            float normalAlignment = Vector3.Dot(normal, bodyCenterDirection);
-
-            // Если центры масс не задают направление для этой плоскости (боковой контакт),
-            // используем локальный вектор между центрами конкретных блоков.
-            if (MathF.Abs(normalAlignment) <= 1e-5f)
-            {
-                Vector3 blockCenterDirection =
-                    firstBlock.Geometry.Center - secondBlock.Geometry.Center;
-                normalAlignment = Vector3.Dot(normal, blockCenterDirection);
-            }
-
-            if (normalAlignment < 0f)
-                normal = -normal;
-
             candidates.Add(new BlockContactCandidate(normal, penetration, points));
         }
 
