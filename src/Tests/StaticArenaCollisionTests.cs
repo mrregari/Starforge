@@ -244,6 +244,56 @@ public sealed class StaticArenaCollisionTests
 
 
     [Fact]
+    public void RotationalPairSweep_DetectsMidArcContactWhenBothBodiesRotate()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var rotatingObstacle = new BlockInstanceGeometry(
+            new Vector3(1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.35f, 0.18f, 0.25f)),
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -0.15f));
+        Quaternion barEndRotation = Quaternion.CreateFromAxisAngle(
+            Vector3.UnitZ, MathF.PI * 0.5f);
+        Quaternion obstacleEndRotation = Quaternion.CreateFromAxisAngle(
+            Vector3.UnitZ, 0.2f);
+
+        var barEnd = new BlockInstanceGeometry(
+            Vector3.Zero, rotatingBar.Dimensions, barEndRotation);
+        var obstacleEnd = new BlockInstanceGeometry(
+            rotatingObstacle.Center, rotatingObstacle.Dimensions, obstacleEndRotation);
+
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, rotatingBar, box, rotatingObstacle, out _, out _));
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, barEnd, box, obstacleEnd, out _, out _));
+
+        bool hit = ConvexBlockCollision.TrySweepRotationalPair(
+            box,
+            rotatingBar,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * (MathF.PI * 0.5f),
+            box,
+            rotatingObstacle,
+            rotatingObstacle.Center,
+            Vector3.Zero,
+            Vector3.UnitZ * 0.35f,
+            out float timeOfImpact,
+            out Vector3 normal,
+            out BlockInstanceGeometry impactBar,
+            out BlockInstanceGeometry impactObstacle);
+
+        Assert.True(hit);
+        Assert.InRange(timeOfImpact, 0.2f, 0.8f);
+        Assert.True(normal.LengthSquared() > 0.9f);
+        Assert.True(impactBar.IsValid);
+        Assert.True(impactObstacle.IsValid);
+    }
+
+    [Fact]
     public void RotationalSweep_DoesNotBlockMotionParallelToSeparatingPlane()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);

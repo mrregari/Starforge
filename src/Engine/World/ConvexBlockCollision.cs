@@ -334,6 +334,163 @@ public static class ConvexBlockCollision
         return currentNormal != Vector3.Zero;
     }
 
+    /// <summary>
+    /// Continuous collision detection for two convex bodies that both translate and rotate
+    /// around their own world-space pivots during the same fixed step. Conservative
+    /// advancement uses a relative separating-plane bound for every vertex pair.
+    /// </summary>
+    public static bool TrySweepRotationalPair(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        Vector3 rotationPivotA,
+        Vector3 linearDisplacementA,
+        Vector3 angularDisplacementA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        Vector3 rotationPivotB,
+        Vector3 linearDisplacementB,
+        Vector3 angularDisplacementB,
+        out float timeOfImpact,
+        out Vector3 normal,
+        out BlockInstanceGeometry impactGeometryA,
+        out BlockInstanceGeometry impactGeometryB,
+        float tolerance = 1e-4f,
+        int maximumIterations = 128)
+    {
+        timeOfImpact = 0f;
+        normal = Vector3.Zero;
+        impactGeometryA = geometryA;
+        impactGeometryB = geometryB;
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+
+        float linearSpeedA = linearDisplacementA.Length();
+        float linearSpeedB = linearDisplacementB.Length();
+        float angularSpeedA = angularDisplacementA.Length();
+        float angularSpeedB = angularDisplacementB.Length();
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !IsFinite(rotationPivotA) || !IsFinite(rotationPivotB)
+            || !IsFinite(linearDisplacementA) || !float.IsFinite(linearSpeedA)
+            || !IsFinite(linearDisplacementB) || !float.IsFinite(linearSpeedB)
+            || !IsFinite(angularDisplacementA) || !float.IsFinite(angularSpeedA)
+            || !IsFinite(angularDisplacementB) || !float.IsFinite(angularSpeedB)
+            || !float.IsFinite(tolerance) || tolerance < 0f
+            || maximumIterations is < 1 or > 512)
+        {
+            return false;
+        }
+
+        // Initial overlap belongs to the discrete contact solver. Do not report it as a
+        // new swept impact when two bodies are already separating at the start of the step.
+        if (TryGetOverlap(
+                shapeA, geometryA, shapeB, geometryB,
+                out _, out _, tolerance: 0f))
+        {
+            return false;
+        }
+
+        Vector3 relativeDisplacement = linearDisplacementA - linearDisplacementB;
+        if (angularSpeedA <= 1e-8f && angularSpeedB <= 1e-8f)
+        {
+            bool linearHit = TrySweep(
+                shapeA, geometryA, relativeDisplacement, shapeB, geometryB,
+                out timeOfImpact, out normal, tolerance);
+            if (linearHit)
+            {
+                impactGeometryA = TranslateGeometry(
+                    geometryA, linearDisplacementA * timeOfImpact);
+                impactGeometryB = TranslateGeometry(
+                    geometryB, linearDisplacementB * timeOfImpact);
+            }
+
+            return linearHit;
+        }
+
+        float radiusA = GetMaximumRadius(shapeA, geometryA, rotationPivotA);
+        float radiusB = GetMaximumRadius(shapeB, geometryB, rotationPivotB);
+        float rotationalTravelBoundA = angularSpeedA * radiusA;
+        float rotationalTravelBoundB = angularSpeedB * radiusB;
+        float totalMotionBound = linearSpeedA + linearSpeedB
+            + rotationalTravelBoundA + rotationalTravelBoundB;
+        if (!float.IsFinite(radiusA) || !float.IsFinite(radiusB)
+            || !float.IsFinite(totalMotionBound))
+        {
+            return false;
+        }
+
+        float time = 0f;
+        Vector3 currentNormal = Vector3.Zero;
+        BlockInstanceGeometry currentGeometryA = geometryA;
+        BlockInstanceGeometry currentGeometryB = geometryB;
+
+        for (int iteration = 0; iteration < maximumIterations; iteration++)
+        {
+            currentGeometryA = RotateGeometryAroundPivot(
+                geometryA, rotationPivotA,
+                linearDisplacementA, angularDisplacementA, time);
+            currentGeometryB = RotateGeometryAroundPivot(
+                geometryB, rotationPivotB,
+                linearDisplacementB, angularDisplacementB, time);
+
+            if (TryGetOverlap(
+                    shapeA, currentGeometryA, shapeB, currentGeometryB,
+                    out normal, out _, tolerance: 0f))
+            {
+                timeOfImpact = time;
+                impactGeometryA = currentGeometryA;
+                impactGeometryB = currentGeometryB;
+                return true;
+            }
+
+            GetMaximumSeparatingGap(
+                shapeA, currentGeometryA, shapeB, currentGeometryB,
+                out _, out currentNormal);
+
+            float remaining = 1f - time;
+            if (remaining <= 1e-7f)
+                return false;
+
+            float safeAdvance = GetSafePairSeparationAdvance(
+                shapeA,
+                currentGeometryA,
+                rotationPivotA + linearDisplacementA * time,
+                linearDisplacementA,
+                angularDisplacementA,
+                shapeB,
+                currentGeometryB,
+                rotationPivotB + linearDisplacementB * time,
+                linearDisplacementB,
+                angularDisplacementB,
+                currentNormal,
+                tolerance);
+
+            // The currently separating plane is guaranteed to remain open for the safe
+            // interval. If it cannot close before the end of the step, no contact is possible.
+            if (!float.IsFinite(safeAdvance) || safeAdvance > remaining)
+                return false;
+
+            if (safeAdvance <= 1e-6f)
+            {
+                timeOfImpact = time;
+                normal = currentNormal;
+                impactGeometryA = currentGeometryA;
+                impactGeometryB = currentGeometryB;
+                return true;
+            }
+
+            time += safeAdvance * 0.8f;
+        }
+
+        // Fail closed on pathological motion or a very thin obstacle.
+        timeOfImpact = Math.Clamp(time, 0f, 1f);
+        normal = currentNormal;
+        impactGeometryA = RotateGeometryAroundPivot(
+            geometryA, rotationPivotA, linearDisplacementA, angularDisplacementA, timeOfImpact);
+        impactGeometryB = RotateGeometryAroundPivot(
+            geometryB, rotationPivotB, linearDisplacementB, angularDisplacementB, timeOfImpact);
+        return currentNormal != Vector3.Zero;
+    }
+
     private static float GetSafeSeparationAdvance(
         ConvexBlockShape shape,
         BlockInstanceGeometry geometry,
@@ -416,6 +573,113 @@ public static class ConvexBlockCollision
 
         return earliestAdvance;
     }
+
+    private static float GetSafePairSeparationAdvance(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        Vector3 rotationPivotA,
+        Vector3 linearDisplacementA,
+        Vector3 angularDisplacementA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        Vector3 rotationPivotB,
+        Vector3 linearDisplacementB,
+        Vector3 angularDisplacementB,
+        Vector3 separatingNormal,
+        float tolerance)
+    {
+        float angularSpeedA = angularDisplacementA.Length();
+        float angularSpeedB = angularDisplacementB.Length();
+        float angularSpeedSquaredA = angularSpeedA * angularSpeedA;
+        float angularSpeedSquaredB = angularSpeedB * angularSpeedB;
+        Vector3 angularAxisA = angularSpeedA > 1e-8f
+            ? angularDisplacementA / angularSpeedA
+            : Vector3.Zero;
+        Vector3 angularAxisB = angularSpeedB > 1e-8f
+            ? angularDisplacementB / angularSpeedB
+            : Vector3.Zero;
+
+        float earliestAdvance = float.PositiveInfinity;
+        for (int indexA = 0; indexA < shapeA.Vertices.Count; indexA++)
+        {
+            Vector3 pointA = shapeA.GetStructurePoint(geometryA, indexA);
+            Vector3 offsetA = pointA - rotationPivotA;
+            Vector3 velocityA = linearDisplacementA
+                + Vector3.Cross(angularDisplacementA, offsetA);
+            float accelerationBoundA = 0f;
+            if (angularSpeedSquaredA > 1e-12f)
+            {
+                Vector3 perpendicularA = offsetA
+                    - angularAxisA * Vector3.Dot(offsetA, angularAxisA);
+                Vector3 tangentA = Vector3.Cross(angularAxisA, perpendicularA);
+                float cosineA = Vector3.Dot(perpendicularA, separatingNormal);
+                float sineA = Vector3.Dot(tangentA, separatingNormal);
+                float projectedAmplitudeA = MathF.Sqrt(cosineA * cosineA + sineA * sineA);
+                accelerationBoundA = angularSpeedSquaredA * projectedAmplitudeA;
+            }
+
+            for (int indexB = 0; indexB < shapeB.Vertices.Count; indexB++)
+            {
+                Vector3 pointB = shapeB.GetStructurePoint(geometryB, indexB);
+                Vector3 offsetB = pointB - rotationPivotB;
+                Vector3 velocityB = linearDisplacementB
+                    + Vector3.Cross(angularDisplacementB, offsetB);
+                float accelerationBoundB = 0f;
+                if (angularSpeedSquaredB > 1e-12f)
+                {
+                    Vector3 perpendicularB = offsetB
+                        - angularAxisB * Vector3.Dot(offsetB, angularAxisB);
+                    Vector3 tangentB = Vector3.Cross(angularAxisB, perpendicularB);
+                    float cosineB = Vector3.Dot(perpendicularB, separatingNormal);
+                    float sineB = Vector3.Dot(tangentB, separatingNormal);
+                    float projectedAmplitudeB = MathF.Sqrt(cosineB * cosineB + sineB * sineB);
+                    accelerationBoundB = angularSpeedSquaredB * projectedAmplitudeB;
+                }
+
+                float clearance = Vector3.Dot(pointA - pointB, separatingNormal) - tolerance;
+                if (clearance <= 0f)
+                    return 0f;
+
+                float normalVelocity = Vector3.Dot(velocityA - velocityB, separatingNormal);
+                float normalAccelerationBound = accelerationBoundA + accelerationBoundB;
+                float candidateAdvance;
+
+                if (normalAccelerationBound <= 1e-12f)
+                {
+                    // With no curvature, this vertex pair closes the separating plane only
+                    // when its relative normal velocity is negative.
+                    if (normalVelocity >= -1e-8f)
+                        continue;
+
+                    candidateAdvance = clearance / -normalVelocity;
+                }
+                else
+                {
+                    // Bound the worst possible negative second derivative of the relative
+                    // vertex-pair gap. The earliest root is a conservative lower bound.
+                    float discriminant = normalVelocity * normalVelocity
+                        + 2f * normalAccelerationBound * clearance;
+                    if (!float.IsFinite(discriminant) || discriminant < 0f)
+                        continue;
+
+                    candidateAdvance = (
+                        normalVelocity + MathF.Sqrt(discriminant))
+                        / normalAccelerationBound;
+                    if (!float.IsFinite(candidateAdvance) || candidateAdvance < 0f)
+                        continue;
+                }
+
+                earliestAdvance = MathF.Min(earliestAdvance, candidateAdvance);
+            }
+        }
+
+        return earliestAdvance;
+    }
+
+    private static BlockInstanceGeometry TranslateGeometry(
+        BlockInstanceGeometry geometry,
+        Vector3 displacement) =>
+        new(geometry.Center + displacement, geometry.Dimensions, geometry.Orientation);
 
     private static BlockInstanceGeometry RotateGeometryAroundPivot(
         BlockInstanceGeometry geometry,
