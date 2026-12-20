@@ -8,4 +8,6 @@ namespace Starforge.Tests;
 /// socket deadlines when xUnit schedules test collections in parallel.
 /// </summary>
 [CollectionDefinition("ServerIntegration", DisableParallelization = true)]
-public sealed class ServerIntegrationTestCollection;
+public sealed class ServerIntegrationTestCollection
+{
+}
