@@ -476,6 +476,10 @@ public sealed class TcpGameServer(
                 if (savedRoom is not null)
                     Console.WriteLine($"Builder-комната игрока {identity.PlayerId} восстановлена.");
 
+                // All persisted sectors are prepared outside the simulation lock. The
+                // owner-ship reconciliation below scans the complete saved galaxy.
+                await LoadAllRegisteredSectorsAsync(serverToken);
+
                 lock (_simulationLock)
                 {
                     OwnedShipLocation? savedShip = FindOwnedShip(identity.PlayerId);
@@ -977,6 +981,48 @@ public sealed class TcpGameServer(
         ClientSectorTransition command,
         CancellationToken cancellationToken)
     {
+        // Resolve the target while holding the simulation lock, then perform potentially
+        // slow disk I/O without it. The transition is fully revalidated after the await.
+        SectorId? preloadTargetSectorId = null;
+        lock (_simulationLock)
+        {
+            if (!sender.IsBuilderMode
+                && sender.Entities.TryGet(sender.ControlledEntityId, out Entity? preflightShip)
+                && preflightShip is not null
+                && preflightShip.TryGetComponent<TransformComponent>(out TransformComponent? preflightTransform)
+                && preflightTransform is not null
+                && IsOwnedBy(preflightShip, sender.PlayerId)
+                && sender.Runtime.Sectors.TryGetSector(sender.ControlledEntityId, out SectorId preflightCurrentId)
+                && _galaxy.TryGet(preflightCurrentId, out SectorDescriptor? preflightCurrent)
+                && preflightCurrent is not null
+                && _galaxy.TryGetByCoordinates(
+                    new SectorCoordinates(command.TargetX, command.TargetY, command.TargetZ),
+                    out SectorDescriptor? preflightTarget)
+                && preflightTarget is not null
+                && SectorTransitionRules.CanHyperjump(preflightCurrent.Coordinates, preflightTarget.Coordinates))
+            {
+                preloadTargetSectorId = preflightTarget.Id;
+            }
+        }
+
+        SectorRuntime? loadedTargetRuntime = null;
+        if (preloadTargetSectorId is SectorId preloadTargetId)
+        {
+            try
+            {
+                loadedTargetRuntime = await _sectorRuntimes.LoadSectorCandidateAsync(
+                    preloadTargetId, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Не удалось загрузить целевой сектор {preloadTargetId} для игрока {sender.PlayerId}: {exception}");
+            }
+        }
+
         string? rejection = null;
         string? persistenceWarning = null;
         ServerMessage? snapshot = null;
@@ -1025,10 +1071,14 @@ public sealed class TcpGameServer(
                 {
                     rejection = "Гиперпрыжок пока ограничен одной соседней позицией на карте галактики.";
                 }
+                else if (loadedTargetRuntime is null)
+                {
+                    rejection = "Не удалось загрузить сектор назначения. Попробуйте повторить переход.";
+                }
                 else
                 {
                     sourceRuntime = sender.Runtime;
-                    targetRuntime = _sectorRuntimes.GetOrCreate(targetSector.Id);
+                    targetRuntime = _sectorRuntimes.RegisterLoadedCandidate(loadedTargetRuntime);
 
                     if (ReferenceEquals(sourceRuntime, targetRuntime)
                         || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
@@ -1092,6 +1142,9 @@ public sealed class TcpGameServer(
 
         if (rejection is not null)
         {
+            if (preloadTargetSectorId is SectorId unusedCandidateId && loadedTargetRuntime is not null)
+                _sectorRuntimes.DiscardLoadedCandidate(unusedCandidateId);
+
             await sender.SendAsync(new ServerMessage(
                 NetworkMessageTypes.CommandResult,
                 RequestId: command.RequestId,
@@ -2574,6 +2627,25 @@ public sealed class TcpGameServer(
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
         x + world.Grid.SizeX * (y + world.Grid.SizeY * z);
 
+    private async Task LoadAllRegisteredSectorsAsync(CancellationToken cancellationToken)
+    {
+        if (!_sectorRuntimes.PersistenceEnabled)
+            return;
+
+        SectorDescriptor[] descriptors = _galaxy.RegisteredSectors.ToArray();
+        Task<SectorRuntime>[] loads = descriptors
+            .Select(descriptor => _sectorRuntimes.LoadSectorCandidateAsync(descriptor.Id, cancellationToken))
+            .ToArray();
+
+        SectorRuntime[] candidates = await Task.WhenAll(loads);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_simulationLock)
+        {
+            foreach (SectorRuntime candidate in candidates)
+                _sectorRuntimes.RegisterLoadedCandidate(candidate);
+        }
+    }
+
     private OwnedShipLocation? FindOwnedShip(Guid ownerPlayerId)
     {
         if (ownerPlayerId == Guid.Empty)
@@ -2581,12 +2653,6 @@ public sealed class TcpGameServer(
 
         // В текущей development-галактике число секторов фиксировано и невелико.
         // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
-        if (_sectorRuntimes.PersistenceEnabled)
-        {
-            foreach (SectorDescriptor descriptor in _galaxy.RegisteredSectors)
-                _sectorRuntimes.GetOrCreate(descriptor.Id);
-        }
-
         var shipsById = new Dictionary<Guid, OwnedShipLocation>();
         var staleDuplicates = new List<OwnedShipLocation>();
         foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())

@@ -583,9 +583,11 @@ public sealed class ShipBuilderScene
         ShipControlState shipInput = Mode == ClientGameMode.Gameplay
             ? input.GetShipControlState(SteeringMode, deltaSeconds)
             : ShipControlState.Neutral;
-        if (_networkClient is not null && _lastSentShipInput != shipInput)
+        if (_networkClient is not null && _lastSentShipInput != shipInput
+            && _networkClient.SendShipInput(shipInput))
         {
-            _networkClient.SendShipInput(shipInput);
+            // Keep the previous state when the bounded outbound queue is full.
+            // Update() will retry the latest input instead of silently losing a release/neutral command.
             _lastSentShipInput = shipInput;
         }
 

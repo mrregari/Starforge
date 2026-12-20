@@ -13,16 +13,21 @@ public sealed class BoundedLineReader : IDisposable
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly Stream _stream;
+    private readonly TimeSpan _frameCompletionTimeout;
     private readonly byte[] _buffer = new byte[BufferSize];
     private int _offset;
     private int _count;
     private bool _disposed;
 
-    public BoundedLineReader(Stream stream)
+    public BoundedLineReader(Stream stream, TimeSpan? frameCompletionTimeout = null)
     {
         _stream = stream ?? throw new ArgumentNullException(nameof(stream));
         if (!stream.CanRead)
             throw new ArgumentException("The stream must be readable.", nameof(stream));
+
+        _frameCompletionTimeout = frameCompletionTimeout ?? TimeSpan.FromSeconds(10);
+        if (_frameCompletionTimeout != Timeout.InfiniteTimeSpan && _frameCompletionTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(frameCompletionTimeout));
     }
 
     /// <summary>
@@ -39,20 +44,25 @@ public sealed class BoundedLineReader : IDisposable
 
         var line = new ArrayBufferWriter<byte>(Math.Min(maximumBytes, BufferSize));
         bool reachedEnd = false;
+        bool frameTimeoutStarted = false;
+        using var frameTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        while (true)
+        try
         {
-            if (_offset >= _count)
+            while (true)
             {
-                _count = await _stream.ReadAsync(_buffer.AsMemory(0, BufferSize), cancellationToken)
-                    .ConfigureAwait(false);
-                _offset = 0;
-                if (_count == 0)
+                if (_offset >= _count)
                 {
-                    reachedEnd = true;
-                    break;
+                    CancellationToken readToken = frameTimeoutStarted ? frameTimeout.Token : cancellationToken;
+                    _count = await _stream.ReadAsync(_buffer.AsMemory(0, BufferSize), readToken)
+                        .ConfigureAwait(false);
+                    _offset = 0;
+                    if (_count == 0)
+                    {
+                        reachedEnd = true;
+                        break;
+                    }
                 }
-            }
 
             int available = _count - _offset;
             int newlineOffset = Array.IndexOf(_buffer, (byte)'\n', _offset, available);
@@ -61,17 +71,30 @@ public sealed class BoundedLineReader : IDisposable
             if (segmentLength > maximumBytes - line.WrittenCount)
                 throw new InvalidDataException($"Network frame exceeds the {maximumBytes}-byte limit.");
 
-            if (segmentLength > 0)
-            {
-                line.Write(_buffer.AsSpan(_offset, segmentLength));
-                _offset += segmentLength;
-            }
+                if (segmentLength > 0)
+                {
+                    line.Write(_buffer.AsSpan(_offset, segmentLength));
+                    _offset += segmentLength;
+                    if (!frameTimeoutStarted && _frameCompletionTimeout != Timeout.InfiniteTimeSpan)
+                    {
+                        frameTimeoutStarted = true;
+                        frameTimeout.CancelAfter(_frameCompletionTimeout);
+                    }
+                }
 
-            if (newlineOffset >= 0)
-            {
-                _offset++; // consume LF; bytes from the next frame stay buffered.
-                break;
+                if (newlineOffset >= 0)
+                {
+                    _offset++; // consume LF; bytes from the next frame stay buffered.
+                    break;
+                }
             }
+        }
+        catch (OperationCanceledException) when (
+            frameTimeoutStarted && frameTimeout.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Network frame was not completed within {_frameCompletionTimeout}.");
         }
 
         if (reachedEnd && line.WrittenCount == 0)
