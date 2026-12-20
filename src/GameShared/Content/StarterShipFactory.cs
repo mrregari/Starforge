@@ -63,9 +63,6 @@ public static class StarterShipFactory
             CreateThruster(cx, cy + 1, cz, Vector3.UnitX, -MathF.PI / 2f)
         ];
 
-        for (int i = 0; i < maneuveringThrusters.Length; i++)
-            maneuveringThrusters[i] = maneuveringThrusters[i] with { BlockId = thrusterId };
-
         if (!ship.TryPlaceSpatialBlocks(maneuveringThrusters, out _))
         {
             throw new InvalidOperationException(
