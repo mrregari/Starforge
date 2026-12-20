@@ -61,6 +61,9 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<string, AuthenticationFailureWindow> _authenticationFailures = new(StringComparer.Ordinal);
     private SectorRuntimeManager _sectorRuntimes = null!;
     private float _entityReplicationElapsed;
+    private long _simulationUpdateCount;
+    private long _entityReplicationPassCount;
+    private long _entityDeltaMessageCount;
     private long _nextClientId;
     private Task? _acceptTask;
     private Task? _autosaveTask;
@@ -75,6 +78,9 @@ public sealed class TcpGameServer(
 
     /// <summary>Последняя ошибка ECS-симуляции, пойманная серверным tick loop.</summary>
     public Exception? LastSimulationException { get; private set; }
+    public long SimulationUpdateCount => Interlocked.Read(ref _simulationUpdateCount);
+    public long EntityReplicationPassCount => Interlocked.Read(ref _entityReplicationPassCount);
+    public long EntityDeltaMessageCount => Interlocked.Read(ref _entityDeltaMessageCount);
 
     public int ConnectedIdentityCount
     {
@@ -917,6 +923,8 @@ public sealed class TcpGameServer(
             if (connections.Length == 0)
                 return;
 
+            Interlocked.Increment(ref _simulationUpdateCount);
+
             foreach (ClientConnection connection in connections)
             {
                 if (!connection.Entities.TryGet(connection.ControlledEntityId, out Entity? controlledShip)
@@ -961,15 +969,20 @@ public sealed class TcpGameServer(
 
             // Не накапливаем устаревшие состояния: каждому клиенту отправляем актуальный delta.
             _entityReplicationElapsed %= EntityReplicationIntervalSeconds;
+            Interlocked.Increment(ref _entityReplicationPassCount);
             foreach (ClientConnection connection in connections)
             {
                 try
                 {
                     ServerMessage? delta = CreateEntityDelta(connection, connection.Runtime.Sectors);
-                    if (delta is not null && !connection.TryQueueSend(delta))
+                    if (delta is not null)
                     {
-                        Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
-                        connection.Dispose();
+                        Interlocked.Increment(ref _entityDeltaMessageCount);
+                        if (!connection.TryQueueSend(delta))
+                        {
+                            Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
+                            connection.Dispose();
+                        }
                     }
                 }
                 catch (Exception exception)

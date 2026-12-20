@@ -69,10 +69,15 @@ public sealed class MultiplayerNetworkIntegrationTests
                     && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
                 NetworkTimeout);
         }
-        catch (OperationCanceledException exception) when (server.LastSimulationException is { } simulationException)
+        catch (OperationCanceledException exception)
         {
-            throw new InvalidOperationException(
-                $"Server ECS tick failed before publishing the joining ship: {simulationException}",
+            throw new TimeoutException(
+                "Timed out waiting for the join EntityDelta. " +
+                $"clients={server.ConnectedClientCount}, activeSectors={server.ActiveSectorRuntimeCount}, " +
+                $"simulationTicks={server.SimulationUpdateCount}, " +
+                $"replicationPasses={server.EntityReplicationPassCount}, " +
+                $"deltaMessages={server.EntityDeltaMessageCount}, " +
+                $"lastSimulationException={server.LastSimulationException}",
                 exception);
         }
         Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
@@ -1123,6 +1128,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
         public Exception? LastSimulationException => _server.LastSimulationException;
+        public long SimulationUpdateCount => _server.SimulationUpdateCount;
+        public long EntityReplicationPassCount => _server.EntityReplicationPassCount;
+        public long EntityDeltaMessageCount => _server.EntityDeltaMessageCount;
 
         public static RunningServer Start(
             string? persistenceDirectory = null,
