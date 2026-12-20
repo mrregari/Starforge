@@ -892,9 +892,12 @@ public sealed class ShipBuilderScene
                     break;
 
                 case ShipBuilderTool.Remove:
-                    // Если выделение уже есть, удаляем его целиком. Иначе удаляем блок под курсором.
-                    if (_selectedBlocks.Count == 0 && _selectedSpatialBlocks.Count == 0)
-                        SelectTarget(placeSelectGroup, placeAddToSelection);
+                    // Инструмент удаления всегда работает с блоком под текущим курсором,
+                    // а не со старым выделением, оставшимся после другого инструмента.
+                    _selectedBlocks.Clear();
+                    _selectedSpatialBlocks.Clear();
+                    _spatialSelectionAnchor = 0;
+                    SelectTarget(placeSelectGroup, addToSelection: false);
                     RemoveSelection();
                     break;
 
@@ -1728,23 +1731,51 @@ public sealed class ShipBuilderScene
                 return;
 
             long anchorId = _spatialTarget.Block.InstanceId;
+            if (!Ship.TryGetSpatialBlock(anchorId, out SpatialBlock anchorBlock))
+                return;
+
+            bool anchorIsLegacy = Ship.TryGetLegacyCell(anchorId, out var legacyAnchor);
             if (!selectConnectedGroup)
             {
-                if (addToSelection && _selectedSpatialBlocks.Remove(anchorId))
-                    return;
-
-                if (SelectedBlockCount >= BlockStructure.MaximumBatchPlacementCount
-                    && !_selectedSpatialBlocks.Contains(anchorId))
+                if (anchorIsLegacy)
                 {
-                    Console.WriteLine("Выделение ограничено 256 блоками.");
-                    return;
+                    if (addToSelection && _selectedBlocks.Remove(legacyAnchor))
+                    {
+                        Console.WriteLine($"Блок снят с выделения. Осталось: {SelectedBlockCount}.");
+                        return;
+                    }
+
+                    if (SelectedBlockCount >= BlockStructure.MaximumBatchPlacementCount
+                        && !_selectedBlocks.Contains(legacyAnchor))
+                    {
+                        Console.WriteLine("Выделение ограничено 256 блоками.");
+                        return;
+                    }
+
+                    _selectedBlocks.Add(legacyAnchor);
+                    _selectionAnchor = legacyAnchor;
+                }
+                else
+                {
+                    if (addToSelection && _selectedSpatialBlocks.Remove(anchorId))
+                    {
+                        Console.WriteLine($"Блок снят с выделения. Осталось: {SelectedBlockCount}.");
+                        return;
+                    }
+
+                    if (SelectedBlockCount >= BlockStructure.MaximumBatchPlacementCount
+                        && !_selectedSpatialBlocks.Contains(anchorId))
+                    {
+                        Console.WriteLine("Выделение ограничено 256 блоками.");
+                        return;
+                    }
+
+                    _selectedSpatialBlocks.Add(anchorId);
+                    _spatialSelectionAnchor = anchorId;
                 }
 
-                _selectedSpatialBlocks.Add(anchorId);
-                _spatialSelectionAnchor = anchorId;
-                if (Ship.TryGetSpatialBlock(anchorId, out SpatialBlock selectedSpatial)
-                    && RegistryCanResize(selectedSpatial.Block.Id))
-                    _spatialPlacementDimensions = selectedSpatial.Geometry.Dimensions.Value;
+                if (RegistryCanResize(anchorBlock.Block.Id))
+                    _spatialPlacementDimensions = anchorBlock.Geometry.Dimensions.Value;
                 Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
                 return;
             }
@@ -1753,26 +1784,48 @@ public sealed class ShipBuilderScene
             if (spatialGroup.Count == 0)
                 return;
 
-            int spatialResultingCount = addToSelection
-                ? _selectedBlocks.Count + _selectedSpatialBlocks.Count + spatialGroup.Count(id => !_selectedSpatialBlocks.Contains(id))
-                : spatialGroup.Count;
-            if (spatialGroup.Count > BlockStructure.MaximumBatchPlacementCount
-                || spatialResultingCount > BlockStructure.MaximumBatchPlacementCount)
+            var legacyGroup = new HashSet<(int X, int Y, int Z)>();
+            var freeformGroup = new HashSet<long>();
+            foreach (long id in spatialGroup)
+            {
+                if (Ship.TryGetLegacyCell(id, out var legacyCell))
+                    legacyGroup.Add(legacyCell);
+                else
+                    freeformGroup.Add(id);
+            }
+
+            int groupCount = legacyGroup.Count + freeformGroup.Count;
+            int resultingCount = addToSelection
+                ? _selectedBlocks.Union(legacyGroup).Count()
+                    + _selectedSpatialBlocks.Union(freeformGroup).Count()
+                : groupCount;
+            if (groupCount == 0
+                || groupCount > BlockStructure.MaximumBatchPlacementCount
+                || resultingCount > BlockStructure.MaximumBatchPlacementCount)
             {
                 Console.WriteLine("Выделение ограничено 256 блоками; прежнее выделение сохранено.");
                 return;
             }
 
-            if (addToSelection && spatialGroup.All(_selectedSpatialBlocks.Contains))
+            bool wholeGroupSelected = legacyGroup.All(_selectedBlocks.Contains)
+                && freeformGroup.All(_selectedSpatialBlocks.Contains);
+            if (addToSelection && wholeGroupSelected)
             {
-                _selectedSpatialBlocks.ExceptWith(spatialGroup);
-                if (_spatialSelectionAnchor == anchorId)
+                _selectedBlocks.ExceptWith(legacyGroup);
+                _selectedSpatialBlocks.ExceptWith(freeformGroup);
+                if (legacyGroup.Contains(_selectionAnchor))
+                    _selectionAnchor = _selectedBlocks.Count > 0 ? _selectedBlocks.Min() : default;
+                if (freeformGroup.Contains(_spatialSelectionAnchor))
                     _spatialSelectionAnchor = _selectedSpatialBlocks.Count > 0 ? _selectedSpatialBlocks.Min() : 0;
             }
             else
             {
-                _selectedSpatialBlocks.UnionWith(spatialGroup);
-                _spatialSelectionAnchor = anchorId;
+                _selectedBlocks.UnionWith(legacyGroup);
+                _selectedSpatialBlocks.UnionWith(freeformGroup);
+                if (legacyGroup.Contains(legacyAnchor))
+                    _selectionAnchor = legacyAnchor;
+                if (freeformGroup.Contains(anchorId))
+                    _spatialSelectionAnchor = anchorId;
             }
 
             Console.WriteLine($"Выделено блоков: {SelectedBlockCount}.");
@@ -3648,72 +3701,60 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        if (_networkClient is not null && _selectedBlocks.Count > 0 && _selectedSpatialBlocks.Count > 0)
-        {
-            Console.WriteLine("Удаляй legacy- и свободные блоки отдельными операциями, чтобы сервер подтвердил каждую транзакцию.");
-            return;
-        }
-
         BlockEdit[] edits = _selectedBlocks
             .Where(cell => cell != Ship.Core && !Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir)
             .Select(cell => new BlockEdit(cell.X, cell.Y, cell.Z, 0))
             .ToArray();
+        (int X, int Y, int Z)[] legacyCells = edits
+            .Select(edit => (edit.X, edit.Y, edit.Z))
+            .ToArray();
+        long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+        int requested = legacyCells.Length + spatialIds.Length;
+        if (requested == 0)
+        {
+            Console.WriteLine("Удаление не выполнено: выбранные блоки отсутствуют или выбрано ядро.");
+            ClearSelection();
+            return;
+        }
 
-        int removedLegacy = 0;
-        int removedSpatial = 0;
+        int removed = 0;
         if (_networkClient is not null)
         {
-            bool queued;
-            if (edits.Length > 0)
+            bool queued = legacyCells.Length > 0 && spatialIds.Length > 0
+                ? _networkClient.SendRemoveMixedBlocks(legacyCells, spatialIds)
+                : legacyCells.Length > 0
+                    ? _networkClient.SendBatchEdits(edits)
+                    : _networkClient.SendRemoveSpatialBlocks(spatialIds);
+            if (!queued)
             {
-                queued = _networkClient.SendBatchEdits(edits);
-                if (!queued)
-                {
-                    Console.WriteLine("Не удалось отправить удаление legacy-блоков на сервер.");
-                    return;
-                }
-                removedLegacy = edits.Length;
+                Console.WriteLine("Не удалось отправить удаление выбранных блоков на сервер.");
+                return;
             }
-            else
-            {
-                queued = _networkClient.SendRemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
-                if (!queued)
-                {
-                    Console.WriteLine("Не удалось отправить удаление свободных блоков на сервер.");
-                    return;
-                }
-                removedSpatial = _selectedSpatialBlocks.Count;
-            }
+
+            // Сетевой сервер остаётся источником истины; результат будет подтверждён CommandResult.
+            removed = requested;
         }
         else
         {
             bool changed = Ship.TryExecuteBuilderEdit(() =>
             {
-                if (edits.Length > 0)
-                    removedLegacy = Ship.RemoveBlocks(
-                        edits.Select(edit => (edit.X, edit.Y, edit.Z)).ToArray(),
-                        notifyDestroyed: false);
-
-                if (_selectedSpatialBlocks.Count > 0)
-                    removedSpatial = Ship.RemoveSpatialBlocks(_selectedSpatialBlocks.Order().ToArray());
-
-                GameShared.Systems.BlockConnectivitySystem.DestroyDisconnected(Ship);
-                return removedLegacy + removedSpatial > 0;
+                removed = Ship.RemoveMixedBlocks(legacyCells, spatialIds);
+                return removed >= requested;
             });
-            if (changed)
-                PrintStats();
+            if (!changed)
+            {
+                removed = 0;
+                Console.WriteLine("Удаление отклонено: блоки изменились или структура потеряет допустимую связность.");
+                return;
+            }
+
+            PrintStats();
         }
 
-        if (removedLegacy + removedSpatial > 0)
+        if (removed > 0)
         {
-            int requested = edits.Length + _selectedSpatialBlocks.Count;
-            _selectedBlocks.Clear();
-            _selectedSpatialBlocks.Clear();
-            Console.WriteLine($"Удалено блоков: {removedLegacy + removedSpatial} из выбранных {requested}.");
-        }
-        else
-        {
-            Console.WriteLine("Удаление не выполнено: выбранные блоки отсутствуют или операция отклонена.");
+            ClearSelection();
+            Console.WriteLine($"Удаление отправлено/выполнено: {removed} блок(ов), включая отсоединённые части.");
         }
     }
 

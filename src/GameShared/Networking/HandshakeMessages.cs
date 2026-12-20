@@ -24,6 +24,7 @@ public static class NetworkMessageTypes
     public const string PlaceMixedBlocks = "placeMixedBlocks";
     public const string ResizeSpatialBlock = "resizeSpatialBlock";
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
+    public const string RemoveMixedBlocks = "removeMixedBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
     public const string UndoBuilderEdit = "undoBuilderEdit";
     public const string RedoBuilderEdit = "redoBuilderEdit";
@@ -355,6 +356,24 @@ public sealed record ClientSpatialBlockRemoveCommand(
         && InstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
         && InstanceIds.All(id => id > 0)
         && InstanceIds.Distinct().Count() == InstanceIds.Length;
+}
+
+/// <summary>Атомарное удаление смешанной группы: legacy-блоки по координатам, OBB — по InstanceId.</summary>
+public sealed record ClientMixedBlockRemoveCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacyCells,
+    long[]? SpatialInstanceIds)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.RemoveMixedBlocks
+        && RequestId > 0
+        && LegacyCells is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialInstanceIds is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && LegacyCells.Length + SpatialInstanceIds.Length is > 0 and <= BlockStructure.MaximumBatchPlacementCount
+        && LegacyCells.Distinct().Count() == LegacyCells.Length
+        && SpatialInstanceIds.All(id => id > 0)
+        && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length;
 }
 
 /// <summary>Вид атомарного преобразования группы свободных OBB-блоков.</summary>

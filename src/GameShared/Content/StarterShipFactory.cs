@@ -25,102 +25,62 @@ public static class StarterShipFactory
 
         int cx = ship.Core.X, cy = ship.Core.Y, cz = ship.Core.Z;
 
-        // Корпус 3x1x7 вдоль оси Z; нос корабля направлен в сторону -Z.
-        // В ячейках для силовых модулей корпус не размещается.
+        // Все блоки занимают целые ячейки. Двигатели ориентируются поворотом блока,
+        // а не смещением центра на дробную координату центра масс.
         for (int z = cz - 3; z <= cz + 3; z++)
         for (int x = cx - 1; x <= cx + 1; x++)
         {
             bool replacedByPropulsion = Math.Abs(x - cx) == 1
-                && (z == cz - 3 || z == cz || z == cz + 1);
+                && (z == cz - 3 || z == cz || z == cz + 1 || z == cz + 2);
             if ((x, cy, z) != ship.Core && !replacedByPropulsion)
                 ship.PlaceBlockAt(x, cy, z, "block_hull");
         }
 
-        // Крылья и боковые секции отданы под RCS; их связность с корпусом
-        // обеспечивают соседние маневровые блоки, установленные во втором проходе.
-        ship.PlaceBlockAt(cx, cy + 1, cz + 1, "block_reactor");
+        // Реакторы симметричны относительно горизонтальной плоскости корпуса.
+        ship.PlaceBlockAt(cx, cy + 1, cz, "block_reactor");
+        ship.PlaceBlockAt(cx, cy - 1, cz, "block_reactor");
         ship.PlaceBlockAt(cx - 1, cy, cz - 4, "block_weapon");
         ship.PlaceBlockAt(cx + 1, cy, cz - 4, "block_weapon");
 
-        // Сначала вычисляем центр масс базового корпуса. Продольные двигатели
-        // размещаются на его высоте, иначе тяга ниже реактора заметно клюёт носом.
-        ship.Refresh();
-        Vector3 initialCenterOfMass = ship.Stats.CenterOfMass;
         ushort engineId = ship.Registry.Get("block_engine").Id;
         ushort thrusterId = ship.Registry.Get("block_maneuvering_thruster").Id;
+        var placements = new List<SpatialBlockPlacement>(11);
 
-        var axialThrusters = new List<SpatialBlockPlacement>(5);
+        // Основные двигатели направлены назад и стоят в ряд на кормовой грани корпуса.
         for (int x = cx - 1; x <= cx + 1; x++)
         {
-            axialThrusters.Add(CreatePlacement(
-                engineId, x, cz + 4, initialCenterOfMass.Y,
-                ship.CellToLocal(x, cy, cz + 4).Z,
-                Vector3.UnitY, 0f));
+            placements.Add(CreatePlacement(
+                engineId, x, cy, cz + 4, Vector3.UnitY, 0f));
         }
 
-        // Реверсная пара также проходит через центр масс и не создаёт тангаж.
-        axialThrusters.Add(CreatePlacement(
-            thrusterId, cx - 1, cz - 3, initialCenterOfMass.Y,
-            ship.CellToLocal(cx - 1, cy, cz - 3).Z,
-            Vector3.UnitY, MathF.PI));
-        axialThrusters.Add(CreatePlacement(
-            thrusterId, cx + 1, cz - 3, initialCenterOfMass.Y,
-            ship.CellToLocal(cx + 1, cy, cz - 3).Z,
-            Vector3.UnitY, MathF.PI));
+        // Реверсная пара на кормовой стороне.
+        placements.Add(CreatePlacement(thrusterId, cx - 1, cy, cz - 3, Vector3.UnitY, MathF.PI));
+        placements.Add(CreatePlacement(thrusterId, cx + 1, cy, cz - 3, Vector3.UnitY, MathF.PI));
 
-        if (!ship.TryPlaceSpatialBlocks(axialThrusters, out _))
-        {
-            throw new InvalidOperationException(
-                "Не удалось установить продольные двигатели стартового корабля.");
-        }
+        // Боковая тяга: сопла стоят в пустых ячейках по обе стороны от центрального корпуса.
+        placements.Add(CreatePlacement(thrusterId, cx - 1, cy, cz, Vector3.UnitY, -MathF.PI / 2f));
+        placements.Add(CreatePlacement(thrusterId, cx + 1, cy, cz, Vector3.UnitY, MathF.PI / 2f));
 
-        // Продольные двигатели изменили Z-центр масс, но не Y: все они добавлены
-        // на исходной высоте центра масс. Остальные сопла выставляем уже по новому COM.
+        // Вертикальная тяга: верхняя и нижняя пары расположены в соседних целых ячейках.
+        placements.Add(CreatePlacement(thrusterId, cx - 1, cy, cz + 1, Vector3.UnitX, MathF.PI / 2f));
+        placements.Add(CreatePlacement(thrusterId, cx + 1, cy, cz + 1, Vector3.UnitX, MathF.PI / 2f));
+        placements.Add(CreatePlacement(thrusterId, cx - 1, cy, cz + 2, Vector3.UnitX, -MathF.PI / 2f));
+        placements.Add(CreatePlacement(thrusterId, cx + 1, cy, cz + 2, Vector3.UnitX, -MathF.PI / 2f));
+
+        if (!ship.TryPlaceSpatialBlocks(placements, out _))
+            throw new InvalidOperationException("Не удалось установить сеточные двигатели стартового корабля.");
+
         ship.Refresh();
-        Vector3 centerOfMass = ship.Stats.CenterOfMass;
-
-        SpatialBlockPlacement[] transverseThrusters =
-        [
-            // D / A: по два кубических сопла на борт. Они стоят выше и ниже COM
-            // на одинаковом расстоянии, поэтому боковая тяга не создаёт рыскание.
-            CreatePlacement(thrusterId, cx - 3, cz, centerOfMass.Y - 0.5f,
-                centerOfMass.Z, Vector3.UnitY, -MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx - 3, cz, centerOfMass.Y + 0.5f,
-                centerOfMass.Z, Vector3.UnitY, -MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx + 3, cz, centerOfMass.Y - 0.5f,
-                centerOfMass.Z, Vector3.UnitY, MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx + 3, cz, centerOfMass.Y + 0.5f,
-                centerOfMass.Z, Vector3.UnitY, MathF.PI / 2f),
-
-            // Space / Ctrl: парные сопла стоят симметрично по X и в плоскости COM по Z.
-            CreatePlacement(thrusterId, cx - 1, cz, centerOfMass.Y,
-                centerOfMass.Z, Vector3.UnitX, MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx + 1, cz, centerOfMass.Y,
-                centerOfMass.Z, Vector3.UnitX, MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx - 2, cz, centerOfMass.Y,
-                centerOfMass.Z, Vector3.UnitX, -MathF.PI / 2f),
-            CreatePlacement(thrusterId, cx + 2, cz, centerOfMass.Y,
-                centerOfMass.Z, Vector3.UnitX, -MathF.PI / 2f)
-        ];
-
-        if (!ship.TryPlaceSpatialBlocks(transverseThrusters, out _))
-        {
-            throw new InvalidOperationException(
-                "Не удалось установить маневровые двигатели стартового корабля.");
-        }
 
         SpatialBlockPlacement CreatePlacement(
             ushort blockId,
             int x,
+            int y,
             int z,
-            float centerY,
-            float centerZ,
             Vector3 rotationAxis,
             float rotationRadians)
         {
-            Vector3 center = ship.CellToLocal(x, cy, z);
-            center.Y = centerY;
-            center.Z = centerZ;
+            Vector3 center = ship.CellToLocal(x, y, z);
             Quaternion orientation = Quaternion.CreateFromAxisAngle(rotationAxis, rotationRadians);
             return new SpatialBlockPlacement(
                 BlockId: blockId,

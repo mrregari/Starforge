@@ -46,6 +46,22 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void ClientMixedBlockRemoveCommand_ValidatesGridCoordinatesAndSpatialIds()
+    {
+        var command = new ClientMixedBlockRemoveCommand(
+            NetworkMessageTypes.RemoveMixedBlocks,
+            RequestId: 1,
+            LegacyCells: [new BlockCell(4, 5, 6)],
+            SpatialInstanceIds: [12]);
+
+        Assert.True(command.IsValid);
+        Assert.False((command with { LegacyCells = [new BlockCell(4, 5, 6), new BlockCell(4, 5, 6)] }).IsValid);
+        Assert.False((command with { SpatialInstanceIds = [12, 12] }).IsValid);
+        Assert.False((command with { SpatialInstanceIds = [0] }).IsValid);
+        Assert.False((command with { LegacyCells = [], SpatialInstanceIds = [] }).IsValid);
+    }
+
+    [Fact]
     public void ShipBuilderScene_ImGuiKeyboardCaptureSuppressesEditorShortcuts()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;

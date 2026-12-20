@@ -967,6 +967,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.RemoveMixedBlocks)
+                {
+                    ClientMixedBlockRemoveCommand? mixedRemove =
+                        JsonSerializer.Deserialize<ClientMixedBlockRemoveCommand>(line, JsonOptions);
+                    if (mixedRemove is null)
+                        break;
+
+                    await ProcessMixedRemoveCommandAsync(connection, mixedRemove, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.TransformSpatialBlocks)
                 {
                     ClientSpatialBlockTransformCommand? spatialTransform =
@@ -2362,6 +2373,60 @@ public sealed class TcpGameServer(
         }
 
         message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
+        return true;
+    }
+
+    private async Task ProcessMixedRemoveCommandAsync(
+        ClientConnection sender,
+        ClientMixedBlockRemoveCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Удаление смешанной группы доступно только в строительном пространстве.";
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode)
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(
+                    () => TryExecuteMixedRemoveCommand(sender.BuilderWorld, command, out message));
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private static bool TryExecuteMixedRemoveCommand(
+        BlockStructure world,
+        ClientMixedBlockRemoveCommand command,
+        out string message)
+    {
+        message = "Некорректная команда смешанного удаления.";
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+            return false;
+
+        int requestedCount = command.LegacyCells.Length + command.SpatialInstanceIds.Length;
+        int removed = world.RemoveMixedBlocks(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds);
+        if (removed < requestedCount)
+        {
+            message = "Удаление отклонено: выбранные экземпляры изменились или содержат ядро.";
+            return false;
+        }
+
+        message = $"Удалено блоков: {removed}, включая отсоединённые части.";
         return true;
     }
 
