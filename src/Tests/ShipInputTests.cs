@@ -1,3 +1,4 @@
+using System.Numerics;
 using Brutal.GlfwApi;
 using GameShared.Components;
 using Starforge.Client;
