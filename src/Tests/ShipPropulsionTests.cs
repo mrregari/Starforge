@@ -642,10 +642,8 @@ public sealed class ShipPropulsionTests
             0f);
 
         const float deltaSeconds = 0.001f;
-        Vector3 expectedWorldAcceleration = Vector3.Transform(
-            localAngularAcceleration, transform.Rotation);
-        Vector3 expectedAngularVelocity = expectedWorldAcceleration * deltaSeconds;
-        expectedAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
+        Vector3 expectedLocalAngularVelocity = localAngularAcceleration * deltaSeconds;
+        expectedLocalAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
 
         ship.GetComponent<ShipControlComponent>().SetInput(
             new ShipControlState(Throttle: 0f, Pitch: 0f, Yaw: 1f, Roll: 0f));
@@ -656,7 +654,7 @@ public sealed class ShipPropulsionTests
         Vector3 actualLocal = Vector3.Transform(actual, Quaternion.Inverse(transform.Rotation));
         Vector3 allowedActuatorDelta = structureComponent.GetManeuveringStats().ControlAngularAcceleration
             * (0.15f * deltaSeconds * MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds));
-        Vector3 difference = Vector3.Abs(actualLocal - expectedAngularVelocity);
+        Vector3 difference = Vector3.Abs(actualLocal - expectedLocalAngularVelocity);
 
         // Основной поворот задаётся корпусом. Фактические двигатели могут отклонить
         // результат только в пределах 15% от размерного ускорения по каждой оси.
