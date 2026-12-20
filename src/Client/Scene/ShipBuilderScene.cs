@@ -99,7 +99,6 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private readonly Dictionary<int, Mesh> _convexMeshCache = [];
     private ShipControlState? _lastSentShipInput;
-    private readonly ShipAimController _shipAimController = new();
     private readonly Dictionary<long, float> _activeEngineLevels = [];
     private BlockStructure? _feedbackStructure;
     private ShipStructureComponent? _feedbackStructureComponent;
@@ -667,40 +666,36 @@ public sealed class ShipBuilderScene
         ShipControlState shipInput = ShipControlState.Neutral;
         if (Mode == ClientGameMode.Gameplay)
         {
-            // При входе в полёт начинаем с текущего курса, чтобы корабль не пытался
-            // развернуться к старому направлению мыши из предыдущего сеанса.
+            // При входе в полёт обнуляем накопленное смещение мыши для осмотра.
+            // Сам указатель остаётся свободным и задаёт команды поворота своим положением.
             if (!_wasGameplayActive)
             {
-                _shipAimController.Reset(Ship.Transform.Rotation);
                 input.ResetCursorDelta();
 
-                // При входе в полёт камера сразу занимает положение позади и выше корабля.
-                // В дальнейшем она плавно сопровождает курс, если игрок не осматривается на ПКМ.
                 Vector3 startingForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
+                _gameplayCamera.SetOrbitTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f);
                 _gameplayCamera.Yaw = MathF.Atan2(startingForward.X, -startingForward.Z);
                 _gameplayCamera.Pitch = MathF.Asin(Math.Clamp(startingForward.Y, -1f, 1f)) - 0.18f;
             }
 
-            float mouseDeltaX = 0f;
-            float mouseDeltaY = 0f;
+            ShipControlState movementInput = input.GetShipControlState();
+            float aimPitch = 0f;
+            float aimYaw = 0f;
+
+            // Отклонение свободного курсора от центральной метки задаёт скорость поворота.
+            // В центре команды равны нулю; у края окна достигается максимальная команда.
+            // ПКМ временно передаёт управление мышью только камере.
             if (!input.IsRightMouseDown && !uiWantsMouse)
             {
-                (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+                var cursor = input.GetCursorPosition(viewportWidth, viewportHeight);
+                (aimPitch, aimYaw) = ShipCursorSteering.FromCursorPosition(
+                    cursor.X, cursor.Y, viewportWidth, viewportHeight);
             }
-            else if (uiWantsMouse && !input.IsRightMouseDown)
+            else
             {
                 input.DiscardMouseDelta();
             }
 
-            // ПКМ временно забирает мышь у автопилота наведения: корабль продолжает
-            // держать прежний целевой курс, пока игрок осматривается вокруг него.
-            (float aimPitch, float aimYaw) = _shipAimController.Update(
-                Ship.Transform.Rotation,
-                mouseDeltaX,
-                mouseDeltaY,
-                deltaSeconds);
-
-            ShipControlState movementInput = input.GetShipControlState();
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
         }
         _wasGameplayActive = Mode == ClientGameMode.Gameplay;
