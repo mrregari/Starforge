@@ -1,0 +1,110 @@
+using System.Numerics;
+using Engine.Entities;
+using GameShared.Components;
+using GameShared.Content;
+using GameShared.Systems;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class DynamicShipCollisionTests
+{
+    [Fact]
+    public void DynamicCollision_TransfersMomentumBetweenApproachingShips()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, new Vector3(-2.5f, 0f, 0f));
+        Entity second = CreateShip(entities, content, new Vector3(2.5f, 0f, 0f));
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
+        float firstMass = first.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float secondMass = second.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        firstPhysics.LinearVelocity = new Vector3(3f, 0f, 0f);
+        secondPhysics.LinearVelocity = new Vector3(-3f, 0f, 0f);
+
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstMass
+            + secondPhysics.LinearVelocity * secondMass;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(1, collision.LastBroadphasePairCount);
+        Assert.True(collision.LastNarrowphaseTestCount > 0);
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.True(firstPhysics.LinearVelocity.X < 3f);
+        Assert.True(secondPhysics.LinearVelocity.X > -3f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.02f);
+
+        TransformComponent firstTransform = first.GetComponent<TransformComponent>();
+        TransformComponent secondTransform = second.GetComponent<TransformComponent>();
+        Assert.True(firstTransform.Position.X < -2.5f);
+        Assert.True(secondTransform.Position.X > 2.5f);
+    }
+
+    [Fact]
+    public void DynamicCollision_SeparatingOverlapDoesNotApplyAnImpulse()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, new Vector3(-2.5f, 0f, 0f));
+        Entity second = CreateShip(entities, content, new Vector3(2.5f, 0f, 0f));
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
+        firstPhysics.LinearVelocity = -Vector3.UnitX;
+        secondPhysics.LinearVelocity = Vector3.UnitX;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+
+        systems.Update(entities, 1f / 60f);
+
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.Equal(0f, collision.LastNormalImpulse);
+        Assert.Equal(-Vector3.UnitX, firstPhysics.LinearVelocity);
+        Assert.Equal(Vector3.UnitX, secondPhysics.LinearVelocity);
+    }
+
+    [Fact]
+    public void DynamicCollision_SeparatedShipsSkipNarrowphase()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        CreateShip(entities, content, new Vector3(-20f, 0f, 0f));
+        CreateShip(entities, content, new Vector3(20f, 0f, 0f));
+
+        var collision = new DynamicShipCollisionSystem();
+        collision.Update(entities, 1f / 60f);
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(0, collision.LastBroadphasePairCount);
+        Assert.Equal(0, collision.LastNarrowphaseTestCount);
+        Assert.Equal(0, collision.LastResolvedContactCount);
+    }
+
+    private static Entity CreateShip(
+        EntityManager entities,
+        GameContent content,
+        Vector3 position)
+    {
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+        ship.GetComponent<TransformComponent>().Position = position;
+        return ship;
+    }
+}
