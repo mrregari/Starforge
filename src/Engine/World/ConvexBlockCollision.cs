@@ -203,6 +203,190 @@ public static class ConvexBlockCollision
         return true;
     }
 
+
+    /// <summary>
+    /// Continuous collision detection while A both translates and rotates around a world-space pivot.
+    /// Uses conservative advancement: the separating-axis gap is a lower bound on distance, while
+    /// linear speed plus angular speed times the furthest vertex radius bounds how quickly that gap
+    /// can close. If the iteration budget is exhausted, the method reports an early conservative hit
+    /// rather than allowing a fast rotating hull to tunnel through an obstacle.
+    /// </summary>
+    public static bool TrySweepRotational(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        Vector3 rotationPivot,
+        Vector3 linearDisplacement,
+        Vector3 angularDisplacement,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        out float timeOfImpact,
+        out Vector3 normal,
+        float tolerance = 1e-4f,
+        int maximumIterations = 128)
+    {
+        timeOfImpact = 0f;
+        normal = Vector3.Zero;
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+
+        float linearSpeed = linearDisplacement.Length();
+        float angularSpeed = angularDisplacement.Length();
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !IsFinite(rotationPivot)
+            || !IsFinite(linearDisplacement) || !float.IsFinite(linearSpeed)
+            || !IsFinite(angularDisplacement) || !float.IsFinite(angularSpeed)
+            || !float.IsFinite(tolerance) || tolerance < 0f
+            || maximumIterations is < 1 or > 512)
+            return false;
+
+        if (TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
+                out normal, out _, tolerance: 0f))
+            return true;
+
+        if (angularSpeed <= 1e-8f)
+            return TrySweep(
+                shapeA, geometryA, linearDisplacement, shapeB, geometryB,
+                out timeOfImpact, out normal, tolerance);
+
+        float radius = GetMaximumRadius(shapeA, geometryA, rotationPivot);
+        float maximumPointSpeed = linearSpeed + angularSpeed * radius;
+        if (!float.IsFinite(radius) || !float.IsFinite(maximumPointSpeed)
+            || maximumPointSpeed <= 1e-8f)
+            return false;
+
+        float time = 0f;
+        Vector3 currentNormal = Vector3.Zero;
+
+        for (int iteration = 0; iteration < maximumIterations; iteration++)
+        {
+            BlockInstanceGeometry currentGeometry = RotateGeometryAroundPivot(
+                geometryA, rotationPivot, linearDisplacement, angularDisplacement, time);
+
+            if (TryGetOverlap(shapeA, currentGeometry, shapeB, geometryB,
+                    out normal, out _, tolerance: 0f))
+            {
+                timeOfImpact = time;
+                return true;
+            }
+
+            GetMaximumSeparatingGap(
+                shapeA, currentGeometry, shapeB, geometryB,
+                out float separation, out currentNormal);
+
+            // A gap smaller than tolerance is treated as contact. This is intentionally a
+            // conservative early contact, bounded by the configured world-space tolerance.
+            if (separation <= tolerance)
+            {
+                normal = currentNormal;
+                timeOfImpact = time;
+                return true;
+            }
+
+            float remaining = 1f - time;
+            if (remaining <= 1e-7f)
+                return false;
+
+            // Safety factor prevents numerical error in the gap/speed bound from stepping through
+            // the first contact. The speed bound includes every vertex's rotational travel.
+            float safeAdvance = (separation - tolerance) / maximumPointSpeed * 0.8f;
+            if (!float.IsFinite(safeAdvance) || safeAdvance <= 1e-6f)
+            {
+                normal = currentNormal;
+                timeOfImpact = time;
+                return true;
+            }
+
+            if (safeAdvance > remaining)
+                return false;
+
+            time += safeAdvance;
+        }
+
+        // Fail closed on pathological angular velocities / very thin obstacles.
+        // A small false-positive is safer than an undetected high-speed rotational tunnel.
+        normal = currentNormal;
+        timeOfImpact = Math.Clamp(time, 0f, 1f);
+        return currentNormal != Vector3.Zero;
+    }
+
+    private static BlockInstanceGeometry RotateGeometryAroundPivot(
+        BlockInstanceGeometry geometry,
+        Vector3 pivot,
+        Vector3 linearDisplacement,
+        Vector3 angularDisplacement,
+        float time)
+    {
+        float angle = angularDisplacement.Length();
+        Quaternion rotationDelta = angle > 1e-8f
+            ? Quaternion.CreateFromAxisAngle(angularDisplacement / angle, angle * time)
+            : Quaternion.Identity;
+
+        Vector3 center = pivot
+            + linearDisplacement * time
+            + Vector3.Transform(geometry.Center - pivot, rotationDelta);
+        Quaternion orientation = Quaternion.Normalize(
+            Quaternion.Concatenate(geometry.Orientation, rotationDelta));
+        return new BlockInstanceGeometry(center, geometry.Dimensions, orientation);
+    }
+
+    private static float GetMaximumRadius(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        Vector3 pivot)
+    {
+        float maximumRadiusSquared = 0f;
+        for (int index = 0; index < shape.Vertices.Count; index++)
+        {
+            Vector3 offset = shape.GetStructurePoint(geometry, index) - pivot;
+            maximumRadiusSquared = MathF.Max(maximumRadiusSquared, offset.LengthSquared());
+        }
+
+        return MathF.Sqrt(maximumRadiusSquared);
+    }
+
+    private static void GetMaximumSeparatingGap(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        out float maximumGap,
+        out Vector3 normal)
+    {
+        List<Vector3> axes = BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB);
+        maximumGap = float.NegativeInfinity;
+        normal = Vector3.Zero;
+
+        foreach (Vector3 axis in axes)
+        {
+            GetProjectionRange(shapeA, geometryA, axis, out float minA, out float maxA);
+            GetProjectionRange(shapeB, geometryB, axis, out float minB, out float maxB);
+
+            float gapAtoB = minB - maxA;
+            if (gapAtoB > maximumGap)
+            {
+                maximumGap = gapAtoB;
+                normal = -axis;
+            }
+
+            float gapBtoA = minA - maxB;
+            if (gapBtoA > maximumGap)
+            {
+                maximumGap = gapBtoA;
+                normal = axis;
+            }
+        }
+
+        if (!float.IsFinite(maximumGap))
+            maximumGap = 0f;
+        if (normal == Vector3.Zero)
+        {
+            Vector3 centerDelta = geometryA.Center - geometryB.Center;
+            normal = centerDelta.LengthSquared() > 1e-12f
+                ? Vector3.Normalize(centerDelta)
+                : Vector3.UnitY;
+        }
+    }
+
     private static List<Vector3> BuildCollisionAxes(
         ConvexBlockShape shapeA,
         BlockInstanceGeometry geometryA,

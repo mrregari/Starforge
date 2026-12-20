@@ -111,6 +111,72 @@ public sealed class StaticArenaCollisionTests
         Assert.True(Vector3.Dot(normal, Vector3.UnitX) < 0f);
     }
 
+
+    [Fact]
+    public void RotationalSweep_DetectsMidArcHitWhenBothEndpointPosesAreClear()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.2f)),
+            Quaternion.Identity);
+        Quaternion endRotation = Quaternion.CreateFromAxisAngle(
+            Vector3.UnitZ, MathF.PI * 0.5f);
+        var endPose = new BlockInstanceGeometry(
+            Vector3.Zero, rotatingBar.Dimensions, endRotation);
+
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, rotatingBar, box, obstacle, out _, out _));
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, endPose, box, obstacle, out _, out _));
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            rotatingBar,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * (MathF.PI * 0.5f),
+            box,
+            obstacle,
+            out float timeOfImpact,
+            out Vector3 normal);
+
+        Assert.True(hit);
+        Assert.InRange(timeOfImpact, 0.2f, 0.8f);
+        Assert.True(normal.LengthSquared() > 0.9f);
+    }
+
+    [Fact]
+    public void RotationalSweep_RejectsObstacleOutsideTheAngularPath()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(-1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.2f)),
+            Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            rotatingBar,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * (MathF.PI * 0.5f),
+            box,
+            obstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
     [Fact]
     public void SweptSat_DoesNotReportContactWhenShipMovesAwayFromTouchingWall()
     {

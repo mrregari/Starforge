@@ -23,14 +23,15 @@ The collision system resolves one earliest contact at a time for each ship. This
 
 The system is executed after ShipControlSystem and KinematicMovementSystem.
 
-1. The entity's integrated translation is rolled back to the beginning of the fixed step.
+1. The entity's integrated translation and rotation are rolled back to the beginning of the fixed step.
 2. Exact convex overlap is resolved before attempting further movement.
-3. A swept OBB envelope rejects distant pairs, then continuous SAT sweeps each candidate convex block along the remaining linear displacement.
-4. The earliest block/obstacle time of impact is selected.
-5. The entity is moved to contact, a rigid-body impulse is applied, and the remaining fraction of the step is simulated.
-6. A final bounded penetration-correction pass removes residual overlap.
+3. A swept OBB envelope, expanded by the maximum vertex travel caused by rotation, rejects distant pairs.
+4. Conservative advancement sweeps each candidate convex block through simultaneous linear translation and world-space rotation. Each iteration recomputes the convex SAT separation gap and advances by a safe fraction using the linear-plus-angular surface-speed bound.
+5. The earliest block/obstacle time of impact is selected.
+6. The entity is moved to the collision pose, a rigid-body impulse is applied, and the remaining fraction of the step is simulated with the updated linear and angular velocities.
+7. A final bounded penetration-correction pass removes residual overlap.
 
-The swept test is continuous for linear translation. The block and obstacle orientations are treated as constant during one sweep. Rotational sweep within the fixed step is not yet implemented.
+Rotational CCD is continuous for the constant angular-velocity segment between contacts. The solver uses a bounded iteration count and reports a conservative early contact if that budget is exhausted; this favors preventing tunnelling over allowing a fast rotating block to pass through an obstacle. A contact tolerance bounds the early-contact distance.
 
 ## Contact response
 
@@ -65,7 +66,7 @@ StaticBoxCollisionSystem exposes last-contact diagnostics and the most recent su
 
 This is a bounded first version, not a complete rigid-body physics engine:
 
-- Rotational sweep within a fixed step is not implemented.
+- The debug arena still uses static obstacles; dynamic ship-vs-ship or ship-vs-moving-object impulses are not implemented.
 - Dynamic ship-vs-ship or ship-vs-moving-object impulses are not implemented.
 - The fixed debug static arena only exists in the home development sector.
 - Adaptive voxel leaves removed by damage are not yet individual collision primitives; the parent block's convex hull remains the collision shape until the dedicated voxel collision/fracture stage.
@@ -81,4 +82,5 @@ StaticArenaCollisionTests covers:
 - convex swept collision: false-positive rejection in an empty wedge corner and a real high-speed wedge impact;
 - movement away from a touching wall;
 - collision-system isolation to the home sector;
+- rotational sweep detects a mid-arc impact even when the start and end poses are clear, and rejects an obstacle outside the angular path;
 - server ECS integration: the ship cannot cross the runway end wall, the contact point rebounds, and localized voxel material is removed.
