@@ -1566,7 +1566,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 ECDsa signingKey = identityKey ?? generatedKey!;
                 byte[] publicKey = signingKey.ExportSubjectPublicKeyInfo();
                 string effectiveUserName = userName
-                    ?? "test_" + Convert.ToHexString(SHA256.HashData(publicKey)).Substring(0, 20).ToLowerInvariant();
+                    ?? "t" + Convert.ToHexString(SHA256.HashData(publicKey)).Substring(0, 23).ToLowerInvariant();
                 string effectivePassword = password ?? "Starforge-Test-Password-2026!";
                 bool effectiveRegister = registerAccount ?? !server.AccountExists(effectiveUserName);
                 var handshake = new ClientHandshake(
