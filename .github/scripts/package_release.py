@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Упаковка self-contained сборки Starforge в переносимый ZIP-архив."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def build_readme(kind: str, rid: str) -> str:
+    if kind == "Client":
+        launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
+        return f"""Starforge Client ({rid})
+
+Запуск:
+1. Распакуйте весь архив в отдельную папку.
+2. {launch}
+
+Клиент собран как self-contained приложение: устанавливать .NET Runtime не требуется.
+Для запуска необходимы актуальный драйвер видеокарты и поддержка Vulkan.
+Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
+"""
+    launch = "Запустите Server.exe." if rid.startswith("win-") else "Запустите ./Server."
+    return f"""Starforge Dedicated Server ({rid})
+
+Запуск:
+1. Распакуйте весь архив в отдельную папку.
+2. {launch}
+3. Сервер слушает TCP-порт 7777. Разрешите входящие подключения к нему в firewall.
+
+Сервер собран как self-contained приложение: устанавливать .NET Runtime не требуется.
+Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
+
+Полезные переменные окружения:
+- STARFORGE_DATA_DIR — каталог сохранений, ключей и данных сервера.
+- STARFORGE_SERVER_ACCESS_PASSWORD — включает закрытый доступ по паролю.
+- STARFORGE_DEVELOPER_PLAYER_IDS — список PlayerId для developer-команд.
+- STARFORGE_ACME_* — параметры автоматического TLS-сертификата ACME; см. docs/ACME_TLS.md в репозитории.
+
+Без STARFORGE_SERVER_ACCESS_PASSWORD клиентам потребуется доверенный TLS-сертификат (CA).
+Не публикуйте сервер в интернете без предварительной настройки TLS и доступа.
+Останавливайте сервер через Ctrl+C, чтобы корректно сохранить состояние.
+"""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--kind", choices=("Client", "Server"), required=True)
+    parser.add_argument("--rid", required=True)
+    parser.add_argument("--publish-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+
+    source = args.publish_dir.resolve()
+    if not source.is_dir() or not any(source.iterdir()):
+        raise SystemExit(f"Каталог публикации пуст или отсутствует: {source}")
+
+    package_name = f"Starforge-{args.kind}-{args.rid}"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = args.output_dir / f"{package_name}.zip"
+
+    with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(source).as_posix())
+        archive.writestr("README.txt", build_readme(args.kind, args.rid))
+
+    if archive_path.stat().st_size == 0:
+        raise SystemExit("Создан пустой архив.")
+
+
+if __name__ == "__main__":
+    main()
