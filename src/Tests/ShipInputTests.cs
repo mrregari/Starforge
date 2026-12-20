@@ -42,11 +42,11 @@ public sealed class ShipInputTests
         var input = new InputState();
 
         input.OnKey(GlfwKey.X, GlfwKeyAction.Press);
-        Assert.Equal(1f, input.GetShipControlState().Roll);
+        Assert.Equal(-1f, input.GetShipControlState().Roll);
 
         input.OnKey(GlfwKey.X, GlfwKeyAction.Release);
         input.OnKey(GlfwKey.Z, GlfwKeyAction.Press);
-        Assert.Equal(-1f, input.GetShipControlState().Roll);
+        Assert.Equal(1f, input.GetShipControlState().Roll);
     }
 
     [Fact]
