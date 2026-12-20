@@ -206,6 +206,34 @@ public sealed class StaticArenaCollisionTests
     }
 
 
+
+    [Fact]
+    public void RotationalSweep_DoesNotBlockMotionParallelToSeparatingPlane()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.1f, 0.2f)),
+            Quaternion.Identity);
+        var floor = new BlockInstanceGeometry(
+            new Vector3(0f, -0.5f, 0f),
+            new BlockDimensions(new Vector3(20f, 1f, 20f)),
+            Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBar,
+            Vector3.Zero,
+            new Vector3(0f, 0f, -1f),
+            Vector3.UnitY * 1.2f,
+            box,
+            floor,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
     [Fact]
     public void RotationalSweep_UsesLinearPathWhenOmittedArcIsBelowCollisionSkin()
     {

@@ -26,7 +26,7 @@ The system is executed after ShipControlSystem and KinematicMovementSystem.
 1. The entity's integrated translation and rotation are rolled back to the beginning of the fixed step.
 2. Exact convex overlap is resolved before attempting further movement.
 3. A swept OBB envelope, expanded by the maximum vertex travel caused by rotation, rejects distant pairs.
-4. Conservative advancement sweeps each candidate convex block through simultaneous linear translation and world-space rotation. Each iteration recomputes the convex SAT separation gap and advances by a safe fraction using the linear-plus-angular surface-speed bound.
+4. Conservative advancement sweeps each candidate convex block through simultaneous linear translation and world-space rotation. Each iteration recomputes the convex SAT separation gap and bounds the normal projection of each vertex using its exact normal velocity and a sinusoidal angular-acceleration envelope. A rotation parallel to a separating plane therefore does not consume the iteration budget when its gap is constant.
 5. The earliest block/obstacle time of impact is selected.
 6. The entity is moved to the collision pose, a rigid-body impulse is applied, and the remaining fraction of the step is simulated with the updated linear and angular velocities.
 7. A final bounded penetration-correction pass removes residual overlap.

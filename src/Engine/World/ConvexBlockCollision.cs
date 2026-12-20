@@ -294,45 +294,36 @@ public static class ConvexBlockCollision
             if (remaining <= 1e-7f)
                 return false;
 
-            // A near-touching pose is a hit only when the support point is closing along the
-            // obstacle-to-moving-body normal. If it is separating, advance a small bounded step
-            // instead of generating an impulse that would pull the body back into the obstacle.
-            if (separation <= tolerance)
-            {
-                Vector3 supportPoint = shapeA.GetSupportPoint(currentGeometry, -currentNormal);
-                Vector3 supportVelocity = linearDisplacement
-                    + Vector3.Cross(angularDisplacement, supportPoint - rotationPivot);
-                float normalVelocity = Vector3.Dot(supportVelocity, currentNormal);
-                if (normalVelocity < -1e-5f)
-                {
-                    normal = currentNormal;
-                    timeOfImpact = time;
-                    return true;
-                }
+            float obstaclePlane = Vector3.Dot(
+                shapeB.GetSupportPoint(geometryB, currentNormal),
+                currentNormal);
+            float safeAdvance = GetSafeSeparationAdvance(
+                shapeA,
+                currentGeometry,
+                rotationPivot,
+                linearDisplacement,
+                angularDisplacement,
+                currentNormal,
+                obstaclePlane,
+                tolerance);
 
-                float separatingAdvance = MathF.Max(
-                    1e-5f,
-                    (tolerance - separation + 1e-4f) / maximumPointSpeed);
-                if (separatingAdvance > remaining)
-                    return false;
-                time += separatingAdvance;
-                continue;
-            }
+            // The current separating plane cannot close during the remaining interval, so
+            // the convex shapes cannot touch. This also handles rotation parallel to a floor:
+            // a global angular-speed bound would otherwise advance very slowly despite a
+            // constant vertical gap.
+            if (!float.IsFinite(safeAdvance) || safeAdvance > remaining)
+                return false;
 
-            // Safety factor prevents numerical error in the gap/speed bound from stepping through
-            // the first contact. The speed bound includes every vertex's rotational travel.
-            float safeAdvance = (separation - tolerance) / maximumPointSpeed * 0.8f;
-            if (!float.IsFinite(safeAdvance) || safeAdvance <= 1e-6f)
+            if (safeAdvance <= 1e-6f)
             {
                 normal = currentNormal;
                 timeOfImpact = time;
                 return true;
             }
 
-            if (safeAdvance > remaining)
-                return false;
-
-            time += safeAdvance;
+            // Each vertex gets its own normal-projection motion bound; the minimum root across
+            // vertices is a conservative lower bound on when this separating plane can close.
+            time += safeAdvance * 0.8f;
         }
 
         // Fail closed on pathological angular velocities / very thin obstacles.
@@ -340,6 +331,89 @@ public static class ConvexBlockCollision
         normal = currentNormal;
         timeOfImpact = Math.Clamp(time, 0f, 1f);
         return currentNormal != Vector3.Zero;
+    }
+
+    private static float GetSafeSeparationAdvance(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        Vector3 rotationPivot,
+        Vector3 linearDisplacement,
+        Vector3 angularDisplacement,
+        Vector3 separatingNormal,
+        float obstaclePlane,
+        float tolerance)
+    {
+        float angularSpeedSquared = angularDisplacement.LengthSquared();
+        float angularSpeed = MathF.Sqrt(angularSpeedSquared);
+        Vector3 angularAxis = angularSpeed > 1e-8f
+            ? angularDisplacement / angularSpeed
+            : Vector3.Zero;
+
+        float earliestAdvance = float.PositiveInfinity;
+        for (int index = 0; index < shape.Vertices.Count; index++)
+        {
+            Vector3 point = shape.GetStructurePoint(geometry, index);
+            float gap = Vector3.Dot(point, separatingNormal) - obstaclePlane;
+            float clearance = gap - tolerance;
+            Vector3 offset = point - rotationPivot;
+
+            Vector3 velocity = linearDisplacement
+                + Vector3.Cross(angularDisplacement, offset);
+            float normalVelocity = Vector3.Dot(velocity, separatingNormal);
+
+            float normalAccelerationBound = 0f;
+            if (angularSpeedSquared > 1e-12f)
+            {
+                // For a fixed world-space normal, the rotating vertex projection is a sinusoid.
+                // Its amplitude is the projection of the vertex's offset perpendicular to the
+                // rotation axis; omega^2 * amplitude bounds its second derivative for all t.
+                Vector3 perpendicular = offset
+                    - angularAxis * Vector3.Dot(offset, angularAxis);
+                Vector3 tangent = Vector3.Cross(angularAxis, perpendicular);
+                float cosineProjection = Vector3.Dot(perpendicular, separatingNormal);
+                float sineProjection = Vector3.Dot(tangent, separatingNormal);
+                float projectionAmplitude = MathF.Sqrt(
+                    cosineProjection * cosineProjection + sineProjection * sineProjection);
+                normalAccelerationBound = angularSpeedSquared * projectionAmplitude;
+            }
+
+            float candidateAdvance;
+            if (normalAccelerationBound <= 1e-12f)
+            {
+                // No angular acceleration can close this plane. A non-negative normal velocity
+                // means this vertex cannot become the first point of contact on this axis.
+                if (normalVelocity >= -1e-8f)
+                    continue;
+
+                candidateAdvance = clearance <= 0f
+                    ? 0f
+                    : clearance / -normalVelocity;
+            }
+            else
+            {
+                if (clearance <= 0f && normalVelocity < -1e-8f)
+                {
+                    candidateAdvance = 0f;
+                }
+                else
+                {
+                    float discriminant = normalVelocity * normalVelocity
+                        + 2f * normalAccelerationBound * clearance;
+                    if (!float.IsFinite(discriminant) || discriminant < 0f)
+                        continue;
+
+                    candidateAdvance = (
+                        normalVelocity + MathF.Sqrt(discriminant))
+                        / normalAccelerationBound;
+                    if (candidateAdvance < 0f || !float.IsFinite(candidateAdvance))
+                        continue;
+                }
+            }
+
+            earliestAdvance = MathF.Min(earliestAdvance, candidateAdvance);
+        }
+
+        return earliestAdvance;
     }
 
     private static BlockInstanceGeometry RotateGeometryAroundPivot(
