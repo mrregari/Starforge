@@ -89,7 +89,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         }
     }
 
-    private static List<CollisionBody> GatherBodies(EntityManager entities)
+    private List<CollisionBody> GatherBodies(EntityManager entities)
     {
         var result = new List<CollisionBody>();
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
@@ -301,7 +301,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         return !float.IsFinite(angle) || angle > 1e-4f;
     }
 
-    private static void ResolveSweptContact(
+    private void ResolveSweptContact(
         CollisionBody first,
         CollisionBody second,
         CollisionContact contact,
@@ -567,7 +567,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Mass = mass;
             Inertia = inertia;
             LocalBlocks = localBlocks;
-            HasStepHistory = hasStepHistory;
+            CanUseStepHistory = hasStepHistory;
             StartPosition = startPosition;
             StartRotation = startRotation;
             StartBounds = hasStepHistory
@@ -582,7 +582,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         public float Mass { get; }
         public StructureInertiaTensor Inertia { get; }
         public LocalBlockCollider[] LocalBlocks { get; }
-        public bool CanUseStepHistory { get; private set; } = hasStepHistory;
+        public bool CanUseStepHistory { get; private set; }
         public Vector3 StartPosition { get; }
         public Quaternion StartRotation { get; }
         public WorldBounds StartBounds { get; }
