@@ -17,7 +17,6 @@
     <PackageReference Include="Ahwoo.BRUTAL.Vulkan" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.BRUTAL.Vulkan.Abstractions" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.BRUTAL.Vulkan.Vma" Version="2026.10.3" />
-    
   </ItemGroup>
 
   <PropertyGroup>
@@ -27,5 +26,17 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <!-- Prototypes and mods must travel with the published client. -->
+  <ItemGroup>
+    <Content Include="..\..\Data\**\*"
+             Link="Data\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\Mods\**\*"
+             Link="Mods\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
 </Project>

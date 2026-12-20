@@ -13,4 +13,16 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <!-- Keep server content layout identical to the client publish layout. -->
+  <ItemGroup>
+    <Content Include="..\..\Data\**\*"
+             Link="Data\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\Mods\**\*"
+             Link="Mods\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
