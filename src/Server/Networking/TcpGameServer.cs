@@ -40,7 +40,8 @@ public sealed class TcpGameServer(
     X509Certificate2? tlsCertificate = null,
     FileBuilderRoomStore? builderRoomStore = null,
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null,
-    IReadOnlySet<Guid>? developerPlayerIds = null) : IAsyncDisposable
+    IReadOnlySet<Guid>? developerPlayerIds = null,
+    ServerAccessPasswordService? serverAccessPasswordService = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -62,6 +63,7 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaximumConcurrentConnections, MaximumConcurrentConnections);
     private readonly SemaphoreSlim _handshakeSlots = new(MaximumConcurrentHandshakes, MaximumConcurrentHandshakes);
+    private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
     private readonly object _simulationLock = new();
@@ -332,6 +334,7 @@ public sealed class TcpGameServer(
         StreamWriter? writer = null;
         ClientConnection? connection = null;
         SslStream? tlsStream = null;
+        Stream? activeTransport = null;
         Guid reservedPlayerId = Guid.Empty;
         Guid pendingChallengeId = Guid.Empty;
         bool playerIdentityReserved = false;
@@ -379,6 +382,116 @@ public sealed class TcpGameServer(
             {
                 AutoFlush = true
             };
+
+            if (serverAccessPasswordService is not null)
+            {
+                await _serverAccessPasswordSlots.WaitAsync(timeout.Token);
+                try
+                {
+                    string? accessLine = await reader.ReadLineAsync(32_768, timeout.Token);
+                    if (string.IsNullOrWhiteSpace(accessLine))
+                        throw new CryptographicException("Клиент не начал проверку пароля доступа.");
+
+                    ClientServerAccessLoginRequest? accessRequest =
+                        JsonSerializer.Deserialize<ClientServerAccessLoginRequest>(accessLine, JsonOptions);
+                    if (accessRequest is null
+                        || accessRequest.Type != ServerAccessMessageTypes.LoginRequest
+                        || string.IsNullOrWhiteSpace(accessRequest.LoginRequest))
+                        throw new CryptographicException("Некорректный запрос пароля доступа к серверу.");
+
+                    if (!serverAccessPasswordService.TryStartServerLogin(
+                            accessRequest.LoginRequest,
+                            out string serverLoginState,
+                            out string loginResponse))
+                    {
+                        RecordAuthenticationFailure(remoteAddress);
+                        await writer.WriteLineAsync(JsonSerializer.Serialize(
+                            new ServerServerAccessLoginResult(
+                                ServerAccessMessageTypes.LoginResult,
+                                false,
+                                "Сервер не смог начать проверку пароля доступа."),
+                            JsonOptions));
+                        return;
+                    }
+
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(
+                        new ServerServerAccessLoginResponse(
+                            ServerAccessMessageTypes.LoginResponse,
+                            loginResponse),
+                        JsonOptions));
+
+                    accessLine = await reader.ReadLineAsync(32_768, timeout.Token);
+                    if (string.IsNullOrWhiteSpace(accessLine))
+                        throw new CryptographicException("Клиент не завершил проверку пароля доступа.");
+
+                    ClientServerAccessLoginProof? accessProof =
+                        JsonSerializer.Deserialize<ClientServerAccessLoginProof>(accessLine, JsonOptions);
+                    if (accessProof is null
+                        || accessProof.Type != ServerAccessMessageTypes.LoginProof
+                        || string.IsNullOrWhiteSpace(accessProof.FinishLoginRequest))
+                        throw new CryptographicException("Некорректное доказательство пароля доступа.");
+
+                    if (!serverAccessPasswordService.TryFinishServerLogin(
+                            serverLoginState,
+                            accessProof.FinishLoginRequest,
+                            out byte[] transportKey))
+                    {
+                        RecordAuthenticationFailure(remoteAddress);
+                        return;
+                    }
+
+                    try
+                    {
+                        // Switch before sending the success result: even the final handshake
+                        // acknowledgement is authenticated and encrypted by the PAKE session key.
+                        writer.Dispose();
+                        reader.Dispose();
+                        writer = null;
+                        reader = null;
+
+                        activeTransport = new AesGcmRecordStream(
+                            tlsStream,
+                            transportKey,
+                            isServer: true,
+                            leaveOpen: false);
+                        stream = activeTransport;
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(transportKey);
+                    }
+
+                    reader = new BoundedLineReader(stream);
+                    writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+                    {
+                        AutoFlush = true
+                    };
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(
+                        new ServerServerAccessLoginResult(
+                            ServerAccessMessageTypes.LoginResult,
+                            true,
+                            "Пароль доступа подтверждён."),
+                        JsonOptions));
+                }
+                catch (Exception exception) when (
+                    exception is CryptographicException or FormatException or ArgumentException
+                        or InvalidOperationException or JsonException or AuthenticationException
+                    || (exception is OperationCanceledException && !serverToken.IsCancellationRequested))
+                {
+                    RecordAuthenticationFailure(remoteAddress);
+                    throw;
+                }
+                finally
+                {
+                    _serverAccessPasswordSlots.Release();
+                }
+            }
+            else
+            {
+                // With no shared access password the server is public: clients must
+                // validate a normal CA-trusted TLS certificate and hostname.
+                activeTransport = tlsStream;
+            }
 
             string? line = await reader.ReadLineAsync(MaxIncomingLineLength, timeout.Token);
             if (string.IsNullOrWhiteSpace(line) || line.Length > MaxIncomingLineLength)
@@ -627,7 +740,7 @@ public sealed class TcpGameServer(
             lock (_simulationLock)
             {
                 connection = new ClientConnection(
-                    client, tlsStream, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId);
+                    client, activeTransport ?? tlsStream!, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
@@ -998,7 +1111,10 @@ public sealed class TcpGameServer(
             {
                 writer?.Dispose();
                 reader?.Dispose();
-                tlsStream?.Dispose();
+                if (activeTransport is not null)
+                    activeTransport.Dispose();
+                else
+                    tlsStream?.Dispose();
                 client.Dispose();
             }
 

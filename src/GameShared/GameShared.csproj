@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Engine\Engine.csproj" />
+    <PackageReference Include="Vaultic.OPAQUE.Net" Version="1.4.0" />
   </ItemGroup>
 
 </Project>

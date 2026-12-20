@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
-using System.Security.Authentication;
 using System.Text.Json;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
@@ -21,7 +20,7 @@ public static class LoginMenuUi
     private static readonly ImInputString Host = new(256, "127.0.0.1"u8);
     private static readonly ImInputString AccountName = new(128, ""u8);
     private static readonly ImInputString AccountPassword = new(512, ""u8);
-    private static readonly ImInputString ServerFingerprint = new(192, ""u8);
+    private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
     private static readonly Dictionary<Guid, Process> RunningInstances = [];
     private static readonly ConcurrentQueue<string> ClientAuthStatusMessages = new();
@@ -32,8 +31,8 @@ public static class LoginMenuUi
     private static readonly byte[] AccountNameHint = "Например, pilot_01\0"u8.ToArray();
     private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
-    private static readonly byte[] FingerprintLabel = "TLS SHA-256 ОТПЕЧАТОК (ПРИ ПЕРВОМ ВХОДЕ/СМЕНЕ)\0"u8.ToArray();
-    private static readonly byte[] FingerprintHint = "Вставьте отпечаток из консоли сервера\0"u8.ToArray();
+    private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
+    private static readonly byte[] ServerAccessPasswordHint = "Пароль закрытого сервера; для публичного оставьте пустым\0"u8.ToArray();
     private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
@@ -74,10 +73,10 @@ public static class LoginMenuUi
             ImGui.Text("УЧЁТНАЯ ЗАПИСЬ СЕРВЕРА"u8);
             DrawInput(AccountNameLabel, AccountNameHint, AccountName);
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
-            DrawInput(FingerprintLabel, FingerprintHint, ServerFingerprint);
+            DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
             ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт.");
-            ImGui.TextWrapped("Для локального self-signed TLS при первом подключении или смене сертификата вставьте отпечаток SHA-256 из консоли сервера. Для публичного сертификата оставьте поле пустым.");
+            ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат.");
 
             ImGui.Separator();
             ImGui.Text($"ЛОКАЛЬНЫЕ ПРОФИЛИ ({Profiles.GetProfiles().Count})");
@@ -158,11 +157,11 @@ public static class LoginMenuUi
             ImGui.Separator();
             ImGui.TextWrapped(_status);
             ImGui.TextWrapped(
-                "При первом подключении сверяйте SHA-256 отпечаток TLS-сертификата с консолью сервера. " +
-                "После этого подтверждённый отпечаток используется всеми профилями для этого адреса.");
+                "Если сервер закрытый, пароль доступа подтверждается через OPAQUE и защищает весь игровой канал даже при self-signed TLS. " +
+                "Без пароля доступа клиент требует проверенный системный TLS-сертификат.");
             ImGui.TextWrapped(
-                "Пароль передаётся только внутри проверенного TLS-соединения; сервер хранит PBKDF2-хэш и соль. Закрытый ключ устройства не покидает устройство. " +
-                "На другом устройстве используйте тот же аккаунт: новый ключ будет привязан после проверки пароля.");
+                "Пароль аккаунта передаётся только внутри защищённого канала; сервер хранит PBKDF2-хэш и соль. " +
+                "Закрытый ключ устройства не покидает устройство. На другом устройстве используйте тот же аккаунт.");
         }
         ImGui.End();
     }
@@ -246,20 +245,6 @@ public static class LoginMenuUi
         if (_registerAccount && (accountPassword.Length is < 10 or > 128))
             throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
 
-        string suppliedFingerprint = ServerFingerprint.ToString().Trim();
-        if (suppliedFingerprint.Length > 0)
-        {
-            try
-            {
-                _ = new ServerCertificatePinStore().TrustFromTrustedChannel(host, _port, suppliedFingerprint);
-                ServerFingerprint.SetValue(string.Empty.AsSpan());
-            }
-            catch (Exception exception) when (exception is AuthenticationException or ArgumentException or IOException)
-            {
-                throw new InvalidOperationException($"TLS-отпечаток не принят: {exception.Message}");
-            }
-        }
-
         if (_port is < 1 or > 65535)
             throw new InvalidOperationException("Порт должен быть от 1 до 65535.");
 
@@ -306,7 +291,11 @@ public static class LoginMenuUi
             using (StreamWriter input = process.StandardInput)
             {
                 string payload = JsonSerializer.Serialize(
-                    new ClientLoginCredentials(accountName, accountPassword, _registerAccount),
+                    new ClientLoginCredentials(
+                        accountName,
+                        accountPassword,
+                        _registerAccount,
+                        ServerAccessPassword.ToString()),
                     new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 input.WriteLine(payload);
                 input.Flush();
@@ -322,6 +311,7 @@ public static class LoginMenuUi
 
         RunningInstances[profile.Id] = process;
         AccountPassword.SetValue(string.Empty.AsSpan());
+        ServerAccessPassword.SetValue(string.Empty.AsSpan());
         bool wasRegistration = _registerAccount;
         _registerAccount = false;
         _status = wasRegistration
