@@ -235,6 +235,10 @@ public sealed class ShipBuilderScene
     /// <summary>Показывать ли локальный визуальный полигон в игровом режиме.</summary>
     public bool DebugArenaVisible { get; private set; } = true;
 
+    /// <summary>Тестовая площадка существует только в домашнем секторе.</summary>
+    public bool DebugArenaAvailable =>
+        _networkClient is null || _controlledSectorId == GalaxyRegistry.HomeSectorId;
+
     /// <summary>Показывать ли окно телеметрии движения.</summary>
     public bool DebugTelemetryVisible { get; private set; } = true;
 
@@ -583,7 +587,7 @@ public sealed class ShipBuilderScene
             Console.WriteLine($"Управление кораблём: {SteeringMode}.");
         }
 
-        if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
+        if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay && DebugArenaAvailable)
         {
             DebugArenaVisible = !DebugArenaVisible;
             Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
@@ -1288,7 +1292,7 @@ public sealed class ShipBuilderScene
         foreach (var structure in _structures)
             AddStructure(structure, viewProjection, items);
 
-        if (Mode == ClientGameMode.Gameplay && DebugArenaVisible)
+        if (Mode == ClientGameMode.Gameplay && DebugArenaAvailable && DebugArenaVisible)
             DebugTestArena.AppendDrawItems(viewProjection, items, DebugSpeedKilometersPerHour);
 
         if (CanUseSpatialScaleGizmo)
