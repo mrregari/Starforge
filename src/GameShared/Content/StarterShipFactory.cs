@@ -25,19 +25,30 @@ public static class StarterShipFactory
 
         int cx = ship.Core.X, cy = ship.Core.Y, cz = ship.Core.Z;
 
-        // Все блоки занимают целые ячейки. Двигатели ориентируются поворотом блока,
-        // а не дробным смещением центра под текущий центр масс.
+        // Центральный корпус занимает целые ячейки; боковые RCS и вертикальные
+        // сопла устанавливаются в заранее освобождённые сеточные позиции.
         for (int z = cz - 3; z <= cz + 3; z++)
         for (int x = cx - 1; x <= cx + 1; x++)
         {
-            bool replacedByPropulsion = Math.Abs(x - cx) == 1 && z == cz;
+            bool replacedByPropulsion = Math.Abs(x - cx) == 1
+                && (Math.Abs(z - cz) == 1 || Math.Abs(z - cz) == 2);
             if ((x, cy, z) != ship.Core && !replacedByPropulsion)
                 ship.PlaceBlockAt(x, cy, z, "block_hull");
         }
 
-        // Симметричные реакторы и оружие сохраняют центр масс на сеточном центре ядра.
+        // Симметричные реакторы удерживают центр масс в центре ядра.
         ship.PlaceBlockAt(cx, cy + 1, cz, "block_reactor");
         ship.PlaceBlockAt(cx, cy - 1, cz, "block_reactor");
+
+        // Боковые балки соединяют внешние RCS-сопла с реакторами и ядром.
+        foreach (int yOffset in new[] { -1, 1 })
+        foreach (int side in new[] { -1, 1 })
+        {
+            ship.PlaceBlockAt(cx + side, cy + yOffset, cz, "block_hull");
+            ship.PlaceBlockAt(cx + side * 2, cy + yOffset, cz, "block_hull");
+        }
+
+        // Оружие вынесено на одинаковое расстояние к носу и корме.
         ship.PlaceBlockAt(cx - 1, cy, cz - 5, "block_weapon");
         ship.PlaceBlockAt(cx + 1, cy, cz - 5, "block_weapon");
         ship.PlaceBlockAt(cx - 1, cy, cz + 5, "block_weapon");
@@ -45,7 +56,7 @@ public static class StarterShipFactory
 
         ushort engineId = ship.Registry.Get("block_engine").Id;
         ushort thrusterId = ship.Registry.Get("block_maneuvering_thruster").Id;
-        var placements = new List<SpatialBlockPlacement>(12);
+        var placements = new List<SpatialBlockPlacement>(18);
 
         // Основные двигатели на корме и реверсные двигатели на носу — симметричная пара.
         for (int x = cx - 1; x <= cx + 1; x++)
@@ -54,15 +65,28 @@ public static class StarterShipFactory
             placements.Add(CreatePlacement(engineId, x, cy, cz - 4, Vector3.UnitY, MathF.PI));
         }
 
-        // Боковая тяга расположена на одной оси с центром масс.
-        placements.Add(CreatePlacement(thrusterId, cx - 1, cy, cz, Vector3.UnitY, -MathF.PI / 2f));
-        placements.Add(CreatePlacement(thrusterId, cx + 1, cy, cz, Vector3.UnitY, MathF.PI / 2f));
+        // На каждом борту два сопла на разной высоте: суммарная линия тяги проходит
+        // через центр масс и не создаёт лишний момент рыскания.
+        foreach (int yOffset in new[] { -1, 1 })
+        {
+            placements.Add(CreatePlacement(
+                thrusterId, cx - 3, cy + yOffset, cz, Vector3.UnitY, -MathF.PI / 2f));
+            placements.Add(CreatePlacement(
+                thrusterId, cx + 3, cy + yOffset, cz, Vector3.UnitY, MathF.PI / 2f));
+        }
 
-        // Верхняя и нижняя пары вертикальных сопел также симметричны относительно центра.
-        placements.Add(CreatePlacement(thrusterId, cx - 1, cy + 1, cz, Vector3.UnitX, MathF.PI / 2f));
-        placements.Add(CreatePlacement(thrusterId, cx + 1, cy + 1, cz, Vector3.UnitX, MathF.PI / 2f));
-        placements.Add(CreatePlacement(thrusterId, cx - 1, cy - 1, cz, Vector3.UnitX, -MathF.PI / 2f));
-        placements.Add(CreatePlacement(thrusterId, cx + 1, cy - 1, cz, Vector3.UnitX, -MathF.PI / 2f));
+        // По четыре вертикальных сопла на направление: симметрия по X и Z
+        // сохраняет центр тяги на линии центра масс.
+        foreach (int xOffset in new[] { -1, 1 })
+        {
+            foreach (int zOffset in new[] { -1, 1 })
+                placements.Add(CreatePlacement(
+                    thrusterId, cx + xOffset, cy, cz + zOffset, Vector3.UnitX, MathF.PI / 2f));
+
+            foreach (int zOffset in new[] { -2, 2 })
+                placements.Add(CreatePlacement(
+                    thrusterId, cx + xOffset, cy, cz + zOffset, Vector3.UnitX, -MathF.PI / 2f));
+        }
 
         if (!ship.TryPlaceSpatialBlocks(placements, out _))
             throw new InvalidOperationException("Не удалось установить сеточные двигатели стартового корабля.");
