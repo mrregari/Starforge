@@ -4,7 +4,7 @@
 
 The collision response is authoritative and server-side. The first fixed collision world is the debug arena in the home development sector. The geometry is shared in GameShared.Debugging.DebugArenaGeometry; only primitives with IsObstacle = true become colliders. Distance gates and grid lines remain visual markers.
 
-StaticBoxCollisionSystem is registered only for GalaxyRegistry.HomeSectorId. Other sector runtimes keep their standard ECS system list.
+StaticBoxCollisionSystem is registered only for GalaxyRegistry.HomeSectorId. Other sector runtimes keep their standard ECS system list. New ships in the home development sector spawn at Y=2 m so the starter hull and its lower/offset modules begin above the debug arena floor (top surface Y=-0.55 m), rather than requiring multi-block depenetration on their first tick.
 
 ## Collision representation
 
@@ -82,4 +82,8 @@ StaticArenaCollisionTests covers:
 - movement away from a touching wall;
 - collision-system isolation to the home sector;
 - rotational sweep detects a mid-arc impact even when the start and end poses are clear, and rejects an obstacle outside the angular path;
+- rotation parallel to a separating plane does not consume the CCD iteration budget or block forward motion;
+- sub-millimetre rotational travel uses the linear-only fast path;
+- an off-center main engine still advances the ship while its thrust creates angular velocity;
+- the home-sector spawn starts clear of the debug arena floor;
 - server ECS integration: the ship cannot cross the runway end wall, the contact point rebounds, and localized voxel material is removed.

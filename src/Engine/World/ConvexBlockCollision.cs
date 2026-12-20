@@ -211,9 +211,9 @@ public static class ConvexBlockCollision
 
     /// <summary>
     /// Continuous collision detection while A both translates and rotates around a world-space pivot.
-    /// Uses conservative advancement: the separating-axis gap is a lower bound on distance, while
-    /// linear speed plus angular speed times the furthest vertex radius bounds how quickly that gap
-    /// can close. If the iteration budget is exhausted, the method reports an early conservative hit
+    /// Uses conservative advancement with per-vertex normal-projection velocity and a sinusoidal
+    /// angular-acceleration envelope to bound when the active separating plane can close.
+    /// If the iteration budget is exhausted, the method reports an early conservative hit
     /// rather than allowing a fast rotating hull to tunnel through an obstacle.
     /// </summary>
     public static bool TrySweepRotational(
@@ -267,8 +267,9 @@ public static class ConvexBlockCollision
                 out normal, out _, tolerance: 0f))
             return true;
 
-        float maximumPointSpeed = linearSpeed + rotationalTravelBound;
-        if (!float.IsFinite(maximumPointSpeed) || maximumPointSpeed <= 1e-8f)
+        // Reject values whose combined surface-speed bound would overflow. The actual
+        // advancement below uses the tighter normal-projection bound for each vertex.
+        if (!float.IsFinite(linearSpeed + rotationalTravelBound))
             return false;
 
         float time = 0f;
