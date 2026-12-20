@@ -190,21 +190,32 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.EntityDelta
                 && (
                     message.RemoteShipDeltas?.Any(delta =>
-                        delta.EntityId == secondShipId && delta.BlockChanges.Length > 0) == true
+                        delta.EntityId == secondShipId
+                        && (delta.BlockChanges.Length > 0
+                            || delta.SpatialBlockChanges.Length > 0
+                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
                     || message.RemoteShips?.Any(snapshot =>
                         snapshot.EntityId == secondShipId
-                        && !snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)) == true),
+                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
+                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
             NetworkTimeout);
 
         if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
         {
-            Assert.NotEmpty(targetDelta.BlockChanges);
+            Assert.True(
+                targetDelta.BlockChanges.Length > 0
+                || targetDelta.SpatialBlockChanges.Length > 0
+                || targetDelta.RemovedSpatialBlockIds.Length > 0);
         }
         else
         {
             RemoteShipState updatedTarget =
                 Assert.Single(remoteDamage.RemoteShips!.Where(snapshot => snapshot.EntityId == secondShipId));
-            Assert.NotEqual(baselineTarget.Blocks, updatedTarget.Blocks);
+            bool legacyGeometryChanged =
+                !updatedTarget.Blocks.SequenceEqual(baselineTarget.Blocks);
+            bool spatialGeometryChanged =
+                !(updatedTarget.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []);
+            Assert.True(legacyGeometryChanged || spatialGeometryChanged);
         }
 
         // Владелец корабля получает WorldDelta для своей локальной геометрии, а не только удалённый snapshot.
