@@ -50,9 +50,25 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         List<CollisionBody> bodies = GatherBodies(entities);
         LastBodyCount = bodies.Count;
 
-        // Стабильный порядок пар нужен для повторяемости server-authoritative simulation.
-        bodies.Sort(static (first, second) => first.Entity.Id.CompareTo(second.Entity.Id));
+        // Canonical spatial order makes the solver independent of EntityManager
+        // enumeration and entity creation order for the same physical scene.
+        bodies.Sort(static (first, second) =>
+        {
+            int comparison = first.Transform.Position.X.CompareTo(second.Transform.Position.X);
+            if (comparison != 0) return comparison;
+            comparison = first.Transform.Position.Y.CompareTo(second.Transform.Position.Y);
+            if (comparison != 0) return comparison;
+            comparison = first.Transform.Position.Z.CompareTo(second.Transform.Position.Z);
+            return comparison != 0
+                ? comparison
+                : first.Entity.Id.CompareTo(second.Entity.Id);
+        });
 
+        // First discover the complete set of potentially relevant pairs. Do not
+        // mutate velocities while this list is being built: all discrete contacts
+        // must see the same pre-solve state.
+        var sweptContacts = new List<BodyContact>();
+        var resolvedSweptPairs = new HashSet<(long FirstId, long SecondId)>();
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
@@ -63,34 +79,226 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     continue;
 
                 LastBroadphasePairCount++;
-                if (!TryFindContact(first, second, out CollisionContact contact))
+                if (!TryFindContact(first, second, out CollisionContact contact)
+                    || !contact.IsSwept)
+                {
                     continue;
+                }
 
-                if (contact.IsSwept)
-                {
-                    ResolveSweptContact(first, second, contact, deltaSeconds);
-                    LastSweptContactCount++;
-                }
-                else
-                {
-                    ResolveContact(first, second, contact);
-                }
-                // Контакт меняет траекторию тел внутри текущего шага. Старую линейную
-                // траекторию больше нельзя использовать для CCD с третьим кораблём.
-                first.InvalidateMotionHistory();
-                second.InvalidateMotionHistory();
-                // Обновляем broadphase перед следующей парой.
-                first.Refresh();
-                second.Refresh();
-                LastResolvedContactCount++;
-                LastFirstEntityId = first.Entity.Id;
-                LastSecondEntityId = second.Entity.Id;
-                LastContactPoint = contact.Point;
-                LastContactNormal = contact.Normal;
-                LastResolvedManifoldPointCount = contact.Points.Length;
-                LastPenetration = contact.Penetration;
+                sweptContacts.Add(new BodyContact(first, second, contact));
             }
         }
+
+        // CCD contacts are advanced to their time of impact in chronological order.
+        // A body whose path has already been changed by an earlier impact cannot
+        // safely reuse its original sweep history for another pair.
+        foreach (BodyContact pair in sweptContacts
+                     .OrderBy(item => item.Contact.TimeOfImpact)
+                     .ThenBy(item => item.First.Transform.Position.X)
+                     .ThenBy(item => item.Second.Transform.Position.X))
+        {
+            if (!pair.First.CanUseStepHistory || !pair.Second.CanUseStepHistory)
+                continue;
+
+            if (!TryFindSweptContact(pair.First, pair.Second, out CollisionContact refreshedContact))
+                continue;
+
+            ResolveSweptContact(pair.First, pair.Second, refreshedContact, deltaSeconds);
+            pair.First.InvalidateMotionHistory();
+            pair.Second.InvalidateMotionHistory();
+            pair.First.Refresh();
+            pair.Second.Refresh();
+
+            LastSweptContactCount++;
+            resolvedSweptPairs.Add((pair.First.Entity.Id, pair.Second.Entity.Id));
+            RecordResolvedContact(pair.First, pair.Second, refreshedContact);
+        }
+
+        // Rebuild every discrete manifold after CCD has finished changing poses.
+        // The resulting constraints are solved as one island instead of resolving
+        // each ship pair immediately during broadphase traversal.
+        var discreteContacts = new List<BodyContact>();
+        for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
+        {
+            CollisionBody first = bodies[firstIndex];
+            for (int secondIndex = firstIndex + 1; secondIndex < bodies.Count; secondIndex++)
+            {
+                CollisionBody second = bodies[secondIndex];
+                if (resolvedSweptPairs.Contains((first.Entity.Id, second.Entity.Id))
+                    || !first.Bounds.Overlaps(second.Bounds))
+                {
+                    continue;
+                }
+
+                if (!TryFindContact(first, second, out CollisionContact contact)
+                    || contact.IsSwept)
+                {
+                    continue;
+                }
+
+                discreteContacts.Add(new BodyContact(first, second, contact));
+            }
+        }
+
+        SolveContactBatch(discreteContacts);
+    }
+
+    private void SolveContactBatch(IReadOnlyList<BodyContact> contacts)
+    {
+        if (contacts.Count == 0)
+            return;
+
+        var constraints = new List<ContactConstraintPoint>();
+        foreach (BodyContact pair in contacts)
+        {
+            Vector3 firstCenterOfMass = GetWorldCenterOfMass(pair.First);
+            Vector3 secondCenterOfMass = GetWorldCenterOfMass(pair.Second);
+            Vector3 normal = pair.Contact.Normal;
+
+            foreach (Vector3 point in pair.Contact.Points)
+            {
+                Vector3 firstArm = point - firstCenterOfMass;
+                Vector3 secondArm = point - secondCenterOfMass;
+                Vector3 relativeVelocity =
+                    GetContactVelocity(pair.First.Physics, firstArm)
+                    - GetContactVelocity(pair.Second.Physics, secondArm);
+                float normalSpeed = Vector3.Dot(relativeVelocity, normal);
+                float restitutionTarget = float.IsFinite(normalSpeed)
+                    && normalSpeed < -MinimumClosingSpeed
+                    ? -Restitution * normalSpeed
+                    : 0f;
+
+                constraints.Add(new ContactConstraintPoint(
+                    pair.First, pair.Second, normal, firstArm, secondArm, restitutionTarget));
+            }
+        }
+
+        // This is one global sequential-impulse pass: every iteration visits every
+        // contact point in the island, and impulses from one pair are visible to
+        // constraints involving the same ship later in the same iteration.
+        for (int iteration = 0; iteration < ManifoldSolverIterations; iteration++)
+        {
+            foreach (ContactConstraintPoint point in constraints)
+            {
+                Vector3 relativeVelocity =
+                    GetContactVelocity(point.First.Physics, point.FirstArm)
+                    - GetContactVelocity(point.Second.Physics, point.SecondArm);
+                float normalSpeed = Vector3.Dot(relativeVelocity, point.Normal);
+
+                float inverseNormalMass =
+                    GetInverseEffectiveMass(point.First, point.FirstArm, point.Normal)
+                    + GetInverseEffectiveMass(point.Second, point.SecondArm, point.Normal);
+                if (!float.IsFinite(inverseNormalMass) || inverseNormalMass <= 1e-8f)
+                {
+                    inverseNormalMass = 1f / point.First.Mass + 1f / point.Second.Mass;
+                }
+
+                float impulseDelta = (
+                    point.RestitutionTarget - normalSpeed) / inverseNormalMass;
+                float previousNormalImpulse = point.AccumulatedNormalImpulse;
+                point.AccumulatedNormalImpulse = MathF.Max(0f, previousNormalImpulse + impulseDelta);
+                impulseDelta = point.AccumulatedNormalImpulse - previousNormalImpulse;
+
+                if (MathF.Abs(impulseDelta) > 1e-7f)
+                {
+                    Vector3 impulse = point.Normal * impulseDelta;
+                    ApplyImpulse(point.First, point.FirstArm, impulse);
+                    ApplyImpulse(point.Second, point.SecondArm, -impulse);
+                }
+
+                relativeVelocity =
+                    GetContactVelocity(point.First.Physics, point.FirstArm)
+                    - GetContactVelocity(point.Second.Physics, point.SecondArm);
+                Vector3 tangentVelocity =
+                    relativeVelocity - point.Normal * Vector3.Dot(relativeVelocity, point.Normal);
+                float tangentSpeed = tangentVelocity.Length();
+                if (!float.IsFinite(tangentSpeed) || tangentSpeed <= 1e-4f
+                    || point.AccumulatedNormalImpulse <= 0f)
+                {
+                    continue;
+                }
+
+                Vector3 tangent = tangentVelocity / tangentSpeed;
+                float inverseTangentMass =
+                    GetInverseEffectiveMass(point.First, point.FirstArm, tangent)
+                    + GetInverseEffectiveMass(point.Second, point.SecondArm, tangent);
+                if (!float.IsFinite(inverseTangentMass) || inverseTangentMass <= 1e-8f)
+                    continue;
+
+                Vector3 previousTangentImpulse = point.AccumulatedTangentImpulse;
+                Vector3 candidateTangentImpulse =
+                    previousTangentImpulse - tangent * (tangentSpeed / inverseTangentMass);
+                float maximumFrictionImpulse = Friction * point.AccumulatedNormalImpulse;
+                float candidateLength = candidateTangentImpulse.Length();
+                if (candidateLength > maximumFrictionImpulse && candidateLength > 1e-8f)
+                {
+                    candidateTangentImpulse *= maximumFrictionImpulse / candidateLength;
+                }
+
+                Vector3 tangentImpulseDelta =
+                    candidateTangentImpulse - previousTangentImpulse;
+                point.AccumulatedTangentImpulse = candidateTangentImpulse;
+                if (tangentImpulseDelta.LengthSquared() <= 1e-14f)
+                    continue;
+
+                ApplyImpulse(point.First, point.FirstArm, tangentImpulseDelta);
+                ApplyImpulse(point.Second, point.SecondArm, -tangentImpulseDelta);
+            }
+        }
+
+        LastNormalImpulse += constraints.Sum(point => point.AccumulatedNormalImpulse);
+
+        // Accumulate positional correction per body and apply it once. This avoids
+        // moving a middle ship repeatedly as each pair is visited.
+        var positionCorrections = new Dictionary<CollisionBody, Vector3>();
+        foreach (BodyContact pair in contacts)
+        {
+            float correctionDepth = MathF.Max(pair.Contact.Penetration - PositionSlop, 0f);
+            float inverseFirstMass = 1f / pair.First.Mass;
+            float inverseSecondMass = 1f / pair.Second.Mass;
+            float inverseMassSum = inverseFirstMass + inverseSecondMass;
+            if (correctionDepth <= 0f || inverseMassSum <= 1e-8f)
+                continue;
+
+            float correctionMagnitude =
+                correctionDepth * PositionCorrectionPercent / inverseMassSum;
+            AccumulateCorrection(
+                pair.First,
+                pair.Contact.Normal * (correctionMagnitude * inverseFirstMass));
+            AccumulateCorrection(
+                pair.Second,
+                -pair.Contact.Normal * (correctionMagnitude * inverseSecondMass));
+        }
+
+        foreach ((CollisionBody body, Vector3 correction) in positionCorrections)
+        {
+            body.Transform.Position += correction;
+            body.InvalidateMotionHistory();
+            body.Refresh();
+        }
+
+        foreach (BodyContact pair in contacts)
+            RecordResolvedContact(pair.First, pair.Second, pair.Contact);
+
+        void AccumulateCorrection(CollisionBody body, Vector3 correction)
+        {
+            positionCorrections.TryGetValue(body, out Vector3 current);
+            positionCorrections[body] = current + correction;
+        }
+    }
+
+    private void RecordResolvedContact(
+        CollisionBody first,
+        CollisionBody second,
+        CollisionContact contact)
+    {
+        LastResolvedContactCount++;
+        LastFirstEntityId = first.Entity.Id;
+        LastSecondEntityId = second.Entity.Id;
+        LastContactPoint = contact.Point;
+        LastContactNormal = contact.Normal;
+        LastResolvedManifoldPointCount = contact.Points.Length;
+        LastPenetration = contact.Penetration;
     }
 
     private List<CollisionBody> GatherBodies(EntityManager entities)
@@ -586,7 +794,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             }
         }
 
-        LastNormalImpulse = normalImpulses.Sum();
+        LastNormalImpulse += normalImpulses.Sum();
 
         // Correct penetration once per manifold, not once per point, so a four-point
         // face contact does not multiply the positional correction by four.
@@ -816,6 +1024,29 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 Vector3.Max(startPosition, endPosition) + expansion,
                 true);
         }
+    }
+
+    private readonly record struct BodyContact(
+        CollisionBody First,
+        CollisionBody Second,
+        CollisionContact Contact);
+
+    private sealed class ContactConstraintPoint(
+        CollisionBody first,
+        CollisionBody second,
+        Vector3 normal,
+        Vector3 firstArm,
+        Vector3 secondArm,
+        float restitutionTarget)
+    {
+        public CollisionBody First { get; } = first;
+        public CollisionBody Second { get; } = second;
+        public Vector3 Normal { get; } = normal;
+        public Vector3 FirstArm { get; } = firstArm;
+        public Vector3 SecondArm { get; } = secondArm;
+        public float RestitutionTarget { get; } = restitutionTarget;
+        public float AccumulatedNormalImpulse { get; set; }
+        public Vector3 AccumulatedTangentImpulse { get; set; }
     }
 
     private readonly record struct LocalBlockCollider(
