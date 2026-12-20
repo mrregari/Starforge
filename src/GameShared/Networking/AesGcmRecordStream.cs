@@ -174,8 +174,8 @@ public sealed class AesGcmRecordStream : Stream
         byte[] nonce = CreateNonce(_readDirection, ++_readSequence);
         try
         {
-            await ReadExactlyAsync(ciphertext, cancellationToken).ConfigureAwait(false);
-            await ReadExactlyAsync(tag, cancellationToken).ConfigureAwait(false);
+            await ReadExactlyFromInnerAsync(ciphertext, cancellationToken).ConfigureAwait(false);
+            await ReadExactlyFromInnerAsync(tag, cancellationToken).ConfigureAwait(false);
             _aes.Decrypt(nonce, ciphertext, tag, plaintext, header);
             _pendingPlaintext = plaintext;
             _pendingOffset = 0;
@@ -212,7 +212,7 @@ public sealed class AesGcmRecordStream : Stream
         return total;
     }
 
-    private async ValueTask ReadExactlyAsync(Memory<byte> destination, CancellationToken cancellationToken)
+    private async ValueTask ReadExactlyFromInnerAsync(Memory<byte> destination, CancellationToken cancellationToken)
     {
         int read = await ReadAtLeastAsync(destination, allowCleanEnd: false, cancellationToken).ConfigureAwait(false);
         if (read != destination.Length)

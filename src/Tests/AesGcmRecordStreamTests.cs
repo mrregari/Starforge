@@ -58,7 +58,7 @@ public sealed class AesGcmRecordStreamTests
             packet[^1] ^= 0x40;
             using var incoming = new MemoryStream(packet);
             await using var reader = new AesGcmRecordStream(incoming, key, isServer: true, leaveOpen: true);
-            await Assert.ThrowsAsync<CryptographicException>(async () =>
+            await Assert.ThrowsAsync<AuthenticationTagMismatchException>(async () =>
             {
                 _ = await reader.ReadAsync(new byte[64]);
             });
