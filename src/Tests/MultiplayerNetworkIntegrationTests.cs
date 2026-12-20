@@ -944,6 +944,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                     // Sector travel is frozen. The server must reject the request without
                     // moving or deleting the published ship; reconnect below must restore
                     // the same ship to Home Sector for access to the test arena.
+                    int loadedSectorCountBeforeDisabledTransition = server.LoadedSectorRuntimeCount;
                     await first.SendAsync(new ClientSectorTransition(
                         NetworkMessageTypes.ChangeSector,
                         RequestId: 902,
@@ -955,7 +956,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkTimeout);
                     Assert.False(transferResult.Accepted);
                     Assert.Contains("отключены", transferResult.Message, StringComparison.OrdinalIgnoreCase);
-                    Assert.Equal(1, server.LoadedSectorRuntimeCount);
+                    Assert.Equal(loadedSectorCountBeforeDisabledTransition, server.LoadedSectorRuntimeCount);
                     Assert.Equal(1, server.ActiveSectorRuntimeCount);
                 }
                 finally
