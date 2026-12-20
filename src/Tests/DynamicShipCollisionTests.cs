@@ -14,8 +14,8 @@ public sealed class DynamicShipCollisionTests
     {
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
-        Entity first = CreateShip(entities, content, new Vector3(-2.5f, 0f, 0f));
-        Entity second = CreateShip(entities, content, new Vector3(2.5f, 0f, 0f));
+        Entity first = CreateShip(entities, content, new Vector3(-3.4f, 0f, 0f));
+        Entity second = CreateShip(entities, content, new Vector3(3.4f, 0f, 0f));
 
         PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
         PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
@@ -43,15 +43,19 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(1, collision.LastBroadphasePairCount);
         Assert.True(collision.LastNarrowphaseTestCount > 0);
         Assert.Equal(1, collision.LastResolvedContactCount);
-        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.True(
+            collision.LastNormalImpulse > 0f,
+            $"No normal impulse: normal={collision.LastContactNormal}, " +
+            $"firstVelocity={firstPhysics.LinearVelocity}, secondVelocity={secondPhysics.LinearVelocity}, " +
+            $"point={collision.LastContactPoint}, penetration={collision.LastPenetration}.");
         Assert.True(firstPhysics.LinearVelocity.X < 3f);
         Assert.True(secondPhysics.LinearVelocity.X > -3f);
         Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.02f);
 
         TransformComponent firstTransform = first.GetComponent<TransformComponent>();
         TransformComponent secondTransform = second.GetComponent<TransformComponent>();
-        Assert.True(firstTransform.Position.X < -2.5f);
-        Assert.True(secondTransform.Position.X > 2.5f);
+        Assert.True(firstTransform.Position.X < -3.4f);
+        Assert.True(secondTransform.Position.X > 3.4f);
     }
 
     [Fact]
