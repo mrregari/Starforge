@@ -1,4 +1,5 @@
-﻿// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
+using System.Text.Json;
+// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
 // Инициализация Vulkan, swapchain, шейдеры и цикл кадра построены по BRUTAL/samples/Demo/DemoVulkan.cs.
 // Логика мира и камеры лежит в Engine и Scene/ShipBuilderScene.cs, ввод в Input/InputState.cs.
 // Окно можно менять по размеру; swapchain и зависимые ресурсы пересоздаются при изменении framebuffer.
@@ -189,6 +190,7 @@ static unsafe void Run(string[] args)
         string? host = null;
         int port = 7777;
         Guid? profileId = null;
+        bool authFromStdin = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -214,9 +216,15 @@ static unsafe void Run(string[] args)
                     profileId = parsedProfileId;
                     break;
 
+                case "--auth-stdin":
+                    if (authFromStdin)
+                        throw new ArgumentException("Параметр --auth-stdin можно указать только один раз.");
+                    authFromStdin = true;
+                    break;
+
                 default:
                     throw new ArgumentException(
-                        "Неизвестный параметр. Использование: Starforge.Client --connect <host> [port] [--profile <guid>]");
+                        "Использование: Starforge.Client --connect <host> [port] --profile <guid> --auth-stdin");
             }
         }
 
@@ -228,17 +236,41 @@ static unsafe void Run(string[] args)
                 ?? throw new ArgumentException("Указанный локальный профиль не найден.")
             : profileStore.GetOrCreatePrimaryProfile();
 
-        string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
-        Console.WriteLine($"Вход в профиль «{profile.Name}» ({profile.Id:D}).");
+        try
+        {
+            if (!authFromStdin)
+                throw new ArgumentException("Для сетевого входа требуется защищённый канал учётных данных --auth-stdin.");
 
-        // Сервер получает открытый ключ и проверяет владение локальным закрытым ключом
-        // одноразовым challenge-response. Сам закрытый ключ никогда не передаётся.
-        networkClient = TcpGameClient.ConnectAsync(
-            host,
-            port,
-            content.Hash,
-            playerKeyPath: playerKeyPath)
-            .GetAwaiter().GetResult();
+            string? credentialLine = Console.In.ReadLine();
+            if (string.IsNullOrWhiteSpace(credentialLine) || credentialLine.Length > 4096)
+                throw new InvalidOperationException("Лаунчер не передал данные учётной записи.");
+
+            ClientLoginCredentials credentials = JsonSerializer.Deserialize<ClientLoginCredentials>(
+                credentialLine,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                ?? throw new InvalidDataException("Лаунчер передал некорректные данные учётной записи.");
+
+            string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
+
+            // Сначала проверяется TLS pin/сертификат, затем сервер проверяет логин и пароль
+            // и отдельно доказывает владение закрытым ключом выбранного устройства.
+            networkClient = TcpGameClient.ConnectAsync(
+                host,
+                port,
+                content.Hash,
+                playerKeyPath: playerKeyPath,
+                userName: credentials.UserName,
+                password: credentials.Password,
+                registerAccount: credentials.RegisterAccount)
+                .GetAwaiter().GetResult();
+
+            Console.WriteLine($"Авторизация успешна: {credentials.UserName}.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
+            throw;
+        }
     }
 
     using var activeConnection = networkClient;

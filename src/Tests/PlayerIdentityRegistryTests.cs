@@ -121,6 +121,74 @@ public sealed class PlayerIdentityRegistryTests
     }
 
     [Fact]
+    public void DifferentDeviceKeys_CanBeLinkedToOneAccountPlayerId()
+    {
+        string directory = CreateTemporaryDirectory();
+        using ECDsa firstDevice = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondDevice = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] firstPublicKey = firstDevice.ExportSubjectPublicKeyInfo();
+        byte[] secondPublicKey = secondDevice.ExportSubjectPublicKeyInfo();
+        Guid accountPlayerId = Guid.NewGuid();
+        try
+        {
+            using (var registry = new TestRegistry(Path.Combine(directory, "players.json")))
+            {
+                PlayerAuthenticationChallenge first = registry.Value.BeginChallenge(firstPublicKey);
+                PlayerIdentity firstIdentity = registry.Value.CompleteChallenge(
+                    first.ChallengeId, Sign(firstDevice, first), accountPlayerId);
+                PlayerAuthenticationChallenge second = registry.Value.BeginChallenge(secondPublicKey);
+                PlayerIdentity secondIdentity = registry.Value.CompleteChallenge(
+                    second.ChallengeId, Sign(secondDevice, second), accountPlayerId);
+
+                Assert.Equal(accountPlayerId, firstIdentity.PlayerId);
+                Assert.Equal(firstIdentity.PlayerId, secondIdentity.PlayerId);
+                Assert.True(registry.Value.TryGetPlayerId(firstPublicKey, out Guid firstStored));
+                Assert.True(registry.Value.TryGetPlayerId(secondPublicKey, out Guid secondStored));
+                Assert.Equal(accountPlayerId, firstStored);
+                Assert.Equal(accountPlayerId, secondStored);
+            }
+
+            using var restarted = new TestRegistry(Path.Combine(directory, "players.json"));
+            Assert.True(restarted.Value.TryGetPlayerId(firstPublicKey, out Guid restoredFirst));
+            Assert.True(restarted.Value.TryGetPlayerId(secondPublicKey, out Guid restoredSecond));
+            Assert.Equal(accountPlayerId, restoredFirst);
+            Assert.Equal(accountPlayerId, restoredSecond);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(firstPublicKey);
+            CryptographicOperations.ZeroMemory(secondPublicKey);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExistingDeviceKey_CannotBeRelinkedToAnotherAccount()
+    {
+        string directory = CreateTemporaryDirectory();
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] publicKey = key.ExportSubjectPublicKeyInfo();
+        try
+        {
+            using var registry = new TestRegistry(Path.Combine(directory, "players.json"));
+            PlayerAuthenticationChallenge first = registry.Value.BeginChallenge(publicKey);
+            Guid originalPlayerId = Guid.NewGuid();
+            registry.Value.CompleteChallenge(first.ChallengeId, Sign(key, first), originalPlayerId);
+
+            PlayerAuthenticationChallenge second = registry.Value.BeginChallenge(publicKey);
+            Assert.Throws<CryptographicException>(() =>
+                registry.Value.CompleteChallenge(second.ChallengeId, Sign(key, second), Guid.NewGuid()));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKey);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RepeatedValidRegistration_ReturnsSamePlayerId()
     {
         string directory = CreateTemporaryDirectory();

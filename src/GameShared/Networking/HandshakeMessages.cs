@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 28;
+    public const int Version = 29;
 }
 
 public static class NetworkMessageTypes
@@ -104,7 +104,14 @@ public sealed record ClientDeveloperCommand(string Type, long RequestId, string 
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
-public sealed record ClientHandshake(int ProtocolVersion, string ContentHash, string PublicKey);
+/// <summary>Первое сообщение после TLS: открытый ключ устройства и учётные данные игрока.</summary>
+public sealed record ClientHandshake(
+    int ProtocolVersion,
+    string ContentHash,
+    string PublicKey,
+    string UserName,
+    string Password,
+    bool RegisterAccount);
 
 /// <summary>Одноразовый запрос сервера доказать владение закрытым ключом.</summary>
 public sealed record ServerAuthenticationChallenge(string Type, Guid ChallengeId, string Nonce);

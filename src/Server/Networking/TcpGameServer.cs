@@ -35,6 +35,7 @@ public sealed class TcpGameServer(
     Func<BlockStructure> createSandbox,
     GalaxyRegistry galaxyRegistry,
     PlayerIdentityRegistry identityRegistry,
+    PlayerAccountRegistry accountRegistry,
     FileSectorSnapshotStore? snapshotStore = null,
     X509Certificate2? tlsCertificate = null,
     FileBuilderRoomStore? builderRoomStore = null,
@@ -66,6 +67,7 @@ public sealed class TcpGameServer(
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
+    private readonly PlayerAccountRegistry _accounts = accountRegistry ?? throw new ArgumentNullException(nameof(accountRegistry));
     private readonly HashSet<Guid> _developerPlayerIds = developerPlayerIds is null
         ? new HashSet<Guid>()
         : new HashSet<Guid>(developerPlayerIds);
@@ -405,11 +407,29 @@ public sealed class TcpGameServer(
             {
                 if (request.PublicKey.Length > 1024)
                     throw new CryptographicException("Публичный ключ слишком велик.");
+                if (string.IsNullOrWhiteSpace(request.UserName) || request.UserName.Length > 64
+                    || request.Password is null || request.Password.Length > 512)
+                    throw new CryptographicException("Не переданы корректные учётные данные.");
+
+                // В режиме входа проверяем пароль до challenge. Для регистрации пока не
+                // резервируем имя или PlayerId: открытый ключ ещё не доказал владение.
+                PlayerAccount? account = request.RegisterAccount
+                    ? null
+                    : _accounts.Authenticate(request.UserName, request.Password)
+                        ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
+
                 byte[] publicKey = Convert.FromBase64String(request.PublicKey);
                 try
                 {
                     if (publicKey.Length > 512)
                         throw new CryptographicException("Публичный ключ слишком велик.");
+
+                    if (!request.RegisterAccount
+                        && _identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
+                        && boundPlayerId != account!.PlayerId)
+                    {
+                        throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
+                    }
 
                     PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
                     pendingChallengeId = challenge.ChallengeId;
@@ -438,8 +458,28 @@ public sealed class TcpGameServer(
                 byte[] signature = Convert.FromBase64String(proof.Signature);
                 try
                 {
-                    identity = _identities.CompleteChallenge(proof.ChallengeId, signature);
-                    pendingChallengeId = Guid.Empty;
+                    if (request.RegisterAccount)
+                    {
+                        // Фабрика PlayerId вызывается только после проверки подписи, под
+                        // блокировкой реестра аккаунтов. Дубликат имени не может привязать
+                        // присланный ключ к старой игровой личности.
+                        account = _accounts.Register(request.UserName, request.Password, () =>
+                        {
+                            PlayerIdentity registeredIdentity =
+                                _identities.CompleteChallenge(proof.ChallengeId, signature);
+                            pendingChallengeId = Guid.Empty;
+                            return registeredIdentity.PlayerId;
+                        });
+                        identity = new PlayerIdentity(account.PlayerId);
+                    }
+                    else
+                    {
+                        identity = _identities.CompleteChallenge(
+                            proof.ChallengeId,
+                            signature,
+                            account!.PlayerId);
+                        pendingChallengeId = Guid.Empty;
+                    }
                 }
                 finally
                 {
@@ -447,11 +487,14 @@ public sealed class TcpGameServer(
                 }
             }
             catch (Exception exception) when (
-                exception is CryptographicException or FormatException or InvalidOperationException or JsonException
+                exception is CryptographicException or FormatException or ArgumentException
+                    or InvalidOperationException or JsonException
                 || (exception is OperationCanceledException && !serverToken.IsCancellationRequested))
             {
                 RecordAuthenticationFailure(remoteAddress);
-                string rejection = "Аутентификация не пройдена.";
+                string rejection = exception is ArgumentException or InvalidOperationException
+                    ? exception.Message
+                    : "Аутентификация не пройдена.";
                 var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
                 Console.WriteLine($"Отклонена аутентификация {remote}: {exception.Message}");

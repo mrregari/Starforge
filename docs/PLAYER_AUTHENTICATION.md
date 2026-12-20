@@ -57,3 +57,27 @@ This completes network authentication integration, but not the full account-secu
 ## Operational notes
 
 The public-key registry is identity metadata, not a password database. Back it up with the world data and protect it from modification. Losing the registry means previously saved PlayerId ownership cannot be reliably mapped back to client keys. Key recovery/rotation and account recovery require a deliberate future policy; do not silently create a new identity when a known key is lost.
+
+
+## Server account login and authorization (protocol v29)
+
+Every client launch selects two distinct things:
+
+- a **local device profile**, which holds an ECDSA P-256 private key and is never sent to the server;
+- a **server account**, authenticated by a username and password.
+
+The launcher sends the username/password to the child client through a one-time redirected standard-input pipe. Credentials are not placed in process arguments or environment variables. The child first validates the server TLS certificate/pin; only then are credentials included in the encrypted TLS handshake. The server never accepts account credentials over plaintext TCP.
+
+New accounts require usernames of 3–24 ASCII letters/digits/period/dash/underscore and passwords of 10–128 characters. The server stores PBKDF2-HMAC-SHA256 verifiers with per-account random salts (600,000 iterations), never plaintext passwords. Authentication failures use a generic message, are rate-limited per source IP, and do not create a player session.
+
+After account authentication, the server issues the existing one-time 256-bit ECDSA challenge. The client must prove possession of its device private key. The server links that public key to the account's stable PlayerId only after valid proof. Multiple devices can be linked to the same account by signing in with the account password and proving possession of each device key. One account still permits only one active game session at a time.
+
+For existing installations, registering an account using a previously registered local device key preserves that key's existing PlayerId and therefore preserves Builder/ship ownership. The identity registry now supports several public keys referencing the same PlayerId. The account registry is stored separately at `players/accounts.json`; both registries must be backed up with world data.
+
+This is password-based account login plus device-key possession, not a full commercial account service. Email recovery, password reset, MFA, account deletion, and administrative moderation tools are not yet implemented. Use a unique password for the server and keep the account registry backed up.
+
+
+For the graphical launcher, the optional TLS fingerprint field allows first-time self-signed trust and planned certificate rotation without prompting through the child process console. Paste the SHA-256 fingerprint shown by the server console only after comparing it through an independent trusted channel. The launcher stores that exact pin for the selected host and port; it does not fetch or blindly trust a certificate fingerprint.
+
+
+Account registration is committed only after the client proves possession of its ECDSA device key. The server checks username availability before completing the challenge, so an unauthenticated public key cannot reserve a legacy PlayerId or block a valid account registration.

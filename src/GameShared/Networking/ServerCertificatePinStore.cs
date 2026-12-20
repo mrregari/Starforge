@@ -52,6 +52,37 @@ public sealed class ServerCertificatePinStore
     }
 
     /// <summary>
+    /// Сохраняет отпечаток, который пользователь уже сверил с консолью сервера
+    /// через независимый доверенный канал. Не вызывается автоматически при TLS handshake.
+    /// </summary>
+    public string TrustFromTrustedChannel(string host, int port, string expectedSha256)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+
+        string normalizedHost = NormalizeHost(host);
+        string normalizedPin = NormalizePin(expectedSha256)
+            ?? throw new AuthenticationException("Введите корректный SHA-256 отпечаток сертификата сервера.");
+
+        lock (_sync)
+        {
+            List<PinEntry> entries = LoadEntries();
+            int existingIndex = entries.FindIndex(entry =>
+                string.Equals(entry.Host, normalizedHost, StringComparison.Ordinal)
+                && entry.Port == port);
+            var replacement = new PinEntry(normalizedHost, port, normalizedPin);
+            if (existingIndex >= 0)
+                entries[existingIndex] = replacement;
+            else
+                entries.Add(replacement);
+
+            SaveEntries(entries);
+            return normalizedPin;
+        }
+    }
+
+    /// <summary>
     /// Возвращает сохранённый pin. При первом подключении или смене сертификата требует
     /// ввести показанный отпечаток после сверки с серверной консолью.
     /// </summary>

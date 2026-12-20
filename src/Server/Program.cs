@@ -51,7 +51,10 @@ else
 string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
     ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
 var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
-Console.WriteLine($"Реестр PlayerId: {identityRegistryPath}");
+string accountRegistryPath = Path.Combine(dataDirectory, "players", "accounts.json");
+var accountRegistry = new PlayerAccountRegistry(accountRegistryPath);
+Console.WriteLine($"Реестр ключей устройств: {identityRegistryPath}");
+Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
 
 IReadOnlySet<Guid> developerPlayerIds;
 try
@@ -114,6 +117,7 @@ var networkServer = new TcpGameServer(
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
     identityRegistry,
+    accountRegistry,
     snapshotStore,
     tlsCertificateProvider.CurrentCertificate,
     builderRoomStore,

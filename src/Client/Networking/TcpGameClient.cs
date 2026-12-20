@@ -61,8 +61,16 @@ public sealed class TcpGameClient : IDisposable
         int port,
         string contentHash,
         string? serverCertificateSha256 = null,
-        string? playerKeyPath = null)
+        string? playerKeyPath = null,
+        string? userName = null,
+        string? password = null,
+        bool registerAccount = false)
     {
+        if (string.IsNullOrWhiteSpace(userName))
+            throw new ArgumentException("Для подключения требуется имя учётной записи.", nameof(userName));
+        if (string.IsNullOrEmpty(password))
+            throw new ArgumentException("Для подключения требуется пароль учётной записи.", nameof(password));
+
         var client = new TcpClient { NoDelay = true };
         BoundedLineReader? reader = null;
         StreamWriter? writer = null;
@@ -124,7 +132,10 @@ public sealed class TcpGameClient : IDisposable
             var request = new ClientHandshake(
                 NetworkProtocol.Version,
                 contentHash,
-                Convert.ToBase64String(publicKey));
+                Convert.ToBase64String(publicKey),
+                userName,
+                password,
+                registerAccount);
             CryptographicOperations.ZeroMemory(publicKey);
             await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 

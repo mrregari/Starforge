@@ -1,9 +1,13 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Authentication;
+using System.Text.Json;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
+using GameShared.Networking;
 
 namespace Starforge.Client;
 
@@ -15,21 +19,35 @@ public static class LoginMenuUi
 {
     private static readonly PlayerProfileStore Profiles = new();
     private static readonly ImInputString Host = new(256, "127.0.0.1"u8);
+    private static readonly ImInputString AccountName = new(128, ""u8);
+    private static readonly ImInputString AccountPassword = new(512, ""u8);
+    private static readonly ImInputString ServerFingerprint = new(192, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
     private static readonly Dictionary<Guid, Process> RunningInstances = [];
+    private static readonly ConcurrentQueue<string> ClientAuthStatusMessages = new();
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
     private static readonly byte[] HostHint = "127.0.0.1 или game.example.net\0"u8.ToArray();
-    private static readonly byte[] ProfileNameLabel = "ИМЯ НОВОГО ПРОФИЛЯ\0"u8.ToArray();
+    private static readonly byte[] AccountNameLabel = "ИМЯ АККАУНТА\0"u8.ToArray();
+    private static readonly byte[] AccountNameHint = "Например, pilot_01\0"u8.ToArray();
+    private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
+    private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
+    private static readonly byte[] FingerprintLabel = "TLS SHA-256 ОТПЕЧАТОК (ПРИ ПЕРВОМ ВХОДЕ/СМЕНЕ)\0"u8.ToArray();
+    private static readonly byte[] FingerprintHint = "Вставьте отпечаток из консоли сервера\0"u8.ToArray();
+    private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
     private static Guid _selectedProfileId;
     private static int _port = 7777;
-    private static string _status = "Локальные профили хранят отдельные ключи. Сервер регистрирует открытый ключ при первом входе.";
+    private static bool _registerAccount;
+    private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
     private static bool _initialized;
 
     public static void Draw(int viewportWidth, int viewportHeight)
     {
+        while (ClientAuthStatusMessages.TryDequeue(out string? message))
+            _status = message;
+
         EnsureInitialized();
         CleanupExitedProcesses();
 
@@ -53,10 +71,18 @@ public static class LoginMenuUi
             _port = Math.Clamp(_port, 1, 65535);
 
             ImGui.Separator();
-            ImGui.Text($"ПРОФИЛИ ({Profiles.GetProfiles().Count})");
+            ImGui.Text("УЧЁТНАЯ ЗАПИСЬ СЕРВЕРА"u8);
+            DrawInput(AccountNameLabel, AccountNameHint, AccountName);
+            DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
+            DrawInput(FingerprintLabel, FingerprintHint, ServerFingerprint);
+            ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
+            ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт.");
+            ImGui.TextWrapped("Для локального self-signed TLS при первом подключении или смене сертификата вставьте отпечаток SHA-256 из консоли сервера. Для публичного сертификата оставьте поле пустым.");
+
+            ImGui.Separator();
+            ImGui.Text($"ЛОКАЛЬНЫЕ ПРОФИЛИ ({Profiles.GetProfiles().Count})");
             ImGui.TextWrapped(
-                "У каждого профиля своя криптографическая личность и свой PlayerId. " +
-                "Закрытые ключи остаются на этом устройстве.");
+                "Локальный профиль хранит отдельный закрытый ключ устройства. Серверный аккаунт и пароль определяют игровую личность PlayerId.");
 
             PlayerProfile[] profiles = Profiles.GetProfiles().ToArray();
             if (profiles.Length == 0)
@@ -135,8 +161,8 @@ public static class LoginMenuUi
                 "При первом подключении сверяйте SHA-256 отпечаток TLS-сертификата с консолью сервера. " +
                 "После этого подтверждённый отпечаток используется всеми профилями для этого адреса.");
             ImGui.TextWrapped(
-                "Сервер получает только открытый ключ. Передачи закрытого ключа на сервер нет. " +
-                "Для входа с другого устройства потребуется отдельная процедура привязки/переноса личности.");
+                "Пароль передаётся только внутри проверенного TLS-соединения; сервер хранит PBKDF2-хэш и соль. Закрытый ключ устройства не покидает устройство. " +
+                "На другом устройстве используйте тот же аккаунт: новый ключ будет привязан после проверки пароля.");
         }
         ImGui.End();
     }
@@ -151,7 +177,11 @@ public static class LoginMenuUi
         _initialized = true;
     }
 
-    private static unsafe void DrawInput(byte[] label, byte[] hint, ImInputString value)
+    private static unsafe void DrawInput(
+        byte[] label,
+        byte[] hint,
+        ImInputString value,
+        ImGuiInputTextFlags flags = default)
     {
         fixed (byte* labelPointer = label)
         fixed (byte* hintPointer = hint)
@@ -162,7 +192,7 @@ public static class LoginMenuUi
                 hintPointer,
                 bufferPointer,
                 (nuint)value.Capacity,
-                default,
+                flags,
                 0,
                 null))
             {
@@ -203,6 +233,33 @@ public static class LoginMenuUi
         if (string.IsNullOrWhiteSpace(host) || host.Length > 253 || host.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("Введите корректное DNS-имя или IP-адрес сервера.");
 
+        string accountName = AccountName.ToString().Trim();
+        string accountPassword = AccountPassword.ToString();
+        if (accountName.Length is < 3 or > 24
+            || accountName[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
+            || accountName[^1] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
+            || accountName.Any(character =>
+                !(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.')))
+            throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
+        if (string.IsNullOrEmpty(accountPassword))
+            throw new InvalidOperationException("Введите пароль учётной записи.");
+        if (_registerAccount && (accountPassword.Length is < 10 or > 128))
+            throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
+
+        string suppliedFingerprint = ServerFingerprint.ToString().Trim();
+        if (suppliedFingerprint.Length > 0)
+        {
+            try
+            {
+                _ = new ServerCertificatePinStore().TrustFromTrustedChannel(host, _port, suppliedFingerprint);
+                ServerFingerprint.SetValue(string.Empty.AsSpan());
+            }
+            catch (Exception exception) when (exception is AuthenticationException or ArgumentException or IOException)
+            {
+                throw new InvalidOperationException($"TLS-отпечаток не принят: {exception.Message}");
+            }
+        }
+
         if (_port is < 1 or > 65535)
             throw new InvalidOperationException("Порт должен быть от 1 до 65535.");
 
@@ -213,6 +270,9 @@ public static class LoginMenuUi
         {
             FileName = executable,
             UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
             WorkingDirectory = Environment.CurrentDirectory
         };
 
@@ -229,11 +289,56 @@ public static class LoginMenuUi
         startInfo.ArgumentList.Add(_port.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--profile");
         startInfo.ArgumentList.Add(profile.Id.ToString("D"));
+        startInfo.ArgumentList.Add("--auth-stdin");
 
         Process process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Операционная система не запустила новый процесс клиента.");
 
+        try
+        {
+            process.OutputDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
+            process.ErrorDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            // Пароль не попадает в аргументы командной строки или переменные окружения.
+            // Он передаётся дочернему процессу один раз через приватный анонимный stdin pipe.
+            using (StreamWriter input = process.StandardInput)
+            {
+                string payload = JsonSerializer.Serialize(
+                    new ClientLoginCredentials(accountName, accountPassword, _registerAccount),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                input.WriteLine(payload);
+                input.Flush();
+            }
+        }
+        catch
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+            process.Dispose();
+            throw;
+        }
+
         RunningInstances[profile.Id] = process;
-        _status = $"Клиент профиля «{profile.Name}» запущен отдельным процессом.";
+        AccountPassword.SetValue(string.Empty.AsSpan());
+        bool wasRegistration = _registerAccount;
+        _registerAccount = false;
+        _status = wasRegistration
+            ? $"Клиент профиля «{profile.Name}» запущен: регистрация аккаунта «{accountName}»."
+            : $"Клиент профиля «{profile.Name}» запущен: вход в аккаунт «{accountName}».";
+    }
+
+    /// <summary>Показывает в лаунчере только результат серверной аутентификации, не весь debug-лог.</summary>
+    private static void QueueClientAuthStatus(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return;
+
+        if (line.StartsWith("Авторизация успешна:", StringComparison.Ordinal)
+            || line.StartsWith("Ошибка входа:", StringComparison.Ordinal))
+        {
+            ClientAuthStatusMessages.Enqueue(line.Trim());
+        }
     }
 }
