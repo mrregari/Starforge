@@ -146,6 +146,57 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(0, collision.LastResolvedContactCount);
     }
 
+    [Fact]
+    public void DynamicCollision_ResolvesThreeShipContactChainInOneStep()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, new Vector3(-6.8f, 0f, 0f));
+        Entity middle = CreateShip(entities, content, Vector3.Zero);
+        Entity third = CreateShip(entities, content, new Vector3(6.8f, 0f, 0f));
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent middlePhysics = middle.GetComponent<PhysicsComponent>();
+        PhysicsComponent thirdPhysics = third.GetComponent<PhysicsComponent>();
+        firstPhysics.LinearVelocity = new Vector3(3f, 0f, 0f);
+        thirdPhysics.LinearVelocity = new Vector3(-3f, 0f, 0f);
+
+        float firstMass = first.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float middleMass = middle.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float thirdMass = third.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstMass
+            + middlePhysics.LinearVelocity * middleMass
+            + thirdPhysics.LinearVelocity * thirdMass;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + middlePhysics.LinearVelocity * middlePhysics.Mass
+            + thirdPhysics.LinearVelocity * thirdPhysics.Mass;
+
+        Assert.Equal(3, collision.LastBodyCount);
+        Assert.Equal(2, collision.LastBroadphasePairCount);
+        Assert.Equal(2, collision.LastResolvedContactCount);
+        Assert.All(
+            new[] { firstPhysics, middlePhysics, thirdPhysics },
+            physics =>
+            {
+                Assert.True(float.IsFinite(physics.LinearVelocity.X));
+                Assert.True(float.IsFinite(physics.LinearVelocity.Y));
+                Assert.True(float.IsFinite(physics.LinearVelocity.Z));
+            });
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.03f);
+        Assert.True(firstPhysics.LinearVelocity.X < 3f);
+        Assert.True(thirdPhysics.LinearVelocity.X > -3f);
+    }
+
     private static Entity CreateShip(
         EntityManager entities,
         GameContent content,
