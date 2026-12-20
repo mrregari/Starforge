@@ -32,7 +32,7 @@ public static class LoginMenuUi
     private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
-    private static readonly byte[] ServerAccessPasswordHint = "Пароль закрытого сервера; для публичного оставьте пустым\0"u8.ToArray();
+    private static readonly byte[] ServerAccessPasswordHint = "Local Debug: starforge-local-debug-access-2026; public: empty\0"u8.ToArray();
     private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 

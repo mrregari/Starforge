@@ -18,7 +18,7 @@ The server creates a persistent OPAQUE server key at:
 <ServerData>/security/server-access-opaque-setup.txt
 \`\`\`
 
-On Linux/macOS, the file is restricted to owner read/write (0600), and its directory to owner access (0700). The server creates the OPAQUE registration record in memory on startup; the plaintext access password and registration record are not persisted. Changing the environment password takes effect on the next server restart. Back up the OPAQUE setup file with the server identity and world data.
+On Linux/macOS, the file is restricted to owner read/write (0600), and its directory to owner access (0700). The server creates the OPAQUE registration record in memory on startup; the plaintext access password is not persisted. Changing the environment password takes effect on the next server restart. Back up the OPAQUE setup file with the server identity and world data.
 
 The client and server run OPAQUE before sending any account credentials. After mutual authentication, both sides derive a transport key and use AES-256-GCM records for all following JSON traffic. The outer TLS connection still encrypts traffic, but its self-signed certificate is not used as the server identity in this mode.
 
@@ -26,7 +26,15 @@ A wrong access password fails before the account login or device-key challenge. 
 
 ## Local development
 
-Example for a private local server:
+The VS Code **Starforge: Server (Local)** profile sets a fixed development-only access password:
+
+\`\`\`text
+starforge-local-debug-access-2026
+\`\`\`
+
+Enter the same value in the launcher's server-access password field when using the local multiplayer compound profile. This value is public by design and must never be reused for a real server.
+
+For a separate private local server:
 
 \`\`\`bash
 export STARFORGE_SERVER_ACCESS_PASSWORD='replace-with-a-long-local-secret'
