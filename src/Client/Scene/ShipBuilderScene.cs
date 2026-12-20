@@ -171,6 +171,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
     private readonly HashSet<long> _pendingBuilderHistory = [];
+    private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
@@ -256,6 +257,33 @@ public sealed class ShipBuilderScene
     public string DebugTelemetrySource => _networkClient is null
         ? "LOCAL TRANSFORM SAMPLE"
         : "NETWORK-INTERPOLATED TRANSFORM SAMPLE";
+
+    /// <summary>Серверная collision response тестового полигона доступна только в сетевом Home Sector.</summary>
+    public bool DebugArenaServerCollisionAvailable =>
+        _networkClient is not null && _controlledSectorId == GalaxyRegistry.HomeSectorId;
+
+    /// <summary>Последний ответ на developer-команду для окна консоли.</summary>
+    public string DeveloperCommandFeedback { get; private set; } =
+        "Команды доступны только PlayerId из серверного allowlist.";
+
+    public bool SendDeveloperCommand(string command)
+    {
+        if (_networkClient is null)
+        {
+            DeveloperCommandFeedback = "Нет сетевого подключения к серверу.";
+            return false;
+        }
+
+        if (!_networkClient.SendDeveloperCommand(command, out long requestId))
+        {
+            DeveloperCommandFeedback = "Команда не отправлена: проверьте длину и формат ввода.";
+            return false;
+        }
+
+        _pendingDeveloperCommandRequests.Add(requestId);
+        DeveloperCommandFeedback = $"Команда отправлена (request #{requestId})...";
+        return true;
+    }
 
     public void SetDebugArenaVisible(bool visible) => DebugArenaVisible = visible;
     public void SetDebugTelemetryVisible(bool visible) => DebugTelemetryVisible = visible;
@@ -914,6 +942,11 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (_pendingDeveloperCommandRequests.Remove(message.RequestId))
+                {
+                    DeveloperCommandFeedback = (message.Accepted ? "OK: " : "ОТКЛОНЕНО: ") + message.Message;
+                }
+
                 foreach (long entityId in _remoteShipSnapshotRequests
                     .Where(request => request.Value == message.RequestId)
                     .Select(request => request.Key)

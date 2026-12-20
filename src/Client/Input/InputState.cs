@@ -44,6 +44,7 @@ public sealed class InputState
     private bool _fire;
     private bool _toggleDebugArena;
     private bool _toggleDebugTelemetry;
+    private bool _toggleDeveloperConsole;
 
     public void OnKey(GlfwKey key, GlfwKeyAction action)
     {
@@ -57,6 +58,8 @@ public sealed class InputState
                 _toggleInspect = true;
             else if (key == GlfwKey.F)
                 _fire = true;
+            else if (key == GlfwKey.F2)
+                _toggleDeveloperConsole = true;
             else if (key == GlfwKey.F3)
                 _toggleDebugArena = true;
             else if (key == GlfwKey.F4)
@@ -311,6 +314,13 @@ public sealed class InputState
     {
         bool result = _toggleDebugTelemetry;
         _toggleDebugTelemetry = false;
+        return result;
+    }
+
+    public bool ConsumeToggleDeveloperConsole()
+    {
+        bool result = _toggleDeveloperConsole;
+        _toggleDeveloperConsole = false;
         return result;
     }
 }

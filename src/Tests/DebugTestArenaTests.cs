@@ -33,6 +33,17 @@ public sealed class DebugTestArenaTests
     }
 
     [Fact]
+    public void InputState_ExposesConsumableDeveloperConsoleHotkey()
+    {
+        var input = new InputState();
+
+        input.OnKey(GlfwKey.F2, GlfwKeyAction.Press);
+
+        Assert.True(input.ConsumeToggleDeveloperConsole());
+        Assert.False(input.ConsumeToggleDeveloperConsole());
+    }
+
+    [Fact]
     public void AppendDrawItems_AddsArenaGeometryAndAllSpeedometerSegments()
     {
         var drawItems = new List<DrawItem>();
