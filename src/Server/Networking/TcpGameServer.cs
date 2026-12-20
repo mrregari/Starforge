@@ -40,7 +40,7 @@ public sealed class TcpGameServer(
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
-    // Временная заморозка гиперпрыжков до завершения отладки секторного persistence.
+    // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
     private const int MaximumConcurrentConnections = 256;
@@ -649,13 +649,22 @@ public sealed class TcpGameServer(
 
                     if (!SectorTravelEnabled)
                     {
-                        await connection.SendAsync(new ServerMessage(
-                            NetworkMessageTypes.CommandResult,
-                            RequestId: transition.RequestId,
-                            Accepted: false,
-                            Message: "Переходы между секторами временно отключены. После входа корабль возвращается в домашний сектор.",
-                            Revision: connection.Revision), serverToken);
-                        continue;
+                        bool isHomeSectorRequest =
+                            _galaxy.TryGet(GalaxyRegistry.HomeSectorId, out SectorDescriptor? homeSector)
+                            && homeSector is not null
+                            && homeSector.Coordinates == new SectorCoordinates(
+                                transition.TargetX, transition.TargetY, transition.TargetZ);
+
+                        if (!isHomeSectorRequest)
+                        {
+                            await connection.SendAsync(new ServerMessage(
+                                NetworkMessageTypes.CommandResult,
+                                RequestId: transition.RequestId,
+                                Accepted: false,
+                                Message: "Переходы между секторами временно отключены. Разрешён только возврат в домашний сектор.",
+                                Revision: connection.Revision), serverToken);
+                            continue;
+                        }
                     }
 
                     await ProcessSectorTransitionAsync(connection, transition, serverToken);
@@ -1134,6 +1143,14 @@ public sealed class TcpGameServer(
                         targetRuntime.Sectors.Register(ship, targetSector.Id);
                         _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
                         sender.Runtime = targetRuntime;
+
+                        if (targetSector.Id == GalaxyRegistry.HomeSectorId)
+                        {
+                            Vector3 homeSpawn = FindAvailableHomeSpawnPosition(
+                                targetRuntime, sender.ControlledEntityId, ship.Id);
+                            HomeSectorReturnService.ReturnToHome(
+                                _sectorRuntimes, targetRuntime, ship, homeSpawn);
+                        }
 
                         // На переходе сохраняем обе стороны переноса. Целевой снимок получает
                         // время на 1 мс позже исходного и записывается первым: если сервер
