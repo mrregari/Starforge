@@ -182,7 +182,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(shotResult.Accepted, shotResult.Message);
         Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 30 → 20", shotResult.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("обновление поставлено в очередь 1 клиентам", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
         // Сообщение с геометрией может прийти до или после CommandResult. ReadUntilAsync
