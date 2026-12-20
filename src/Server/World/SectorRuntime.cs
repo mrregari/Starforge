@@ -1,6 +1,5 @@
 using Engine.Entities;
 using System.Collections.Concurrent;
-using System.Threading;
 using GameShared.Content;
 using GameShared.World;
 
@@ -19,7 +18,10 @@ public sealed class SectorRuntime
 
         ContentHash = content.Hash;
         Entities = content.CreateEntityManager();
-        Systems = content.CreateSystemRunner();
+        // Физический полигон является временным стендом домашнего сектора.
+        // В остальных секторах его коллайдеры отсутствуют.
+        Systems = content.CreateSystemRunner(
+            enableDebugArenaCollision: descriptor.Id == GalaxyRegistry.HomeSectorId);
     }
 
     public SectorDescriptor Descriptor { get; }
@@ -61,9 +63,7 @@ public sealed class SectorRuntimeManager
     private readonly GalaxyRegistry _galaxy;
     private readonly GameContent _content;
     private readonly FileSectorSnapshotStore? _snapshotStore;
-    private readonly ConcurrentDictionary<SectorId, SectorRuntime> _runtimes = new();
-    private readonly ConcurrentDictionary<SectorId, Lazy<Task<SectorRuntime>>> _loadingCandidates = new();
-    private readonly SemaphoreSlim _sectorLoadSlots = new(4, 4);
+    private readonly Dictionary<SectorId, SectorRuntime> _runtimes = [];
     private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _snapshotSaveLocks = new();
 
     public SectorRuntimeManager(
@@ -109,97 +109,31 @@ public sealed class SectorRuntimeManager
     public IEnumerable<SectorRuntime> LoadedRuntimes => _runtimes.Values;
 
     /// <summary>
-    /// Синхронная обёртка для начальной загрузки сервера и уже загруженных runtime.
-    /// На сетевом пути переходов использовать LoadSectorCandidateAsync.
+    /// Возвращает загруженный runtime или создаёт его для зарегистрированного сектора.
+    /// При включённом persistence сначала полностью проверяет и восстанавливает snapshot.
+    /// Ошибка загрузки не заменяется пустым сектором, чтобы не скрыть повреждение сохранения.
     /// </summary>
-    public SectorRuntime GetOrCreate(SectorId id) =>
-        GetOrCreateAsync(id).GetAwaiter().GetResult();
-
-    /// <summary>
-    /// Полностью загружает и восстанавливает сектор вне блокировки симуляции,
-    /// но не публикует его в списке runtime до RegisterLoadedCandidate.
-    /// Повторные запросы одного сектора разделяют одну загрузочную задачу.
-    /// </summary>
-    public async Task<SectorRuntime> LoadSectorCandidateAsync(
-        SectorId id,
-        CancellationToken cancellationToken = default)
+    public SectorRuntime GetOrCreate(SectorId id)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         if (!_galaxy.TryGet(id, out SectorDescriptor? descriptor) || descriptor is null)
             throw new KeyNotFoundException($"Сектор {id} отсутствует в GalaxyRegistry.");
 
         if (_runtimes.TryGetValue(id, out SectorRuntime? existing))
             return existing;
 
-        Lazy<Task<SectorRuntime>> loader = _loadingCandidates.GetOrAdd(
-            id,
-            _ => new Lazy<Task<SectorRuntime>>(
-                () => LoadRuntimeCandidateAsync(descriptor),
-                LazyThreadSafetyMode.ExecutionAndPublication));
-
-        try
+        var runtime = new SectorRuntime(descriptor, _content);
+        if (_snapshotStore is not null)
         {
-            // Once a shared disk load starts, wait for it to finish even if this caller
-            // is cancelled. This prevents a server shutdown from disposing the snapshot
-            // store while an untracked shared load is still using it.
-            SectorRuntime candidate = await loader.Value;
-            cancellationToken.ThrowIfCancellationRequested();
-            return candidate;
-        }
-        catch
-        {
-            if (loader.IsValueCreated && loader.Value.IsFaulted)
-                _loadingCandidates.TryRemove(id, out _);
-            throw;
-        }
-    }
-
-    /// <summary>Публикует ранее загруженный candidate. Вызывается под simulation lock.</summary>
-    public SectorRuntime RegisterLoadedCandidate(SectorRuntime candidate)
-    {
-        ArgumentNullException.ThrowIfNull(candidate);
-        if (!_galaxy.TryGet(candidate.Id, out _))
-            throw new InvalidOperationException($"Сектор {candidate.Id} отсутствует в GalaxyRegistry.");
-
-        SectorRuntime registered = _runtimes.GetOrAdd(candidate.Id, candidate);
-        _loadingCandidates.TryRemove(candidate.Id, out _);
-        return registered;
-    }
-
-    /// <summary>Удаляет незавершённый кеш candidate, если переход был отменён.</summary>
-    public void DiscardLoadedCandidate(SectorId id) =>
-        _loadingCandidates.TryRemove(id, out _);
-
-    public async Task<SectorRuntime> GetOrCreateAsync(
-        SectorId id,
-        CancellationToken cancellationToken = default)
-    {
-        SectorRuntime candidate = await LoadSectorCandidateAsync(id, cancellationToken);
-        return RegisterLoadedCandidate(candidate);
-    }
-
-    private async Task<SectorRuntime> LoadRuntimeCandidateAsync(SectorDescriptor descriptor)
-    {
-        await _sectorLoadSlots.WaitAsync();
-        try
-        {
-            var runtime = new SectorRuntime(descriptor, _content);
-            if (_snapshotStore is not null)
+            SectorSnapshot? snapshot = _snapshotStore.LoadAsync(id).GetAwaiter().GetResult();
+            if (snapshot is not null)
             {
-                SectorSnapshot? snapshot = await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
-                if (snapshot is not null)
-                {
-                    SectorSnapshotService.Restore(snapshot, runtime, _content);
-                    runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
-                }
+                SectorSnapshotService.Restore(snapshot, runtime, _content);
+                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
             }
+        }
 
-            return runtime;
-        }
-        finally
-        {
-            _sectorLoadSlots.Release();
-        }
+        _runtimes.Add(id, runtime);
+        return runtime;
     }
 
     public bool TryGet(SectorId id, out SectorRuntime? runtime) =>
@@ -270,9 +204,8 @@ public sealed class SectorRuntimeManager
         {
             if (_runtimes.TryGetValue(id, out SectorRuntime? runtime)
                 && !runtime.IsActive
-                && _runtimes.TryRemove(id, out _))
+                && _runtimes.Remove(id))
             {
-                _loadingCandidates.TryRemove(id, out _);
                 unloaded++;
             }
         }

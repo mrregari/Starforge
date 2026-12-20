@@ -21,11 +21,13 @@ public sealed class GameContent(
     public EntityManager CreateEntityManager() => new(Entities);
 
     /// <summary>Создаёт набор базовых систем симуляции в правильном порядке.</summary>
-    public EntitySystemRunner CreateSystemRunner()
+    public EntitySystemRunner CreateSystemRunner(bool enableDebugArenaCollision = false)
     {
         var runner = new EntitySystemRunner();
         runner.Add(new ShipControlSystem());
         runner.Add(new KinematicMovementSystem());
+        if (enableDebugArenaCollision)
+            runner.Add(new StaticBoxCollisionSystem());
         return runner;
     }
 }

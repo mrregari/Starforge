@@ -205,9 +205,17 @@ public static class ShipBuilderUi
             ImGui.Text("F2  CHANGE STEERING MODE"u8);
             ImGui.Text("F3  TOGGLE TEST ARENA  |  F4  TELEMETRY"u8);
 
-            bool arenaVisible = scene.DebugArenaVisible;
-            if (ImGui.Checkbox("SHOW TEST ARENA", ref arenaVisible))
-                scene.SetDebugArenaVisible(arenaVisible);
+            if (scene.DebugArenaAvailable)
+            {
+                bool arenaVisible = scene.DebugArenaVisible;
+                if (ImGui.Checkbox("SHOW TEST ARENA", ref arenaVisible))
+                    scene.SetDebugArenaVisible(arenaVisible);
+            }
+            else
+            {
+                ImGui.Text("TEST ARENA: HOME SECTOR ONLY"u8);
+            }
+
             bool telemetryVisible = scene.DebugTelemetryVisible;
             if (ImGui.Checkbox("SHOW PHYSICS TELEMETRY", ref telemetryVisible))
                 scene.SetDebugTelemetryVisible(telemetryVisible);
