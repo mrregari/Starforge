@@ -8,6 +8,21 @@ namespace Starforge.Tests;
 public sealed class ShipInputTests
 {
     [Fact]
+    public void InputState_MapsWAndSToForwardAndReverseThrottle()
+    {
+        var input = new InputState();
+
+        input.OnKey(GlfwKey.W, GlfwKeyAction.Press);
+        ShipControlState forward = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(1f, forward.Throttle);
+
+        input.OnKey(GlfwKey.W, GlfwKeyAction.Release);
+        input.OnKey(GlfwKey.S, GlfwKeyAction.Press);
+        ShipControlState reverse = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(-1f, reverse.Throttle);
+    }
+
+    [Fact]
     public void InputState_MapsSpaceAndControlToVerticalThrust()
     {
         var input = new InputState();
