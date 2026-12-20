@@ -1731,8 +1731,12 @@ public sealed class TcpGameServer(
 
         if (accepted && damagedShip is not null && command.Type == NetworkMessageTypes.DamageBlock)
         {
+            Console.WriteLine(
+                $"Боевой журнал: PlayerId={sender.PlayerId:D} попал по кораблю #{damagedShip.Id}; " +
+                $"владелец цели={(damagedShipOwner is null ? "offline" : damagedShipOwner.PlayerId.ToString("D"))}.");
+
             // Владелец получает WorldDelta для своей локальной конструкции; остальные участники
-            // получают geometry delta для удалённого корабля. При отключённом владельце snapshot
+            // получают актуальный snapshot повреждённого корабля. При отключённом владельце snapshot
             // сектора уже содержит повреждение и восстановит его при следующем входе.
             if (damagedShipOwner is not null)
             {
@@ -2766,12 +2770,20 @@ public sealed class TcpGameServer(
     {
         RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
         if (snapshot is null)
+        {
+            Console.WriteLine($"Не удалось создать боевой snapshot корабля #{ship.Id}: пустая или слишком большая конструкция.");
             return;
+        }
 
+        int queuedRecipients = 0;
+        int skippedRecipients = 0;
         lock (_simulationLock)
         {
             if (!runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+            {
+                Console.WriteLine($"Боевой snapshot корабля #{ship.Id} не отправлен: сущность отсутствует в SectorManager.");
                 return;
+            }
 
             foreach (ClientConnection recipient in _clients.Values)
             {
@@ -2780,6 +2792,7 @@ public sealed class TcpGameServer(
                     || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
                     || recipientSector != shipSector)
                 {
+                    skippedRecipients++;
                     continue;
                 }
 
@@ -2879,11 +2892,19 @@ public sealed class TcpGameServer(
 
                 if (!recipient.TryQueueSend(update))
                 {
-                    Console.WriteLine("Не удалось передать повреждённый корабль клиенту: очередь переполнена.");
+                    Console.WriteLine($"Не удалось передать повреждённый корабль #{ship.Id} клиенту PlayerId={recipient.PlayerId}: очередь переполнена.");
                     recipient.Dispose();
+                }
+                else
+                {
+                    queuedRecipients++;
                 }
             }
         }
+
+        Console.WriteLine(
+            $"Боевой snapshot корабля #{ship.Id}: сектор={shipSector}, " +
+            $"получателей поставлено в очередь={queuedRecipients}, пропущено={skippedRecipients}.");
     }
 
     /// <summary>
