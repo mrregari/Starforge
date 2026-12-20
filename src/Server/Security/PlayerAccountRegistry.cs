@@ -57,36 +57,48 @@ public sealed class PlayerAccountRegistry
     /// Создаёт аккаунт. Если ключ устройства уже был зарегистрирован старой версией,
     /// вызывающая сторона передаёт прежний PlayerId, сохраняя корабли и Builder-комнату.
     /// </summary>
-    public PlayerAccount Register(string userName, string password, Guid playerId)
+    /// <summary>
+    /// Регистрирует аккаунт после успешного вызова playerIdFactory. Фабрика вызывается
+    /// только внутри блокировки и после проверки уникальности имени, чтобы не создавать
+    /// связи с PlayerId для запросов без доказанного права регистрации.
+    /// </summary>
+    public PlayerAccount Register(string userName, string password, Guid playerId) =>
+        Register(userName, password, () => playerId);
+
+    /// <summary>Регистрирует аккаунт, получая PlayerId только после проверки уникальности имени.</summary>
+    public PlayerAccount Register(string userName, string password, Func<Guid> playerIdFactory)
     {
+        ArgumentNullException.ThrowIfNull(playerIdFactory);
         string normalized = NormalizeUserName(userName);
-        if (playerId == Guid.Empty)
-            throw new ArgumentOutOfRangeException(nameof(playerId), "PlayerId не может быть пустым.");
 
         byte[] passwordBytes = EncodeNewPassword(password);
         byte[] salt = RandomNumberGenerator.GetBytes(SaltLength);
         byte[] passwordHash = DerivePasswordHash(passwordBytes, salt);
         try
         {
-            var entry = new AccountEntry(
-                playerId, userName.Trim(), normalized,
-                Convert.ToBase64String(salt), Convert.ToBase64String(passwordHash),
-                PasswordIterations, DateTimeOffset.UtcNow);
-
             lock (_sync)
             {
                 if (_accounts.ContainsKey(normalized))
                     throw new InvalidOperationException("Учётная запись с таким именем уже существует. Выберите обычный вход.");
-                if (_accounts.Values.Any(account => account.PlayerId == playerId))
-                    throw new InvalidOperationException("Эта игровая личность уже связана с другой учётной записью.");
                 if (_accounts.Count >= MaximumAccounts)
                     throw new InvalidOperationException("На сервере достигнут лимит учётных записей.");
 
+                // Вызов проверяет ECDSA challenge и только после успеха возвращает PlayerId.
+                Guid playerId = playerIdFactory();
+                if (playerId == Guid.Empty)
+                    throw new ArgumentOutOfRangeException(nameof(playerId), "PlayerId не может быть пустым.");
+                if (_accounts.Values.Any(account => account.PlayerId == playerId))
+                    throw new InvalidOperationException("Эта игровая личность уже связана с другой учётной записью.");
+
+                var entry = new AccountEntry(
+                    playerId, userName.Trim(), normalized,
+                    Convert.ToBase64String(salt), Convert.ToBase64String(passwordHash),
+                    PasswordIterations, DateTimeOffset.UtcNow);
+
                 PersistWith(entry);
                 _accounts.Add(normalized, entry);
+                return new PlayerAccount(playerId, entry.UserName);
             }
-
-            return new PlayerAccount(playerId, entry.UserName);
         }
         finally
         {

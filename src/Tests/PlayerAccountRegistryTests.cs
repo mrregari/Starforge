@@ -41,6 +41,34 @@ public sealed class PlayerAccountRegistryTests
     }
 
     [Fact]
+    public void Register_DoesNotResolvePlayerIdWhenTheUserNameAlreadyExists()
+    {
+        string directory = CreateTemporaryDirectory();
+        try
+        {
+            var registry = new PlayerAccountRegistry(Path.Combine(directory, "accounts.json"));
+            const string password = "Correct-Horse-Battery-2026!";
+            registry.Register("pilot", password, Guid.NewGuid());
+
+            bool factoryInvoked = false;
+            Assert.Throws<InvalidOperationException>(() => registry.Register(
+                "PILOT",
+                password,
+                () =>
+                {
+                    factoryInvoked = true;
+                    return Guid.NewGuid();
+                }));
+            Assert.False(factoryInvoked);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Register_RejectsWeakPasswordsAndInvalidNames()
     {
         string directory = CreateTemporaryDirectory();

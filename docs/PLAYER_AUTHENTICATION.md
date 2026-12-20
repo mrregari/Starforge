@@ -78,3 +78,6 @@ This is password-based account login plus device-key possession, not a full comm
 
 
 For the graphical launcher, the optional TLS fingerprint field allows first-time self-signed trust and planned certificate rotation without prompting through the child process console. Paste the SHA-256 fingerprint shown by the server console only after comparing it through an independent trusted channel. The launcher stores that exact pin for the selected host and port; it does not fetch or blindly trust a certificate fingerprint.
+
+
+Account registration is committed only after the client proves possession of its ECDSA device key. The server checks username availability before completing the challenge, so an unauthenticated public key cannot reserve a legacy PlayerId or block a valid account registration.

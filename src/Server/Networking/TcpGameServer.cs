@@ -411,30 +411,25 @@ public sealed class TcpGameServer(
                     || request.Password is null || request.Password.Length > 512)
                     throw new CryptographicException("Не переданы корректные учётные данные.");
 
-                PlayerAccount account;
+                // В режиме входа проверяем пароль до challenge. Для регистрации пока не
+                // резервируем имя или PlayerId: открытый ключ ещё не доказал владение.
+                PlayerAccount? account = request.RegisterAccount
+                    ? null
+                    : _accounts.Authenticate(request.UserName, request.Password)
+                        ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
+
                 byte[] publicKey = Convert.FromBase64String(request.PublicKey);
                 try
                 {
                     if (publicKey.Length > 512)
                         throw new CryptographicException("Публичный ключ слишком велик.");
 
-                    
-                    if (request.RegisterAccount)
+                    if (!request.RegisterAccount
+                        && _identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
+                        && boundPlayerId != account!.PlayerId)
                     {
-                        Guid linkedPlayerId = _identities.TryGetPlayerId(publicKey, out Guid previousPlayerId)
-                            ? previousPlayerId
-                            : Guid.NewGuid();
-                        account = _accounts.Register(request.UserName, request.Password, linkedPlayerId);
-                    }
-                    else
-                    {
-                        account = _accounts.Authenticate(request.UserName, request.Password)
-                            ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
-                    }
-
-                    if (_identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
-                        && boundPlayerId != account.PlayerId)
                         throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
+                    }
 
                     PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
                     pendingChallengeId = challenge.ChallengeId;
@@ -463,8 +458,28 @@ public sealed class TcpGameServer(
                 byte[] signature = Convert.FromBase64String(proof.Signature);
                 try
                 {
-                    identity = _identities.CompleteChallenge(proof.ChallengeId, signature, account.PlayerId);
-                    pendingChallengeId = Guid.Empty;
+                    if (request.RegisterAccount)
+                    {
+                        // Фабрика PlayerId вызывается только после проверки подписи, под
+                        // блокировкой реестра аккаунтов. Дубликат имени не может привязать
+                        // присланный ключ к старой игровой личности.
+                        account = _accounts.Register(request.UserName, request.Password, () =>
+                        {
+                            PlayerIdentity registeredIdentity =
+                                _identities.CompleteChallenge(proof.ChallengeId, signature);
+                            pendingChallengeId = Guid.Empty;
+                            return registeredIdentity.PlayerId;
+                        });
+                        identity = new PlayerIdentity(account.PlayerId);
+                    }
+                    else
+                    {
+                        identity = _identities.CompleteChallenge(
+                            proof.ChallengeId,
+                            signature,
+                            account!.PlayerId);
+                        pendingChallengeId = Guid.Empty;
+                    }
                 }
                 finally
                 {
