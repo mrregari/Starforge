@@ -199,7 +199,7 @@ public static class ConvexBlockCollision
         bool useAAsReference = alignmentA >= alignmentB;
         ConvexBlockShape referenceShape = useAAsReference ? shapeA : shapeB;
         BlockInstanceGeometry referenceGeometry = useAAsReference ? geometryA : geometryB;
-        ConvexShapeFace referenceFace = useAAsReference ? referenceFaceA : referenceFaceB;
+        ConvexShapeFace referenceFace = (useAAsReference ? referenceFaceA : referenceFaceB)!;
         ConvexBlockShape incidentShape = useAAsReference ? shapeB : shapeA;
         BlockInstanceGeometry incidentGeometry = useAAsReference ? geometryB : geometryA;
         Vector3 referenceNormal = referenceShape.GetStructureNormal(
