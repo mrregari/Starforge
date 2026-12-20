@@ -2471,6 +2471,7 @@ public sealed class TcpGameServer(
         worldDirection = Vector3.Normalize(worldDirection);
 
         Entity? bestTarget = null;
+        ClientConnection? bestTargetOwner = null;
         ShipStructureComponent? bestStructure = null;
         Vector3 bestLocalOrigin = default;
         Vector3 bestLocalDirection = default;
@@ -2539,7 +2540,7 @@ public sealed class TcpGameServer(
             bestLocalDirection = localDirection;
             bestLocalReach = localReach;
             bestDistance = worldDistance;
-            damagedShipOwner = targetOwner;
+            bestTargetOwner = targetOwner;
         }
 
         if (bestTarget is null || bestStructure is null)
@@ -2564,17 +2565,17 @@ public sealed class TcpGameServer(
         // Применение урона, обновление локальной геометрии владельца и репликация чужой
         // конструкции выполняются в одной секции simulation lock. Это исключает окно,
         // в котором серверное состояние уже изменено, а клиенты ещё не получили результат.
-        if (targetOwner is not null)
+        if (bestTargetOwner is not null)
         {
-            ServerMessage ownerDelta = CreateWorldDelta(targetOwner);
+            ServerMessage ownerDelta = CreateWorldDelta(bestTargetOwner);
             if (!targetOwner.TryQueueSend(ownerDelta))
             {
                 Console.WriteLine($"Не удалось передать урон владельцу корабля #{bestTarget.Id}: очередь переполнена.");
-                targetOwner.Dispose();
+                bestTargetOwner.Dispose();
             }
         }
 
-        BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, targetOwner);
+        BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, bestTargetOwner);
 
         BlockDefinition? definition = bestStructure.Structure.Registry.Find(damagedHit.Block.Id);
         message = outcome == DamageOutcome.Destroyed
