@@ -2,6 +2,7 @@ using Engine.Entities;
 using Engine.Prototypes;
 using Engine.Structures;
 using GameShared.Systems;
+using GameShared.Physics;
 
 namespace GameShared.Content;
 
@@ -24,14 +25,15 @@ public sealed class GameContent(
     public EntitySystemRunner CreateSystemRunner(bool enableDebugArenaCollision = false)
     {
         var runner = new EntitySystemRunner();
+        var physicsStep = new PhysicsStepContext();
         runner.Add(new ShipControlSystem());
-        runner.Add(new KinematicMovementSystem());
+        runner.Add(new KinematicMovementSystem(physicsStep));
         if (enableDebugArenaCollision)
             runner.Add(new StaticBoxCollisionSystem());
 
         // Динамические корабельные контакты работают во всех игровых секторах,
         // а статический тестовый полигон остаётся особенностью Home Sector.
-        runner.Add(new DynamicShipCollisionSystem());
+        runner.Add(new DynamicShipCollisionSystem(physicsStep));
         return runner;
     }
 }
