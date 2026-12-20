@@ -177,15 +177,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             DirectionZ: 0f,
             BlockId: 0));
 
-        ServerMessage shotResult = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
-            NetworkTimeout);
-        Assert.True(shotResult.Accepted, shotResult.Message);
-        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
-
-        // Нападающий получает либо компактную geometry delta, либо полный snapshot
-        // (если серверу нужно пересинхронизировать baseline). В обоих случаях геометрия
-        // и здоровье должны отличаться от исходного состояния цели.
+        // Сервер сначала помещает обновлённую геометрию цели в очередь атакующего,
+        // а затем отправляет результат команды. Поэтому читаем репликацию до CommandResult.
         ServerMessage remoteDamage = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
                 && (
@@ -199,6 +192,12 @@ public sealed class MultiplayerNetworkIntegrationTests
                         && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
                             || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
             NetworkTimeout);
+
+        ServerMessage shotResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
+            NetworkTimeout);
+        Assert.True(shotResult.Accepted, shotResult.Message);
+        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
         if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
         {

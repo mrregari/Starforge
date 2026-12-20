@@ -1690,16 +1690,14 @@ public sealed class TcpGameServer(
     {
         bool accepted;
         string message = "Команда не выполнена.";
-        Entity? damagedShip = null;
-        ClientConnection? damagedShipOwner = null;
         try
         {
             lock (_simulationLock)
             {
                 accepted = sender.IsBuilderMode
                     ? sender.BuilderWorld.TryExecuteBuilderEdit(() =>
-                        TryExecuteCommand(sender, command, out message, out damagedShip, out damagedShipOwner))
-                    : TryExecuteCommand(sender, command, out message, out damagedShip, out damagedShipOwner);
+                        TryExecuteCommand(sender, command, out message))
+                    : TryExecuteCommand(sender, command, out message);
             }
         }
         catch (ArgumentException exception)
@@ -1725,29 +1723,10 @@ public sealed class TcpGameServer(
 
         await sender.SendAsync(result, cancellationToken);
 
-        // Builder-правки меняют личную песочницу. Выстрел меняет выбранный сервером чужой корабль.
+        // Урон и его репликация уже выполнены атомарно внутри серверной операции попадания.
+        // Остальные команды меняют личную верфь и получают обычный WorldDelta.
         if (accepted && command.Type != NetworkMessageTypes.DamageBlock)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
-
-        if (accepted && damagedShip is not null && command.Type == NetworkMessageTypes.DamageBlock)
-        {
-            Console.WriteLine(
-                $"Боевой журнал: PlayerId={sender.PlayerId:D} попал по кораблю #{damagedShip.Id}; " +
-                $"владелец цели={(damagedShipOwner is null ? "offline" : damagedShipOwner.PlayerId.ToString("D"))}.");
-
-            // Владелец получает WorldDelta для своей локальной конструкции; остальные участники
-            // получают актуальный snapshot повреждённого корабля. При отключённом владельце snapshot
-            // сектора уже содержит повреждение и восстановит его при следующем входе.
-            if (damagedShipOwner is not null)
-            {
-                ServerMessage ownerDelta;
-                lock (_simulationLock)
-                    ownerDelta = CreateWorldDelta(damagedShipOwner);
-                await damagedShipOwner.SendAsync(ownerDelta, cancellationToken);
-            }
-
-            BroadcastDamagedShipSnapshot(sender.Runtime, damagedShip, damagedShipOwner);
-        }
     }
 
     private async Task ProcessBatchCommandAsync(
@@ -2371,12 +2350,8 @@ public sealed class TcpGameServer(
     private bool TryExecuteCommand(
         ClientConnection sender,
         ClientCommand command,
-        out string message,
-        out Entity? damagedShip,
-        out ClientConnection? damagedShipOwner)
+        out string message)
     {
-        damagedShip = null;
-        damagedShipOwner = null;
         message = "Неизвестный тип команды.";
         bool isDamage = command.Type == NetworkMessageTypes.DamageBlock;
         if (isDamage == sender.IsBuilderMode)
@@ -2418,8 +2393,6 @@ public sealed class TcpGameServer(
                 sender,
                 origin,
                 Vector3.Normalize(direction),
-                out damagedShip,
-                out damagedShipOwner,
                 out message);
         }
 
@@ -2462,12 +2435,8 @@ public sealed class TcpGameServer(
         ClientConnection sender,
         Vector3 clientRayOrigin,
         Vector3 worldDirection,
-        out Entity? damagedShip,
-        out ClientConnection? damagedShipOwner,
         out string message)
     {
-        damagedShip = null;
-        damagedShipOwner = null;
 
         if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? shooter)
             || shooter is null
@@ -2588,12 +2557,25 @@ public sealed class TcpGameServer(
             out BlockRaycastHit damagedHit);
         if (outcome == DamageOutcome.None)
         {
-            damagedShipOwner = null;
             message = "Выстрел не нанёс урон: цель изменилась до применения попадания.";
             return false;
         }
 
-        damagedShip = bestTarget;
+        // Применение урона, обновление локальной геометрии владельца и репликация чужой
+        // конструкции выполняются в одной секции simulation lock. Это исключает окно,
+        // в котором серверное состояние уже изменено, а клиенты ещё не получили результат.
+        if (targetOwner is not null)
+        {
+            ServerMessage ownerDelta = CreateWorldDelta(targetOwner);
+            if (!targetOwner.TryQueueSend(ownerDelta))
+            {
+                Console.WriteLine($"Не удалось передать урон владельцу корабля #{bestTarget.Id}: очередь переполнена.");
+                targetOwner.Dispose();
+            }
+        }
+
+        BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, targetOwner);
+
         BlockDefinition? definition = bestStructure.Structure.Registry.Find(damagedHit.Block.Id);
         message = outcome == DamageOutcome.Destroyed
             ? $"Попадание в корабль #{bestTarget.Id}: уничтожен блок «{definition?.Name ?? "неизвестный блок"}»."
