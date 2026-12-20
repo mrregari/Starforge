@@ -2,6 +2,7 @@ using System.Numerics;
 using Engine.Entities;
 using GameShared.Components;
 using GameShared.Content;
+using GameShared.Physics;
 using GameShared.Systems;
 using Xunit;
 
@@ -56,6 +57,47 @@ public sealed class DynamicShipCollisionTests
         TransformComponent secondTransform = second.GetComponent<TransformComponent>();
         Assert.True(firstTransform.Position.X < -3.4f);
         Assert.True(secondTransform.Position.X > 3.4f);
+    }
+
+    [Fact]
+    public void DynamicCollision_TranslationalCcdStopsShipsThatCrossWithinOneTick()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, new Vector3(-10f, 0f, 0f));
+        Entity second = CreateShip(entities, content, new Vector3(10f, 0f, 0f));
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
+        float firstMass = first.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float secondMass = second.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        firstPhysics.LinearVelocity = new Vector3(1_000f, 0f, 0f);
+        secondPhysics.LinearVelocity = new Vector3(-1_000f, 0f, 0f);
+
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstMass
+            + secondPhysics.LinearVelocity * secondMass;
+
+        var stepContext = new PhysicsStepContext();
+        var collision = new DynamicShipCollisionSystem(stepContext);
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem(stepContext));
+        systems.Add(collision);
+
+        systems.Update(entities, 0.02f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(1, collision.LastBroadphasePairCount);
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.Equal(1, collision.LastSweptContactCount);
+        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.True(firstPhysics.LinearVelocity.X < 1_000f);
+        Assert.True(secondPhysics.LinearVelocity.X > -1_000f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.2f);
     }
 
     [Fact]
