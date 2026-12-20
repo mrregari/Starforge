@@ -8,82 +8,165 @@ namespace Starforge.Tests;
 public sealed class ShipInputTests
 {
     [Fact]
-    public void InputState_MapsWAndSToForwardAndReverseThrottle()
+    public void InputState_MapsWAndSToForwardAndReverseMovement()
     {
         var input = new InputState();
 
         input.OnKey(GlfwKey.W, GlfwKeyAction.Press);
-        ShipControlState forward = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        ShipControlState forward = input.GetShipControlState();
         Assert.Equal(1f, forward.Throttle);
 
         input.OnKey(GlfwKey.W, GlfwKeyAction.Release);
         input.OnKey(GlfwKey.S, GlfwKeyAction.Press);
-        ShipControlState reverse = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        ShipControlState reverse = input.GetShipControlState();
         Assert.Equal(-1f, reverse.Throttle);
     }
 
     [Fact]
-    public void InputState_MapsAAndDToOppositeStrafeDirections()
+    public void InputState_MapsAAndDToOppositeLateralMovement()
     {
         var input = new InputState();
 
         input.OnKey(GlfwKey.D, GlfwKeyAction.Press);
-        ShipControlState right = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(1f, right.Strafe);
+        Assert.Equal(1f, input.GetShipControlState().Strafe);
 
         input.OnKey(GlfwKey.D, GlfwKeyAction.Release);
         input.OnKey(GlfwKey.A, GlfwKeyAction.Press);
-        ShipControlState left = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(-1f, left.Strafe);
+        Assert.Equal(-1f, input.GetShipControlState().Strafe);
     }
 
     [Fact]
-    public void InputState_MapsSpaceAndControlToVerticalThrust()
+    public void InputState_MapsXAndZToOppositeRollDirections()
     {
         var input = new InputState();
 
+        input.OnKey(GlfwKey.X, GlfwKeyAction.Press);
+        Assert.Equal(1f, input.GetShipControlState().Roll);
+
+        input.OnKey(GlfwKey.X, GlfwKeyAction.Release);
+        input.OnKey(GlfwKey.Z, GlfwKeyAction.Press);
+        Assert.Equal(-1f, input.GetShipControlState().Roll);
+    }
+
+    [Fact]
+    public void InputState_IgnoresObsoleteFlightBindings()
+    {
+        var input = new InputState();
+        input.OnKey(GlfwKey.I, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.K, GlfwKeyAction.Press);
         input.OnKey(GlfwKey.Space, GlfwKeyAction.Press);
-        ShipControlState lift = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(1f, lift.Vertical);
-
-        input.OnKey(GlfwKey.Space, GlfwKeyAction.Release);
         input.OnKey(GlfwKey.LeftControl, GlfwKeyAction.Press);
-        ShipControlState descend = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(-1f, descend.Vertical);
-    }
-
-    [Fact]
-    public void InputState_CombinesOppositeVerticalKeysWithoutAddingExtraThrust()
-    {
-        var input = new InputState();
-        input.OnKey(GlfwKey.Space, GlfwKeyAction.Press);
-        input.OnKey(GlfwKey.LeftControl, GlfwKeyAction.Press);
-
-        ShipControlState state = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-
-        Assert.Equal(0f, state.Vertical);
-        Assert.True(state.IsValid);
-    }
-
-    [Fact]
-    public void InputState_MapsShiftToActiveBraking()
-    {
-        var input = new InputState();
-
+        input.OnKey(GlfwKey.J, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.L, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.Up, GlfwKeyAction.Press);
+        input.OnKey(GlfwKey.Down, GlfwKeyAction.Press);
         input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Press);
-        ShipControlState braking = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(1f, braking.Brake);
 
-        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Release);
-        ShipControlState released = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
-        Assert.Equal(0f, released.Brake);
-        Assert.True(released.IsValid);
+        ShipControlState state = input.GetShipControlState();
+
+        Assert.Equal(0f, state.Throttle);
+        Assert.Equal(0f, state.Strafe);
+        Assert.Equal(0f, state.Vertical);
+        Assert.Equal(0f, state.Pitch);
+        Assert.Equal(0f, state.Yaw);
+        Assert.Equal(0f, state.Roll);
+        Assert.Equal(0f, state.Brake);
     }
 
     [Fact]
-    public void ShipControlState_RejectsInvalidBrakeInput()
+    public void InputState_DoesNotUseRightMouseButtonToDisableAim()
     {
-        Assert.False(new ShipControlState(0f, 0f, 0f, 0f, Brake: -0.1f).IsValid);
-        Assert.False(new ShipControlState(0f, 0f, 0f, 0f, Brake: 1.1f).IsValid);
+        var input = new InputState();
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+
+        input.OnCursorPos(100, 100);
+        input.OnCursorPos(120, 100);
+
+        Assert.Equal((20f, 0f), input.ConsumeLookDelta());
+        Assert.True(input.IsRightMouseDown);
+    }
+}
+
+public sealed class ShipAimControllerTests
+{
+    [Fact]
+    public void MouseMovementRightRequestsYawTowardTheRight()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+
+        (float pitch, float yaw) = controller.Update(
+            Quaternion.Identity,
+            mouseDeltaX: 100f,
+            mouseDeltaY: 0f,
+            deltaSeconds: 1f / 60f);
+
+        Assert.Equal(0f, pitch);
+        Assert.True(yaw < 0f);
+        Assert.True(controller.TargetDirection.X > 0f);
+    }
+
+    [Fact]
+    public void MouseMovementUpRequestsPitchTowardTheSky()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+
+        (float pitch, float yaw) = controller.Update(
+            Quaternion.Identity,
+            mouseDeltaX: 0f,
+            mouseDeltaY: -100f,
+            deltaSeconds: 1f / 60f);
+
+        Assert.True(pitch > 0f);
+        Assert.Equal(0f, yaw);
+        Assert.True(controller.TargetDirection.Y > 0f);
+    }
+
+    [Fact]
+    public void ResetKeepsTheCurrentShipHeadingWithoutApplyingTorque()
+    {
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -0.4f);
+        var controller = new ShipAimController();
+        controller.Reset(rotation);
+
+        (float pitch, float yaw) = controller.Update(
+            rotation,
+            mouseDeltaX: 0f,
+            mouseDeltaY: 0f,
+            deltaSeconds: 1f / 60f);
+
+        Assert.Equal(0f, pitch);
+        Assert.Equal(0f, yaw);
+    }
+
+    [Fact]
+    public void MouseAimClampsPitchBeforeItCanFlipAtThePoles()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+
+        for (int i = 0; i < 10; i++)
+            controller.Update(Quaternion.Identity, 0f, -500f, 1f / 60f);
+
+        Assert.InRange(controller.TargetPitch, 0f, 1.48f);
+    }
+
+    [Fact]
+    public void AimControllerOutputsOnlyFiniteNormalizedCommands()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+
+        (float pitch, float yaw) = controller.Update(
+            Quaternion.Identity,
+            mouseDeltaX: 500f,
+            mouseDeltaY: -500f,
+            deltaSeconds: 1f / 60f);
+
+        Assert.True(float.IsFinite(pitch));
+        Assert.True(float.IsFinite(yaw));
+        Assert.InRange(pitch, -1f, 1f);
+        Assert.InRange(yaw, -1f, 1f);
     }
 }

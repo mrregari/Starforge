@@ -196,14 +196,19 @@ public static class ShipBuilderUi
     private static void DrawGameplay(ShipBuilderScene scene)
     {
         ImGui.SetNextWindowPos(new float2(16, 16), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(320, 164), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(340, 210), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / FLIGHT"u8))
         {
             ImGui.Text("SHIP CONTROL ACTIVE"u8);
-            ImGui.Text($"STEERING  {scene.SteeringMode}");
+            ImGui.Separator();
+            ImGui.Text("MOUSE  AIM SHIP DIRECTION"u8);
+            ImGui.Text("W / S  FORWARD / REVERSE"u8);
+            ImGui.Text("A / D  LEFT / RIGHT"u8);
+            ImGui.Text("X / Z  ROLL LEFT / RIGHT"u8);
+            ImGui.Text("THRUSTERS  AUTOMATIC"u8);
+            ImGui.Separator();
             ImGui.Text("B  RETURN TO PRIVATE SHIPYARD"u8);
-            ImGui.Text("F2  CHANGE STEERING MODE"u8);
-            ImGui.Text("F3  TOGGLE TEST ARENA  |  F4  TELEMETRY"u8);
+            ImGui.Text("F3  TEST ARENA  |  F4  TELEMETRY"u8);
 
             if (scene.DebugArenaAvailable)
             {
@@ -225,7 +230,7 @@ public static class ShipBuilderUi
         if (!scene.DebugTelemetryVisible)
             return;
 
-        ImGui.SetNextWindowPos(new float2(16, 194), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new float2(16, 240), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(330, 204), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("PHYSICS / TEST STAND"u8))
         {
