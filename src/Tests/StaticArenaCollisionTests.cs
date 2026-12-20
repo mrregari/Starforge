@@ -113,6 +113,60 @@ public sealed class StaticArenaCollisionTests
     }
 
 
+
+    [Fact]
+    public void ShipControl_OffCenterEngineStillMovesForwardWithRotationalCollisionEnabled()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+
+        var structure = new BlockStructure("Server propulsion CCD test", 9, 9, 9, content.Blocks);
+        int cx = structure.Core.X;
+        int cy = structure.Core.Y;
+        int cz = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(cx + 1, cy, cz, "block_hull"));
+        Assert.True(structure.PlaceBlockAt(cx - 1, cy, cz, "block_engine"));
+        Assert.True(structure.PlaceBlockAt(cx, cy + 1, cz, "block_reactor"));
+
+        Quaternion sideRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2f);
+        Quaternion liftRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        var sideThruster = new SpatialBlockPlacement(
+            content.Blocks.Get("block_engine").Id,
+            new BlockInstanceGeometry(
+                structure.CellToLocal(cx, cy, cz + 1),
+                BlockDimensions.Unit,
+                sideRotation));
+        var liftThruster = new SpatialBlockPlacement(
+            content.Blocks.Get("block_engine").Id,
+            new BlockInstanceGeometry(
+                structure.CellToLocal(cx, cy - 1, cz),
+                BlockDimensions.Unit,
+                liftRotation));
+        Assert.True(structure.TryPlaceSpatialBlocks([sideThruster, liftThruster], out _));
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
+        transform.Position = Vector3.Zero;
+        control.SetInput(new ShipControlState(
+            Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+
+        var systems = new EntitySystemRunner();
+        systems.Add(new ShipControlSystem());
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(new StaticBoxCollisionSystem());
+
+        for (int tick = 0; tick < 120; tick++)
+            systems.Update(entities, 1f / 60f);
+
+        Assert.True(
+            transform.Position.Z < -0.001f,
+            $"Forward thrust was blocked by static/rotational collision: position={transform.Position}, " +
+            $"linear={physics.LinearVelocity}, angular={physics.AngularVelocity}.");
+    }
+
     [Fact]
     public void RotationalSweep_DetectsMidArcHitWhenBothEndpointPosesAreClear()
     {
