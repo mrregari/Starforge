@@ -606,13 +606,13 @@ public static class ConvexBlockCollision
             Vector3 offsetA = pointA - rotationPivotA;
             Vector3 velocityA = linearDisplacementA
                 + Vector3.Cross(angularDisplacementA, offsetA);
-            float cosineA = Vector3.Dot(offsetA, separatingNormal);
             float accelerationBoundA = 0f;
             if (angularSpeedSquaredA > 1e-12f)
             {
                 Vector3 perpendicularA = offsetA
                     - angularAxisA * Vector3.Dot(offsetA, angularAxisA);
                 Vector3 tangentA = Vector3.Cross(angularAxisA, perpendicularA);
+                float cosineA = Vector3.Dot(perpendicularA, separatingNormal);
                 float sineA = Vector3.Dot(tangentA, separatingNormal);
                 float projectedAmplitudeA = MathF.Sqrt(cosineA * cosineA + sineA * sineA);
                 accelerationBoundA = angularSpeedSquaredA * projectedAmplitudeA;
@@ -624,13 +624,13 @@ public static class ConvexBlockCollision
                 Vector3 offsetB = pointB - rotationPivotB;
                 Vector3 velocityB = linearDisplacementB
                     + Vector3.Cross(angularDisplacementB, offsetB);
-                float cosineB = Vector3.Dot(offsetB, separatingNormal);
                 float accelerationBoundB = 0f;
                 if (angularSpeedSquaredB > 1e-12f)
                 {
                     Vector3 perpendicularB = offsetB
                         - angularAxisB * Vector3.Dot(offsetB, angularAxisB);
                     Vector3 tangentB = Vector3.Cross(angularAxisB, perpendicularB);
+                    float cosineB = Vector3.Dot(perpendicularB, separatingNormal);
                     float sineB = Vector3.Dot(tangentB, separatingNormal);
                     float projectedAmplitudeB = MathF.Sqrt(cosineB * cosineB + sineB * sineB);
                     accelerationBoundB = angularSpeedSquaredB * projectedAmplitudeB;
