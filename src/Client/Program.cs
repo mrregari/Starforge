@@ -252,8 +252,8 @@ static unsafe void Run(string[] args)
 
             string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
 
-            // Сначала проверяется TLS pin/сертификат, затем сервер проверяет логин и пароль
-            // и отдельно доказывает владение закрытым ключом выбранного устройства.
+            // Сначала выполняется OPAQUE-проверка пароля доступа (если она включена на сервере),
+            // затем защищённый транспорт используется для входа в аккаунт и проверки ключа устройства.
             networkClient = TcpGameClient.ConnectAsync(
                 host,
                 port,
@@ -261,7 +261,8 @@ static unsafe void Run(string[] args)
                 playerKeyPath: playerKeyPath,
                 userName: credentials.UserName,
                 password: credentials.Password,
-                registerAccount: credentials.RegisterAccount)
+                registerAccount: credentials.RegisterAccount,
+                serverAccessPassword: credentials.ServerAccessPassword)
                 .GetAwaiter().GetResult();
 
             Console.WriteLine($"Авторизация успешна: {credentials.UserName}.");
