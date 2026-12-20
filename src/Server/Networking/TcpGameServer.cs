@@ -49,6 +49,7 @@ public sealed class TcpGameServer(
     private const int MaximumConcurrentHandshakes = 32;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
     private const int MaxReplicatedShipBlockCount = 4096;
+    private const int MaximumDeveloperSpawnedEntitiesPerSector = 8;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly TcpListener _listener = new(address, port);
@@ -1579,6 +1580,16 @@ public sealed class TcpGameServer(
         if (!context.IsHomeSector)
         {
             message = "Тестовый корабль можно создать только в Home Sector.";
+            return false;
+        }
+
+        int existingTestShips = sender.Entities
+            .Query<DeveloperSpawnedEntityComponent>()
+            .Take(MaximumDeveloperSpawnedEntitiesPerSector)
+            .Count();
+        if (existingTestShips >= MaximumDeveloperSpawnedEntitiesPerSector)
+        {
+            message = $"Достигнут лимит временных тестовых кораблей ({MaximumDeveloperSpawnedEntitiesPerSector}). Выполните arena_reset.";
             return false;
         }
 
