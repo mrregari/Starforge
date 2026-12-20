@@ -19,3 +19,6 @@ obj/
 *.sfbuilder
 server-identity.bin
 server-pins.json
+
+# Локальные данные сервера при запуске из VS Code.
+/.local-data/

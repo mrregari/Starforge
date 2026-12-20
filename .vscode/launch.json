@@ -1,0 +1,64 @@
+{
+  "version": "0.2.0",
+  // Для обычной работы запускай Login Menu.
+  // Для отладки игрового процесса напрямую используй профиль Direct Gameplay:
+  // после старта в integrated terminal введи одну JSON-строку, например:
+  // {"userName":"dev_pilot","password":"<temporary-dev-password>","registerAccount":true}
+  // В терминале пароль будет виден при вводе — используй только временный dev-аккаунт.
+  "configurations": [
+    {
+      "name": "Starforge: Client Login Menu",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build-starforge-debug",
+      "program": "${workspaceFolder}/src/Client/bin/Debug/net10.0/Client.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Starforge: Client Gameplay (Direct Auth Debug)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build-starforge-debug",
+      "program": "${workspaceFolder}/src/Client/bin/Debug/net10.0/Client.dll",
+      "args": [
+        "--connect",
+        "127.0.0.1",
+        "7777",
+        "--auth-stdin"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "justMyCode": true
+    },
+    {
+      "name": "Starforge: Server (Local)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build-starforge-debug",
+      "program": "${workspaceFolder}/src/Server/bin/Debug/net10.0/Server.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "justMyCode": true,
+      "env": {
+        "STARFORGE_DATA_DIR": "${workspaceFolder}/.local-data/server"
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Starforge: Local Multiplayer (Server + Login Menu)",
+      "configurations": [
+        "Starforge: Server (Local)",
+        "Starforge: Client Login Menu"
+      ],
+      "stopAll": true
+    }
+  ]
+}
