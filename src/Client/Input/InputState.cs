@@ -44,6 +44,8 @@ public sealed class InputState
     private bool _transitionSector;
     private bool _fire;
     private bool _toggleSteeringMode;
+    private bool _toggleDebugArena;
+    private bool _toggleDebugTelemetry;
 
     public void OnKey(GlfwKey key, GlfwKeyAction action)
     {
@@ -61,6 +63,10 @@ public sealed class InputState
                 _fire = true;
             else if (key == GlfwKey.F2)
                 _toggleSteeringMode = true;
+            else if (key == GlfwKey.F3)
+                _toggleDebugArena = true;
+            else if (key == GlfwKey.F4)
+                _toggleDebugTelemetry = true;
             else if (key == GlfwKey.Delete)
                 _removeSelection = true;
             else if (IsControlDown() && key == GlfwKey.C)
@@ -326,6 +332,20 @@ public sealed class InputState
     {
         bool result = _toggleSteeringMode;
         _toggleSteeringMode = false;
+        return result;
+    }
+
+    public bool ConsumeToggleDebugArena()
+    {
+        bool result = _toggleDebugArena;
+        _toggleDebugArena = false;
+        return result;
+    }
+
+    public bool ConsumeToggleDebugTelemetry()
+    {
+        bool result = _toggleDebugTelemetry;
+        _toggleDebugTelemetry = false;
         return result;
     }
 }
