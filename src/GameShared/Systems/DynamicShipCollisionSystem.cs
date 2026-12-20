@@ -80,7 +80,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                         ResolveContact(first, second, contact);
                     }
 
-                    LastResolvedContactCount++;
                     LastResolvedManifoldPointCount += contact.Points.Length;
                     LastFirstEntityId = first.Entity.Id;
                     LastSecondEntityId = second.Entity.Id;
@@ -88,6 +87,10 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     LastContactNormal = contact.Normal;
                     LastPenetration = MathF.Max(LastPenetration, contact.Penetration);
                 }
+
+                // Счётчик контактов сохраняет прежнюю семантику: одна пара тел,
+                // независимо от числа независимых manifold-групп.
+                LastResolvedContactCount++;
 
                 // Контакт меняет траекторию тел внутри текущего шага. Старую линейную
                 // траекторию больше нельзя использовать для CCD с третьим кораблём.
