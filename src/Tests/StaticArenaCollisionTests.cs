@@ -193,10 +193,6 @@ public sealed class StaticArenaCollisionTests
         Assert.True(collisionSystem.LastImpactDamage > 0);
         Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
         Assert.Equal(DamageOutcome.Damaged, collisionSystem.LastImpactDamageOutcome);
-        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
-        Assert.True(collisionSystem.LastImpactClosingSpeed >= 2f);
-        Assert.True(collisionSystem.LastImpactDamage > 0);
-
         // Adaptive voxel damage can destroy a small fragment while the legacy integer HP
         // compatibility summary remains unchanged due to upward rounding. Verify lost material,
         // not an unrelated coarse integer health counter.
