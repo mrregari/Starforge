@@ -68,6 +68,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         // mutate velocities while this list is being built: all discrete contacts
         // must see the same pre-solve state.
         var sweptContacts = new List<BodyContact>();
+        var resolvedSweptPairs = new HashSet<(long FirstId, long SecondId)>();
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
@@ -109,6 +110,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             pair.Second.Refresh();
 
             LastSweptContactCount++;
+            resolvedSweptPairs.Add((pair.First.Entity.Id, pair.Second.Entity.Id));
             RecordResolvedContact(pair.First, pair.Second, refreshedContact);
         }
 
@@ -122,8 +124,11 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             for (int secondIndex = firstIndex + 1; secondIndex < bodies.Count; secondIndex++)
             {
                 CollisionBody second = bodies[secondIndex];
-                if (!first.Bounds.Overlaps(second.Bounds))
+                if (resolvedSweptPairs.Contains((first.Entity.Id, second.Entity.Id))
+                    || !first.Bounds.Overlaps(second.Bounds))
+                {
                     continue;
+                }
 
                 if (!TryFindContact(first, second, out CollisionContact contact)
                     || contact.IsSwept)
