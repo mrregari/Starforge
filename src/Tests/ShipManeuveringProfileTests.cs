@@ -13,7 +13,7 @@ public sealed class ShipManeuveringProfileTests
         new(10d, 10d, 10d, 0d, 0d, 0d);
 
     [Fact]
-    public void OneOffsetManeuveringThrusterProvidesOnlyOnePitchDirection()
+    public void OneOffsetManeuveringThrusterAddsOnlyOnePitchDirectionBeyondBaseAuthority()
     {
         ShipActuatorInstance engine = CreateActuator(
             1, ShipActuatorRole.ManeuveringThruster,
@@ -21,11 +21,13 @@ public sealed class ShipManeuveringProfileTests
 
         ShipManeuveringStats stats = ShipManeuveringProfile.Calculate(
             [engine], Vector3.Zero, UniformInertia);
+        ShipManeuveringStats baseline = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero, UniformInertia);
 
-        Assert.Equal(0f, stats.Pitch.Positive);
-        Assert.True(stats.Pitch.Negative > 0f);
-        Assert.Equal(0f, stats.Yaw.Maximum);
-        Assert.Equal(0f, stats.Roll.Maximum);
+        Assert.Equal(baseline.Pitch.Positive, stats.Pitch.Positive, 5);
+        Assert.True(stats.Pitch.Negative > baseline.Pitch.Negative);
+        Assert.Equal(baseline.Yaw.Maximum, stats.Yaw.Maximum, 5);
+        Assert.Equal(baseline.Roll.Maximum, stats.Roll.Maximum, 5);
     }
 
     [Fact]
@@ -59,10 +61,13 @@ public sealed class ShipManeuveringProfileTests
             Vector3.Zero,
             new ShipControlState(0f, Pitch: -1f, Yaw: 0f, Roll: 0f));
 
-        // Смещённый главный двигатель может создавать побочный момент при разгоне,
-        // но не получает команду поворота, если линейная тяга не включена.
-        Assert.Equal(0f, stats.Pitch.Positive);
-        Assert.True(stats.Pitch.Negative > 0f);
+        ShipManeuveringStats baseline = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero, UniformInertia);
+
+        // Базовый поворот есть в обоих направлениях; главный двигатель лишь
+        // немного повышает предел в сторону своего плеча.
+        Assert.Equal(baseline.Pitch.Positive, stats.Pitch.Positive, 5);
+        Assert.True(stats.Pitch.Negative > baseline.Pitch.Negative);
         Assert.Empty(idleFeedback.ActiveActuators);
         Assert.Equal(0f, idleFeedback.PitchActivity);
     }
@@ -101,10 +106,15 @@ public sealed class ShipManeuveringProfileTests
             Vector3.Zero,
             new StructureInertiaTensor(16d, 16d, 16d, 0d, 0d, 0d));
 
-        Assert.Equal(0f, stats.Pitch.Maximum);
-        Assert.Equal(0f, stats.Roll.Maximum);
-        Assert.Equal(0.75f, stats.Yaw.Positive, 5);
-        Assert.Equal(0.75f, stats.Yaw.Negative, 5);
+        ShipManeuveringStats baseline = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero, new StructureInertiaTensor(16d, 16d, 16d, 0d, 0d, 0d));
+
+        Assert.Equal(baseline.Pitch.Maximum, stats.Pitch.Maximum, 5);
+        Assert.Equal(baseline.Roll.Maximum, stats.Roll.Maximum, 5);
+        Assert.True(stats.Yaw.Positive > baseline.Yaw.Positive);
+        Assert.True(stats.Yaw.Negative > baseline.Yaw.Negative);
+        Assert.True(stats.Yaw.Positive <= baseline.Yaw.Positive * 1.08f);
+        Assert.True(stats.Yaw.Negative <= baseline.Yaw.Negative * 1.08f);
     }
 
     [Fact]
@@ -121,9 +131,30 @@ public sealed class ShipManeuveringProfileTests
             Vector3.Zero,
             new ShipControlState(0f, Pitch: -1f, Yaw: 0f, Roll: 0f));
 
-        Assert.True(stats.Pitch.Negative > 0f);
-        Assert.Equal(0f, stats.Pitch.Positive);
+        ShipManeuveringStats baseline = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero, UniformInertia);
+
+        Assert.Equal(baseline.Pitch.Positive, stats.Pitch.Positive, 5);
+        Assert.True(stats.Pitch.Negative > baseline.Pitch.Negative);
         Assert.Empty(idleFeedback.ActiveActuators);
+    }
+
+    [Fact]
+    public void BaseRotationAuthorityComesFromShipSizeNotInstalledEngines()
+    {
+        ShipManeuveringStats small = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero,
+            new StructureInertiaTensor(10d, 10d, 10d, 0d, 0d, 0d),
+            structureMass: 10f);
+        ShipManeuveringStats large = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero,
+            new StructureInertiaTensor(400d, 400d, 400d, 0d, 0d, 0d),
+            structureMass: 10f);
+
+        Assert.True(small.Yaw.Maximum > 0f);
+        Assert.True(large.Yaw.Maximum > 0f);
+        Assert.True(small.ControlAngularAcceleration.Y > large.ControlAngularAcceleration.Y);
+        Assert.True(small.Yaw.Maximum > large.Yaw.Maximum);
     }
 
     [Fact]
@@ -135,15 +166,16 @@ public sealed class ShipManeuveringProfileTests
 
         ShipManeuveringStats stats = ShipManeuveringProfile.Calculate(
             [pitchEngine], Vector3.Zero, UniformInertia, fallbackTorque: 20f);
+        ShipManeuveringStats baseline = ShipManeuveringProfile.Calculate(
+            [], Vector3.Zero, UniformInertia);
 
-        // Двигатель создаёт только отрицательный момент X; legacy значение
-        // заполняет отсутствующее положительное направление и остальные оси.
-        Assert.True(stats.Pitch.Positive > 0f);
-        Assert.True(stats.Pitch.Negative > 0f);
-        Assert.True(stats.Yaw.Positive > 0f);
-        Assert.True(stats.Yaw.Negative > 0f);
-        Assert.True(stats.Roll.Positive > 0f);
-        Assert.True(stats.Roll.Negative > 0f);
+        // Legacy-момент добавляет небольшой бонус только для отсутствующих направлений.
+        Assert.True(stats.Pitch.Positive > baseline.Pitch.Positive);
+        Assert.True(stats.Pitch.Negative > baseline.Pitch.Negative);
+        Assert.True(stats.Yaw.Positive > baseline.Yaw.Positive);
+        Assert.True(stats.Yaw.Negative > baseline.Yaw.Negative);
+        Assert.True(stats.Roll.Positive > baseline.Roll.Positive);
+        Assert.True(stats.Roll.Negative > baseline.Roll.Negative);
     }
 
     [Fact]

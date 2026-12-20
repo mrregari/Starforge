@@ -335,6 +335,44 @@ public sealed class ShipActuatorAllocationTests
     }
 
     [Fact]
+    public void ShipControlSystem_RotatesWithoutAttitudeEnginesAndLargeShipsTurnSlower()
+    {
+        Fixture smallFixture = CreateFixture(100f, []);
+        Fixture largeFixture = CreateFixture(
+            100f,
+            [],
+            ("block_reactor", -3, 0, 0),
+            ("block_reactor", -2, 0, 0),
+            ("block_reactor", 1, 0, 0),
+            ("block_reactor", 2, 0, 0),
+            ("block_reactor", 3, 0, 0));
+
+        static (EntityManager Entities, PhysicsComponent Physics) CreateControlledShip(Fixture fixture)
+        {
+            var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
+            Entity ship = entities.Spawn("ship_scout");
+            ship.SetComponent(fixture.Component);
+            ship.GetComponent<ShipControlComponent>().SetInput(
+                new ShipControlState(0f, Pitch: 0f, Yaw: 1f, Roll: 0f));
+            return (entities, ship.GetComponent<PhysicsComponent>());
+        }
+
+        var small = CreateControlledShip(smallFixture);
+        var large = CreateControlledShip(largeFixture);
+        var controlSystem = new ShipControlSystem();
+
+        controlSystem.Update(small.Entities, 0.1f);
+        controlSystem.Update(large.Entities, 0.1f);
+
+        float smallTurnRate = small.Physics.AngularVelocity.Length();
+        float largeTurnRate = large.Physics.AngularVelocity.Length();
+
+        Assert.True(smallTurnRate > 0f);
+        Assert.True(largeTurnRate > 0f);
+        Assert.True(smallTurnRate > largeTurnRate);
+    }
+
+    [Fact]
     public void ActuatorResponseTime_SmoothsOutputWithoutChangingItsDirection()
     {
         const string vectoring = """

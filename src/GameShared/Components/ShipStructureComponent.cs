@@ -146,8 +146,8 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     }
 
     /// <summary>
-    /// Возвращает максимальную угловую скорость по каждой оси на основе установленных
-    /// исполнительных модулей, их направлений, плеча относительно центра масс и типа.
+    /// Возвращает размерные пределы поворота и небольшой бонус от установленных приводов.
+    /// Базовая управляемость рассчитывается из тензора инерции и полной массы корпуса.
     /// </summary>
     public ShipManeuveringStats GetManeuveringStats()
     {
@@ -157,7 +157,8 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             Structure.Stats.CenterOfMass,
             Structure.Stats.InertiaTensor,
             propulsion.MaximumManeuveringTorque,
-            propulsion.PowerAvailability);
+            propulsion.PowerAvailability,
+            Structure.Stats.TotalMass);
     }
 
     /// <summary>
