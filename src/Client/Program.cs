@@ -67,7 +67,7 @@ static unsafe void Run(string[] args)
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
 
-    // Строительство начинается со свободного курсора; игровой режим захватит его при переключении.
+    // В полёте указатель свободен; камера захватывает мышь только на время удержания ПКМ.
 
     // Добавляем расширения Vulkan, необходимые текущей операционной системе.
     var instanceExtensions = new HashSet<string>();
@@ -969,16 +969,20 @@ static unsafe void Run(string[] args)
             || (scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse);
         bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen
-            ? Glfw.Constants.GLFW_CURSOR_NORMAL
-            : Glfw.Constants.GLFW_CURSOR_DISABLED;
+        // В обычном полёте указатель свободно перемещается по окну.
+        // Захват нужен только при удержании ПКМ для неограниченного вращения камеры.
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder
+            || developerConsoleOpen
+            || !input.IsRightMouseDown
+                ? Glfw.Constants.GLFW_CURSOR_NORMAL
+                : Glfw.Constants.GLFW_CURSOR_DISABLED;
 
         // Сверяемся с фактическим состоянием GLFW, а не только с локальным кешем.
         // Это повторно захватывает указатель, если оконная система сбросила режим курсора.
         if (window.GetInputMode(GlfwInputMode.Cursor) != desiredCursorMode)
         {
             window.SetInputMode(GlfwInputMode.Cursor, desiredCursorMode);
-            input.ResetCursorDelta();
+            input.ResetCursorDelta(ignoreNextCursorPosition: true);
         }
 
         int desiredRawMouseMotion = desiredCursorMode == Glfw.Constants.GLFW_CURSOR_DISABLED

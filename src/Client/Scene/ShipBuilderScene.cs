@@ -775,8 +775,8 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
-        // В строительстве луч строится из реальной позиции свободного курсора.
-        // В игровом режиме курсор захвачен, поэтому прицел остаётся в центре экрана.
+        // В строительстве и обычном полёте луч строится из реальной позиции указателя.
+        // При удержании ПКМ курсор захвачен, и луч идёт из центра камеры.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
 
