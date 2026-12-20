@@ -21,8 +21,8 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-// Публичный сервер может автоматически получать и обновлять доверенный CA сертификат через ACME.
-// Для localhost/LAN без публичного DNS сохраняется self-signed + проверяемый pin.
+// Публичный сервер может автоматически получать и обновлять доверенный CA-сертификат через ACME.
+// Для закрытого localhost/LAN сервера без публичного DNS используется OPAQUE-пароль доступа.
 AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
 using var tlsCertificateProvider = new TlsServerCertificateProvider(
     dataDirectory,
