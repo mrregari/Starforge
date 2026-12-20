@@ -150,7 +150,7 @@ public sealed class InputState
     {
         float throttle = Axis(GlfwKey.W, GlfwKey.S);
         float strafe = Axis(GlfwKey.D, GlfwKey.A);
-        float roll = Axis(GlfwKey.X, GlfwKey.Z);
+        float roll = Axis(GlfwKey.Z, GlfwKey.X);
 
         return new ShipControlState(
             Throttle: throttle,
