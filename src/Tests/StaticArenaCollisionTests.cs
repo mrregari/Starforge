@@ -510,8 +510,10 @@ public sealed class StaticArenaCollisionTests
 
         // Финишная стена расположена на Z=-52. Корабль должен остановить swept SAT,
         // хотя за один тик без collision он пролетел бы далеко за границы полигона.
+        // Стена находится перед носом (-Z), поэтому учитываем именно носовой
+        // вылет, а не кормовой габарит (там теперь установлен реверсный двигатель).
         float requiredMinimumZ = -52f + 0.5f
-            + MathF.Max(MathF.Abs(structure.Stats.BoundsMin.Z), MathF.Abs(structure.Stats.BoundsMax.Z))
+            - structure.Stats.BoundsMin.Z
             - 0.05f;
         Assert.True(transform.Position.Z >= requiredMinimumZ);
         Assert.True(transform.Position.Z < 0f);

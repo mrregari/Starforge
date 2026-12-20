@@ -1,0 +1,54 @@
+using System.Numerics;
+using Engine.Entities;
+using GameShared.Components;
+using GameShared.Content;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class StarterShipFlightTests
+{
+    [Fact]
+    public void StarterShip_TranslatesInAllSixDirectionsThroughGameplaySystems()
+    {
+        GameContent content = ContentLoader.Load();
+        (string Name, ShipControlState Input, Vector3 Direction)[] commands =
+        [
+            ("W / forward", new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f), -Vector3.UnitZ),
+            ("S / reverse", new ShipControlState(Throttle: -1f, Pitch: 0f, Yaw: 0f, Roll: 0f), Vector3.UnitZ),
+            ("D / right", new ShipControlState(0f, 0f, 0f, 0f, Strafe: 1f), Vector3.UnitX),
+            ("A / left", new ShipControlState(0f, 0f, 0f, 0f, Strafe: -1f), -Vector3.UnitX),
+            ("Space / up", new ShipControlState(0f, 0f, 0f, 0f, Vertical: 1f), Vector3.UnitY),
+            ("Ctrl / down", new ShipControlState(0f, 0f, 0f, 0f, Vertical: -1f), -Vector3.UnitY)
+        ];
+
+        foreach ((string name, ShipControlState input, Vector3 expectedDirection) in commands)
+        {
+            EntityManager entities = content.CreateEntityManager();
+            Entity ship = entities.Spawn("ship_scout");
+            ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+
+            TransformComponent transform = ship.GetComponent<TransformComponent>();
+            Vector3 startPosition = new(0f, 100f, 0f);
+            transform.Position = startPosition;
+            ship.GetComponent<ShipControlComponent>().SetInput(input);
+
+            var systems = content.CreateSystemRunner();
+            for (int tick = 0; tick < 120; tick++)
+                systems.Update(entities, 1f / 60f);
+
+            Vector3 displacement = transform.Position - startPosition;
+            float distance = displacement.Length();
+            Assert.True(
+                distance > 0.1f,
+                $"{name} produced insufficient movement: displacement={displacement}, " +
+                $"velocity={ship.GetComponent<PhysicsComponent>().LinearVelocity}.");
+
+            float alignment = Vector3.Dot(Vector3.Normalize(displacement), expectedDirection);
+            Assert.True(
+                alignment > 0.95f,
+                $"{name} moved in the wrong direction: displacement={displacement}, " +
+                $"expected={expectedDirection}, alignment={alignment:F3}.");
+        }
+    }
+}

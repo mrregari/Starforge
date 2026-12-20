@@ -23,6 +23,21 @@ public sealed class ShipInputTests
     }
 
     [Fact]
+    public void InputState_MapsAAndDToOppositeStrafeDirections()
+    {
+        var input = new InputState();
+
+        input.OnKey(GlfwKey.D, GlfwKeyAction.Press);
+        ShipControlState right = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(1f, right.Strafe);
+
+        input.OnKey(GlfwKey.D, GlfwKeyAction.Release);
+        input.OnKey(GlfwKey.A, GlfwKeyAction.Press);
+        ShipControlState left = input.GetShipControlState(ShipSteeringMode.Keyboard, 1f / 60f);
+        Assert.Equal(-1f, left.Strafe);
+    }
+
+    [Fact]
     public void InputState_MapsSpaceAndControlToVerticalThrust()
     {
         var input = new InputState();
