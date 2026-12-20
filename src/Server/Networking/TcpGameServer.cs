@@ -42,6 +42,9 @@ public sealed class TcpGameServer(
     IReadOnlySet<Guid>? developerPlayerIds = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
+    private const float WeaponRange = 100f;
+    private const float WeaponDamage = 10f;
+    private const string WeaponPrototype = "block_weapon";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -1687,13 +1690,16 @@ public sealed class TcpGameServer(
     {
         bool accepted;
         string message = "Команда не выполнена.";
+        Entity? damagedShip = null;
+        ClientConnection? damagedShipOwner = null;
         try
         {
             lock (_simulationLock)
             {
                 accepted = sender.IsBuilderMode
-                    ? sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteCommand(sender, command, out message))
-                    : TryExecuteCommand(sender, command, out message);
+                    ? sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                        TryExecuteCommand(sender, command, out message, out damagedShip, out damagedShipOwner))
+                    : TryExecuteCommand(sender, command, out message, out damagedShip, out damagedShipOwner);
             }
         }
         catch (ArgumentException exception)
@@ -1719,11 +1725,25 @@ public sealed class TcpGameServer(
 
         await sender.SendAsync(result, cancellationToken);
 
-        // Реплицируем только владельцу этой песочницы. Общей рассылки здесь намеренно нет.
-        if (accepted)
+        // Builder-правки меняют личную песочницу. Выстрел меняет выбранный сервером чужой корабль.
+        if (accepted && command.Type != NetworkMessageTypes.DamageBlock)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
-        if (accepted && !sender.IsBuilderMode && command.Type == NetworkMessageTypes.DamageBlock)
-            BroadcastRemoteShipGeometry(sender);
+
+        if (accepted && damagedShip is not null && command.Type == NetworkMessageTypes.DamageBlock)
+        {
+            // Владелец получает WorldDelta для своей локальной конструкции; остальные участники
+            // получают geometry delta для удалённого корабля. При отключённом владельце snapshot
+            // сектора уже содержит повреждение и восстановит его при следующем входе.
+            if (damagedShipOwner is not null)
+            {
+                ServerMessage ownerDelta;
+                lock (_simulationLock)
+                    ownerDelta = CreateWorldDelta(damagedShipOwner);
+                await damagedShipOwner.SendAsync(ownerDelta, cancellationToken);
+            }
+
+            BroadcastRemoteShipGeometry(sender.Runtime, damagedShip, damagedShipOwner);
+        }
     }
 
     private async Task ProcessBatchCommandAsync(
@@ -2344,8 +2364,15 @@ public sealed class TcpGameServer(
         return true;
     }
 
-    private bool TryExecuteCommand(ClientConnection sender, ClientCommand command, out string message)
+    private bool TryExecuteCommand(
+        ClientConnection sender,
+        ClientCommand command,
+        out string message,
+        out Entity? damagedShip,
+        out ClientConnection? damagedShipOwner)
     {
+        damagedShip = null;
+        damagedShipOwner = null;
         message = "Неизвестный тип команды.";
         bool isDamage = command.Type == NetworkMessageTypes.DamageBlock;
         if (isDamage == sender.IsBuilderMode)
@@ -2380,18 +2407,16 @@ public sealed class TcpGameServer(
 
         if (command.Type == NetworkMessageTypes.DamageBlock)
         {
-            DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRay(
-                world, origin, direction, BuildReach, 10f, out _);
-            if (outcome == DamageOutcome.None)
-            {
-                message = "Выстрел не попал в блок.";
-                return false;
-            }
-
-            message = outcome == DamageOutcome.Destroyed
-                ? "Блок разрушен в игровом мире."
-                : "Блок получил урон в игровом мире.";
-            return true;
+            // Origin клиента используется только как sanity check. Фактическое начало луча
+            // берётся из Transform принадлежащего игроку корабля, чтобы нельзя было стрелять
+            // из произвольной точки мира.
+            return TryApplyShipWeaponHit(
+                sender,
+                origin,
+                Vector3.Normalize(direction),
+                out damagedShip,
+                out damagedShipOwner,
+                out message);
         }
 
         if (command.Type == NetworkMessageTypes.PlaceBlock)
@@ -2427,6 +2452,165 @@ public sealed class TcpGameServer(
         }
 
         return false;
+    }
+
+    private bool TryApplyShipWeaponHit(
+        ClientConnection sender,
+        Vector3 clientRayOrigin,
+        Vector3 worldDirection,
+        out Entity? damagedShip,
+        out ClientConnection? damagedShipOwner,
+        out string message)
+    {
+        damagedShip = null;
+        damagedShipOwner = null;
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? shooter)
+            || shooter is null
+            || !IsOwnedBy(shooter, sender.PlayerId)
+            || !shooter.TryGetComponent<TransformComponent>(out TransformComponent? shooterTransform)
+            || shooterTransform is null
+            || !shooter.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shooterStructure)
+            || shooterStructure is null)
+        {
+            message = "Выстрел отклонён: сервер не нашёл ваш активный корабль.";
+            return false;
+        }
+
+        if (!HasWeaponModule(shooterStructure.Structure))
+        {
+            message = "Выстрел отклонён: на корабле нет установленного оружия.";
+            return false;
+        }
+
+        if (!IsFinite(clientRayOrigin)
+            || Vector3.DistanceSquared(clientRayOrigin, shooterTransform.Position) > 2_500f
+            || !IsFinite(worldDirection)
+            || worldDirection.LengthSquared() < 1e-8f
+            || !sender.Runtime.Sectors.TryGetSector(shooter.Id, out SectorId shooterSector))
+        {
+            message = "Выстрел отклонён: некорректное направление или положение прицела.";
+            return false;
+        }
+
+        // Камера может находиться позади корабля, но не определяет точку появления выстрела.
+        Vector3 authoritativeOrigin = shooterTransform.Position;
+        worldDirection = Vector3.Normalize(worldDirection);
+
+        Entity? bestTarget = null;
+        ShipStructureComponent? bestStructure = null;
+        Vector3 bestLocalOrigin = default;
+        Vector3 bestLocalDirection = default;
+        float bestLocalReach = 0f;
+        float bestDistance = float.PositiveInfinity;
+
+        foreach (Entity candidate in sender.Entities.Query<TransformComponent, ShipStructureComponent>())
+        {
+            if (candidate.Id == shooter.Id
+                || !sender.Runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != shooterSector
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? targetTransform)
+                || targetTransform is null
+                || !candidate.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? targetStructure)
+                || targetStructure is null)
+            {
+                continue;
+            }
+
+            // Не позволяем атаковать корабль игрока, который сейчас находится в приватной верфи.
+            ClientConnection? targetOwner = _clients.Values.FirstOrDefault(connection =>
+                ReferenceEquals(connection.Runtime, sender.Runtime)
+                && connection.ControlledEntityId == candidate.Id);
+            if (targetOwner?.IsBuilderMode == true)
+                continue;
+
+            Matrix4x4 targetWorld =
+                Matrix4x4.CreateScale(targetTransform.Scale)
+                * Matrix4x4.CreateFromQuaternion(targetTransform.Rotation)
+                * Matrix4x4.CreateTranslation(targetTransform.Position);
+            if (!Matrix4x4.Invert(targetWorld, out Matrix4x4 inverseTargetWorld))
+                continue;
+
+            Vector3 localOrigin = Vector3.Transform(authoritativeOrigin, inverseTargetWorld);
+            Vector3 localDirectionRaw = Vector3.TransformNormal(worldDirection, inverseTargetWorld);
+            float localDirectionLength = localDirectionRaw.Length();
+            if (!IsFinite(localOrigin)
+                || !IsFinite(localDirectionRaw)
+                || !float.IsFinite(localDirectionLength)
+                || localDirectionLength < 1e-8f)
+            {
+                continue;
+            }
+
+            Vector3 localDirection = localDirectionRaw / localDirectionLength;
+            float localReach = WeaponRange * localDirectionLength;
+            if (!targetStructure.Structure.Raycast(
+                localOrigin, localDirection, localReach, out BlockRaycastHit hit))
+            {
+                continue;
+            }
+
+            Vector3 worldHitPoint = Vector3.Transform(hit.Position, targetWorld);
+            float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
+            if (!float.IsFinite(worldDistance)
+                || worldDistance < 0f
+                || worldDistance > WeaponRange
+                || worldDistance >= bestDistance)
+            {
+                continue;
+            }
+
+            bestTarget = candidate;
+            bestStructure = targetStructure;
+            bestLocalOrigin = localOrigin;
+            bestLocalDirection = localDirection;
+            bestLocalReach = localReach;
+            bestDistance = worldDistance;
+            damagedShipOwner = targetOwner;
+        }
+
+        if (bestTarget is null || bestStructure is null)
+        {
+            message = "Промах: в пределах дальности нет корабля на линии огня.";
+            return false;
+        }
+
+        DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRay(
+            bestStructure.Structure,
+            bestLocalOrigin,
+            bestLocalDirection,
+            bestLocalReach,
+            WeaponDamage,
+            out BlockRaycastHit damagedHit);
+        if (outcome == DamageOutcome.None)
+        {
+            damagedShipOwner = null;
+            message = "Выстрел не нанёс урон: цель изменилась до применения попадания.";
+            return false;
+        }
+
+        damagedShip = bestTarget;
+        BlockDefinition? definition = bestStructure.Structure.Registry.Find(damagedHit.Block.Id);
+        message = outcome == DamageOutcome.Destroyed
+            ? $"Попадание в корабль #{bestTarget.Id}: уничтожен блок «{definition?.Name ?? "неизвестный блок"}»."
+            : $"Попадание в корабль #{bestTarget.Id}: повреждён блок «{definition?.Name ?? "неизвестный блок"}».";
+        return true;
+    }
+
+    private static bool HasWeaponModule(BlockStructure structure)
+    {
+        if (!structure.Registry.TryGet(WeaponPrototype, out BlockDefinition weapon))
+            return false;
+
+        for (int z = 0; z < structure.Grid.SizeZ; z++)
+        for (int y = 0; y < structure.Grid.SizeY; y++)
+        for (int x = 0; x < structure.Grid.SizeX; x++)
+        {
+            if (structure.Grid.GetBlock(x, y, z).Id == weapon.Id)
+                return true;
+        }
+
+        return structure.EnumerateSpatialBlocks().Any(block => block.Block.Id == weapon.Id);
     }
 
     private ServerMessage CreateEntitySnapshot(
@@ -2572,22 +2756,29 @@ public sealed class TcpGameServer(
         if (!owner.Entities.TryGet(owner.ControlledEntityId, out Entity? ship) || ship is null)
             return;
 
+        BroadcastRemoteShipGeometry(owner.Runtime, ship, owner);
+    }
+
+    private void BroadcastRemoteShipGeometry(
+        SectorRuntime runtime,
+        Entity ship,
+        ClientConnection? excludedRecipient)
+    {
         RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
         if (snapshot is null)
             return;
 
         lock (_simulationLock)
         {
-            SectorRuntime ownerRuntime = owner.Runtime;
-            if (!ownerRuntime.Sectors.TryGetSector(owner.ControlledEntityId, out SectorId ownerSector))
+            if (!runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
                 return;
 
             foreach (ClientConnection recipient in _clients.Values)
             {
-                if (ReferenceEquals(recipient, owner)
-                    || !ReferenceEquals(recipient.Runtime, ownerRuntime)
+                if (ReferenceEquals(recipient, excludedRecipient)
+                    || !ReferenceEquals(recipient.Runtime, runtime)
                     || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
-                    || recipientSector != ownerSector)
+                    || recipientSector != shipSector)
                 {
                     continue;
                 }
@@ -3195,7 +3386,7 @@ public sealed class TcpGameServer(
         private readonly object _shipInputLock = new();
         private readonly TokenBucket _messageBudget = new(120d, 240d);
         private readonly TokenBucket _builderEditBudget = new(8d, 16d);
-        private readonly TokenBucket _damageBudget = new(10d, 20d);
+        private readonly TokenBucket _damageBudget = new(2d, 4d);
         private readonly TokenBucket _snapshotBudget = new(4d, 8d);
         private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
         private readonly TokenBucket _developerCommandBudget = new(1d, 5d);

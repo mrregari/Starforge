@@ -120,6 +120,67 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task WeaponFire_DamagesAnotherPlayersShipAndReplicatesTheHit()
+    {
+        using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer first = await TestPeer.ConnectAsync(server, firstKey);
+        await using TestPeer second = await TestPeer.ConnectAsync(server, secondKey);
+
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        long firstShipId = firstEntities.ControlledEntityId;
+        long secondShipId = secondEntities.ControlledEntityId;
+        Assert.NotEqual(firstShipId, secondShipId);
+
+        // Дожидаемся, пока первый клиент получит реплику второго корабля в общем секторе.
+        ServerMessage joined = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
+                && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
+            NetworkTimeout);
+        Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
+
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9101,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0.3f,
+            BlockId: 0));
+
+        ServerMessage shotResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
+            NetworkTimeout);
+        Assert.True(shotResult.Accepted, shotResult.Message);
+        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Нападающий получает геометрию цели с новой revision.
+        ServerMessage remoteDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShipDeltas?.Any(delta =>
+                    delta.EntityId == secondShipId && delta.BlockChanges.Length > 0) == true,
+            NetworkTimeout);
+        RemoteShipGeometryDelta targetDelta =
+            Assert.Single(remoteDamage.RemoteShipDeltas!.Where(delta => delta.EntityId == secondShipId));
+        Assert.NotEmpty(targetDelta.BlockChanges);
+
+        // Владелец корабля получает WorldDelta для своей локальной геометрии, а не только удалённый snapshot.
+        ServerMessage ownerDamage = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.WorldDelta
+                && message.Blocks is { Length: > 0 },
+            NetworkTimeout);
+        Assert.NotEmpty(ownerDamage.Blocks!);
+    }
+
+    [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
         await using RunningServer server = RunningServer.Start(withPropulsionModules: true);

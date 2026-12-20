@@ -4104,9 +4104,21 @@ public sealed class ShipBuilderScene
 
     private void Fire()
     {
+        // В сетевом режиме цель выбирает сервер среди всех кораблей текущего сектора.
+        // Клиент отправляет только направление прицела; наличие цели и попадание не доверяются клиенту.
+        if (_networkClient is not null)
+        {
+            if (Mode == ClientGameMode.Gameplay
+                && !_networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection))
+            {
+                Console.WriteLine("Не удалось отправить выстрел серверу.");
+            }
+            return;
+        }
+
         if (IsSpatialTargetActive)
         {
-            Console.WriteLine("Попадание в свободный spatial-блок пока не поддерживает боевое повреждение.");
+            Console.WriteLine("Попадание в свободный spatial-блок пока не поддерживает локальное боевое повреждение.");
             return;
         }
 
@@ -4115,12 +4127,6 @@ public sealed class ShipBuilderScene
 
         var structure = _targetStructure;
         var hit = _target;
-        // В сетевом режиме сервер сам проверяет луч и применяет урон в игровом пространстве.
-        if (_networkClient is not null)
-        {
-            _networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection);
-            return;
-        }
         var definition = _registry.Find(hit.Block.Id);
         string blockName = definition?.Name ?? "блок";
 
