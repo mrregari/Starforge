@@ -187,8 +187,16 @@ public sealed class MultiplayerNetworkIntegrationTests
         // сохраняет неподходящие сообщения в буфере, поэтому порядок доставки не влияет на тест.
         ServerMessage remoteDamage = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && (message.RemoteShipDeltas?.Any(delta => delta.EntityId == secondShipId) == true
-                    || message.RemoteShips?.Any(snapshot => snapshot.EntityId == secondShipId) == true),
+                && (
+                    message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondShipId
+                        && (delta.BlockChanges.Length > 0
+                            || delta.SpatialBlockChanges.Length > 0
+                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
+                    || message.RemoteShips?.Any(snapshot =>
+                        snapshot.EntityId == secondShipId
+                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
+                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
             NetworkTimeout);
 
         if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
