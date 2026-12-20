@@ -676,6 +676,11 @@ public static class ConvexBlockCollision
         return earliestAdvance;
     }
 
+    private static BlockInstanceGeometry TranslateGeometry(
+        BlockInstanceGeometry geometry,
+        Vector3 displacement) =>
+        new(geometry.Center + displacement, geometry.Dimensions, geometry.Orientation);
+
     private static BlockInstanceGeometry RotateGeometryAroundPivot(
         BlockInstanceGeometry geometry,
         Vector3 pivot,
