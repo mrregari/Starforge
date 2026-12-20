@@ -20,6 +20,7 @@ using GameShared.Systems;
 using GameShared.World;
 using Starforge.Server.World;
 using Starforge.Server.Security;
+using Starforge.Server.Debugging;
 
 namespace Starforge.Server.Networking;
 
@@ -37,7 +38,8 @@ public sealed class TcpGameServer(
     FileSectorSnapshotStore? snapshotStore = null,
     X509Certificate2? tlsCertificate = null,
     FileBuilderRoomStore? builderRoomStore = null,
-    Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null) : IAsyncDisposable
+    Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null,
+    IReadOnlySet<Guid>? developerPlayerIds = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
@@ -60,6 +62,10 @@ public sealed class TcpGameServer(
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
+    private readonly HashSet<Guid> _developerPlayerIds = developerPlayerIds is null
+        ? new HashSet<Guid>()
+        : new HashSet<Guid>(developerPlayerIds);
+    private readonly DeveloperCommandRegistry _developerCommands = new();
     private readonly ConcurrentDictionary<string, AuthenticationFailureWindow> _authenticationFailures = new(StringComparer.Ordinal);
     private SectorRuntimeManager _sectorRuntimes = null!;
     private float _entityReplicationElapsed;
@@ -680,6 +686,17 @@ public sealed class TcpGameServer(
                     // Сетевой поток только помещает последний ввод в mailbox.
                     // Компонент ECS будет изменён исключительно из главного потока симуляции.
                     connection.TryQueueShipInput(shipInput);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.DeveloperCommand)
+                {
+                    ClientDeveloperCommand? developerCommand =
+                        JsonSerializer.Deserialize<ClientDeveloperCommand>(line, JsonOptions);
+                    if (developerCommand is null || !developerCommand.IsValid)
+                        break;
+
+                    await ProcessDeveloperCommandAsync(connection, developerCommand, serverToken);
                     continue;
                 }
 
@@ -1470,6 +1487,45 @@ public sealed class TcpGameServer(
 
         if (deployedShip)
             BroadcastRemoteShipGeometry(sender);
+    }
+
+    private async Task ProcessDeveloperCommandAsync(
+        ClientConnection sender,
+        ClientDeveloperCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+
+        if (!_developerPlayerIds.Contains(sender.PlayerId))
+        {
+            accepted = false;
+            message = "Команда отклонена: для этого PlayerId не выдан доступ разработчика.";
+        }
+        else
+        {
+            lock (_simulationLock)
+            {
+                var context = new DeveloperCommandContext(
+                    sender.PlayerId,
+                    sender.IsBuilderMode,
+                    sender.Runtime.Id == GalaxyRegistry.HomeSectorId,
+                    sender.Runtime.Id,
+                    sender.ControlledEntityId,
+                    _clients.Count,
+                    _sectorRuntimes.LoadedRuntimeCount,
+                    _sectorRuntimes.ActiveRuntimeCount);
+
+                accepted = _developerCommands.TryExecute(command.Command, context, out message);
+            }
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
     }
 
     private async Task ProcessCommandAsync(
@@ -2990,6 +3046,7 @@ public sealed class TcpGameServer(
         private readonly TokenBucket _damageBudget = new(10d, 20d);
         private readonly TokenBucket _snapshotBudget = new(4d, 8d);
         private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
+        private readonly TokenBucket _developerCommandBudget = new(1d, 5d);
         private ShipControlState? _pendingShipInput;
         private long _lastShipInputSequence;
         private int _disposed;
@@ -3049,6 +3106,9 @@ public sealed class TcpGameServer(
 
             if (messageType == NetworkMessageTypes.DamageBlock)
                 return _damageBudget.TryConsume();
+
+            if (messageType == NetworkMessageTypes.DeveloperCommand)
+                return _developerCommandBudget.TryConsume();
 
             if (IsBuilderMode && messageType is
                 NetworkMessageTypes.PlaceBlock or

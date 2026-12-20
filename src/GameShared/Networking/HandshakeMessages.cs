@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 27;
+    public const int Version = 28;
 }
 
 public static class NetworkMessageTypes
@@ -41,6 +41,7 @@ public static class NetworkMessageTypes
     public const string DamageBlock = "damageBlock";
     public const string AuthenticationChallenge = "authenticationChallenge";
     public const string AuthenticationProof = "authenticationProof";
+    public const string DeveloperCommand = "developerCommand";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -89,6 +90,17 @@ public sealed record ClientRemoteShipSnapshotRequest(
         && RequestId > 0
         && EntityId > 0
         && KnownGeometryRevision >= 0;
+}
+
+/// <summary>Запрос серверной developer-команды. Право проверяется сервером по PlayerId из аутентифицированной сессии.</summary>
+public sealed record ClientDeveloperCommand(string Type, long RequestId, string Command)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.DeveloperCommand
+        && RequestId > 0
+        && !string.IsNullOrWhiteSpace(Command)
+        && Command.Length <= 256
+        && Command.All(character => !char.IsControl(character));
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>

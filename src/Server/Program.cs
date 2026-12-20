@@ -9,6 +9,7 @@ using GameShared.World;
 using Starforge.Server.Networking;
 using Starforge.Server.Security;
 using Starforge.Server.World;
+using Starforge.Server.Debugging;
 
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
@@ -51,6 +52,23 @@ string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAY
     ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
 var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
 Console.WriteLine($"Реестр PlayerId: {identityRegistryPath}");
+
+IReadOnlySet<Guid> developerPlayerIds;
+try
+{
+    developerPlayerIds = DeveloperAccessList.Parse(
+        Environment.GetEnvironmentVariable(DeveloperAccessList.EnvironmentVariableName));
+}
+catch (FormatException exception)
+{
+    throw new InvalidOperationException(
+        $"Некорректное значение {DeveloperAccessList.EnvironmentVariableName}: {exception.Message}",
+        exception);
+}
+Console.WriteLine(
+    developerPlayerIds.Count == 0
+        ? "Developer-команды отключены: список PlayerId пуст."
+        : $"Developer-доступ выдан для {developerPlayerIds.Count} PlayerId.");
 
 // Ключи независимы. Старые переменные окружения при первом запуске переносятся
 // в закрытый каталог keys; если сохранения существуют без ключа, запуск прекращается.
@@ -99,7 +117,8 @@ var networkServer = new TcpGameServer(
     snapshotStore,
     tlsCertificateProvider.CurrentCertificate,
     builderRoomStore,
-    tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext);
+    tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
+    developerPlayerIds: developerPlayerIds);
 networkServer.Start();
 
 var loop = new FixedStepLoop();

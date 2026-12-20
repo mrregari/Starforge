@@ -493,6 +493,29 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Отправляет developer-команду; право выполнения независимо проверяется сервером.</summary>
+    public bool SendDeveloperCommand(string command) =>
+        SendDeveloperCommand(command, out _);
+
+    /// <summary>Отправляет developer-команду и возвращает RequestId для сопоставления ответа.</summary>
+    public bool SendDeveloperCommand(string command, out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || string.IsNullOrWhiteSpace(command))
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var message = new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            requestId,
+            command);
+        if (message.IsValid && _outgoing.Writer.TryWrite(message))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);

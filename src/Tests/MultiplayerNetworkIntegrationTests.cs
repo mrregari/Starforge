@@ -31,6 +31,25 @@ public sealed class MultiplayerNetworkIntegrationTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task DeveloperCommand_IsRejectedForAuthenticatedPlayerWithoutServerGrant()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9001,
+            Command: "status"));
+
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9001,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("доступ разработчика", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
         await using RunningServer server = RunningServer.Start(withPropulsionModules: true);
