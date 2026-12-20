@@ -376,8 +376,8 @@ public sealed class StaticArenaCollisionTests
         SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
         SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
 
-        Assert.Equal(3, home.Systems.Count);
-        Assert.Equal(2, destination.Systems.Count);
+        Assert.Equal(4, home.Systems.Count);
+        Assert.Equal(3, destination.Systems.Count);
         Assert.Equal(DebugArenaGeometry.ObstacleCount, new StaticBoxCollisionSystem().ColliderCount);
     }
 
