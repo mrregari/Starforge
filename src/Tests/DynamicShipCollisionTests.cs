@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Entities;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Physics;
