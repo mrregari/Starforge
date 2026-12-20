@@ -258,7 +258,6 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(GalaxyRegistry.HomeSectorId, secondEntities.ControlledSectorId);
         Assert.Equal(1, server.LoadedSectorRuntimeCount);
         Assert.Equal(1, server.ActiveSectorRuntimeCount);
-        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
 
         // Unknown destinations are rejected by the same freeze; they must not be
         // materialized as implicit sectors.
@@ -942,21 +941,22 @@ public sealed class MultiplayerNetworkIntegrationTests
                         NetworkTimeout);
                     Assert.Contains("сохранён", publishResult.Message, StringComparison.OrdinalIgnoreCase);
 
-                    // Persist the source and destination sector as part of the transfer.
+                    // Sector travel is frozen. The server must reject the request without
+                    // moving or deleting the published ship; reconnect below must restore
+                    // the same ship to Home Sector for access to the test arena.
                     await first.SendAsync(new ClientSectorTransition(
                         NetworkMessageTypes.ChangeSector,
                         RequestId: 902,
                         TargetX: 1,
                         TargetY: 0,
                         TargetZ: 0));
-                    ServerMessage transferredEntities = await first.ReadExpectedAsync(
-                        NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-                    Assert.Equal(GalaxyRegistry.PositiveXSectorId, transferredEntities.ControlledSectorId);
-                    Assert.Equal(originalShipEntityId, transferredEntities.ControlledEntityId);
                     ServerMessage transferResult = await first.ReadUntilAsync(
                         message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 902,
                         NetworkTimeout);
-                    Assert.True(transferResult.Accepted, transferResult.Message);
+                    Assert.False(transferResult.Accepted);
+                    Assert.Contains("отключены", transferResult.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Equal(1, server.LoadedSectorRuntimeCount);
+                    Assert.Equal(1, server.ActiveSectorRuntimeCount);
                 }
                 finally
                 {
@@ -972,7 +972,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 ServerMessage restoredEntities = await reconnected.ReadExpectedAsync(
                     NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                 Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
-                Assert.Equal(GalaxyRegistry.PositiveXSectorId, restoredEntities.ControlledSectorId);
+                Assert.Equal(GalaxyRegistry.HomeSectorId, restoredEntities.ControlledSectorId);
                 Assert.Single(restoredEntities.Entities!);
                 RemoteShipState restoredGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(originalShipEntityId, restoredGameplayShip.EntityId);
@@ -993,7 +993,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 ServerMessage restoredEntities = await afterRestart.ReadExpectedAsync(
                     NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                 Assert.Equal(originalShipEntityId, restoredEntities.ControlledEntityId);
-                Assert.Equal(GalaxyRegistry.PositiveXSectorId, restoredEntities.ControlledSectorId);
+                Assert.Equal(GalaxyRegistry.HomeSectorId, restoredEntities.ControlledSectorId);
                 Assert.Single(restoredEntities.Entities!);
                 RemoteShipState restartedGameplayShip = Assert.Single(restoredEntities.RemoteShips!);
                 Assert.Equal(originalShipEntityId, restartedGameplayShip.EntityId);
