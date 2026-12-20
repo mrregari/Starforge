@@ -12,6 +12,7 @@ using Starforge.Client.Networking;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
+using GameShared.Systems;
 using GameShared.World;
 
 namespace Starforge.Client;
@@ -99,6 +100,10 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<int, Mesh> _convexMeshCache = [];
     private ShipControlState? _lastSentShipInput;
     private readonly ShipAimController _shipAimController = new();
+    private readonly Dictionary<long, float> _activeEngineLevels = [];
+    private BlockStructure? _feedbackStructure;
+    private ShipStructureComponent? _feedbackStructureComponent;
+    private float _engineEffectTime;
     private bool _wasGameplayActive;
     private ClientGameMode? _pendingModeChange;
     private bool _pendingHomeReturn;
@@ -246,6 +251,12 @@ public sealed class ShipBuilderScene
 
     /// <summary>Показывать ли окно телеметрии движения.</summary>
     public bool DebugTelemetryVisible { get; private set; } = true;
+
+    /// <summary>Прогноз активности установленных двигателей для визуальной заглушки.</summary>
+    public ShipEngineFeedback EngineFeedback { get; private set; } = ShipEngineFeedback.Empty;
+
+    /// <summary>Расчётные максимальные угловые скорости по трём осям в локальных координатах.</summary>
+    public ShipManeuveringStats ManeuveringStats { get; private set; } = ShipManeuveringStats.None;
 
     /// <summary>Измеренная по изменению клиентского трансформа скорость, м/с.</summary>
     public float DebugSpeedMetersPerSecond => _debugMeasuredVelocity.Length();
@@ -662,9 +673,27 @@ public sealed class ShipBuilderScene
             {
                 _shipAimController.Reset(Ship.Transform.Rotation);
                 input.ResetCursorDelta();
+
+                // При входе в полёт камера один раз встаёт за текущим курсом.
+                // Дальше её ориентация независима от носа корабля и меняется только на ПКМ.
+                Vector3 startingForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
+                _gameplayCamera.Yaw = MathF.Atan2(startingForward.X, -startingForward.Z);
+                _gameplayCamera.Pitch = MathF.Asin(Math.Clamp(startingForward.Y, -1f, 1f)) - 0.18f;
             }
 
-            var (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+            float mouseDeltaX = 0f;
+            float mouseDeltaY = 0f;
+            if (!input.IsRightMouseDown && !uiWantsMouse)
+            {
+                (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+            }
+            else if (uiWantsMouse && !input.IsRightMouseDown)
+            {
+                input.DiscardMouseDelta();
+            }
+
+            // ПКМ временно забирает мышь у автопилота наведения: корабль продолжает
+            // держать прежний целевой курс, пока игрок осматривается вокруг него.
             (float aimPitch, float aimYaw) = _shipAimController.Update(
                 Ship.Transform.Rotation,
                 mouseDeltaX,
@@ -675,6 +704,8 @@ public sealed class ShipBuilderScene
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
         }
         _wasGameplayActive = Mode == ClientGameMode.Gameplay;
+        _engineEffectTime += Math.Clamp(deltaSeconds, 0f, 0.1f);
+        UpdateEngineFeedback(shipInput);
         if (_networkClient is not null && _lastSentShipInput != shipInput
             && _networkClient.SendShipInput(shipInput))
         {
@@ -683,7 +714,8 @@ public sealed class ShipBuilderScene
             _lastSentShipInput = shipInput;
         }
 
-        // У режимов разные камеры: редактор всегда орбитальный, игровой режим следует за кораблём.
+        // Камера верфи и игровая камера обе орбитальные. В полёте её точка привязана
+        // только к позиции корабля: вращение корпуса не разворачивает камеру вслед за ним.
         if (Mode == ClientGameMode.Builder)
         {
             Camera = _builderCamera;
@@ -691,6 +723,9 @@ public sealed class ShipBuilderScene
             var (mouseX, mouseY) = input.ConsumeOrbitDelta();
             if (!uiWantsMouse)
                 Camera.Rotate(mouseX, mouseY);
+            else
+                input.DiscardMouseDelta();
+
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)
                 Camera.Zoom(zoomDelta);
@@ -698,19 +733,18 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
+            Camera.SetOrbitTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f);
 
-            // Точка фокуса вынесена вперёд и немного вверх: корабль остаётся
-            // в нижней части кадра, а игрок лучше видит пространство перед носом.
-            Vector3 forward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
-            float targetYaw = MathF.Atan2(forward.X, -forward.Z);
-            float shipPitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
-            Camera.FollowOrientation(targetYaw, shipPitch - 0.18f, deltaSeconds);
-            Vector3 cameraLookTarget = Ship.Transform.Position
-                + forward * 13f
-                + Vector3.UnitY * 2.5f;
-            Camera.SetOrbitTarget(cameraLookTarget);
+            if (input.IsRightMouseDown && !uiWantsMouse)
+            {
+                var (mouseX, mouseY) = input.ConsumeOrbitDelta();
+                Camera.Rotate(mouseX, mouseY);
+            }
+            else
+            {
+                input.DiscardMouseDelta();
+            }
 
-            // ПКМ больше не переключает управление: все движения мыши меняют курс.
             Camera.Zoom(input.ConsumeZoomDelta());
         }
 
@@ -1264,6 +1298,47 @@ public sealed class ShipBuilderScene
     /// а не серверная скорость: отдельные PhysicsComponent ещё не передаются клиенту.
     /// Телепорты и смена сектора сбрасывают выборку, чтобы не показывать ложный пик скорости.
     /// </summary>
+    private void UpdateEngineFeedback(ShipControlState input)
+    {
+        _activeEngineLevels.Clear();
+        if (Mode != ClientGameMode.Gameplay)
+        {
+            EngineFeedback = ShipEngineFeedback.Empty;
+            ManeuveringStats = ShipManeuveringStats.None;
+            return;
+        }
+
+        // Компонент хранит кэш по GeometryRevision, поэтому не пересчитывает
+        // характеристики каждого блока заново на каждом кадре.
+        if (!ReferenceEquals(_feedbackStructure, Ship) || _feedbackStructureComponent is null)
+        {
+            _feedbackStructure = Ship;
+            _feedbackStructureComponent = new ShipStructureComponent(Ship);
+        }
+
+        IReadOnlyList<ShipActuatorInstance> actuators = _feedbackStructureComponent.GetActuators();
+        ManeuveringStats = _feedbackStructureComponent.GetManeuveringStats();
+        EngineFeedback = ShipEngineFeedbackCalculator.Calculate(
+            actuators,
+            Ship.Stats.CenterOfMass,
+            input);
+
+        foreach (ShipActuatorInfluence actuator in EngineFeedback.ActiveActuators)
+            _activeEngineLevels[actuator.InstanceId] = actuator.Activity;
+    }
+
+    private Vector3 ApplyEngineActivityTint(Vector3 color, long instanceId)
+    {
+        if (!_activeEngineLevels.TryGetValue(instanceId, out float activity))
+            return color;
+
+        // Тёплая пульсация обозначает блоки, которые сейчас влияют на движение.
+        // Это чисто клиентская заглушка до появления отдельных exhaust/emissive-мешей.
+        float pulse = 0.78f + 0.22f * (0.5f + 0.5f * MathF.Sin(_engineEffectTime * 12f));
+        float blend = Math.Clamp(activity * pulse * 0.92f, 0f, 0.92f);
+        return Vector3.Lerp(color, new Vector3(1f, 0.48f, 0.12f), blend);
+    }
+
     private void UpdateDebugTelemetry(float deltaSeconds)
     {
         if (Mode != ClientGameMode.Gameplay || !float.IsFinite(deltaSeconds)
@@ -1513,6 +1588,8 @@ public sealed class ShipBuilderScene
             Vector3 blockColor = definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
+            if (structure == Ship && hasSpatialInstance)
+                blockColor = ApplyEngineActivityTint(blockColor, legacySpatial.InstanceId);
 
             var model = Matrix4x4.CreateTranslation(structure.CellToLocal(x, y, z)) * structureMatrix;
             items.Add(new DrawItem
@@ -1550,6 +1627,8 @@ public sealed class ShipBuilderScene
             Vector3 blockColor = definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
+            if (structure == Ship)
+                blockColor = ApplyEngineActivityTint(blockColor, spatialBlock.InstanceId);
 
             Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
                 * Matrix4x4.CreateFromQuaternion(spatialBlock.Geometry.Orientation)

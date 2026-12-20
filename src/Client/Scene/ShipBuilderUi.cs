@@ -3,6 +3,7 @@ using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using Engine.Structures;
 using GameShared.Networking;
+using GameShared.Systems;
 
 namespace Starforge.Client;
 
@@ -209,6 +210,7 @@ public static class ShipBuilderUi
             ImGui.Text("SHIP CONTROL ACTIVE"u8);
             ImGui.Separator();
             ImGui.Text("MOUSE  AIM SHIP DIRECTION"u8);
+            ImGui.Text("RMB  FREE LOOK AROUND SHIP"u8);
             ImGui.Text("W / S  FORWARD / REVERSE"u8);
             ImGui.Text("A / D  LEFT / RIGHT"u8);
             ImGui.Text("X / Z  ROLL LEFT / RIGHT"u8);
@@ -231,6 +233,33 @@ public static class ShipBuilderUi
             bool telemetryVisible = scene.DebugTelemetryVisible;
             if (ImGui.Checkbox("SHOW PHYSICS TELEMETRY", ref telemetryVisible))
                 scene.SetDebugTelemetryVisible(telemetryVisible);
+        }
+        ImGui.End();
+
+        ImGui.SetNextWindowPos(new float2(370, 16), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(350, 300), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("ENGINE ACTIVITY / PREVIEW"u8))
+        {
+            ShipEngineFeedback feedback = scene.EngineFeedback;
+            ShipManeuveringStats limits = scene.ManeuveringStats;
+            ImGui.Text($"THRUST  {feedback.TranslationActivity:P0}");
+            ImGui.Text($"PITCH   {feedback.PitchActivity:P0}");
+            ImGui.Text($"  MAX +{limits.Pitch.Positive * (180f / MathF.PI):0} / -{limits.Pitch.Negative * (180f / MathF.PI):0} deg/s");
+            ImGui.Text($"YAW     {feedback.YawActivity:P0}");
+            ImGui.Text($"  MAX +{limits.Yaw.Positive * (180f / MathF.PI):0} / -{limits.Yaw.Negative * (180f / MathF.PI):0} deg/s");
+            ImGui.Text($"ROLL    {feedback.RollActivity:P0}");
+            ImGui.Text($"  MAX +{limits.Roll.Positive * (180f / MathF.PI):0} / -{limits.Roll.Negative * (180f / MathF.PI):0} deg/s");
+            ImGui.Separator();
+            ImGui.Text("ACTIVE ACTUATORS");
+            if (feedback.ActiveActuators.Count == 0)
+                ImGui.Text("NO ENGINE OUTPUT");
+            else
+            {
+                foreach (ShipActuatorInfluence actuator in feedback.ActiveActuators)
+                    ImGui.Text($"{actuator.Role} #{actuator.InstanceId}  {actuator.Maneuver}  {actuator.Activity:P0}");
+            }
+            ImGui.Text("ACTIVE BLOCKS PULSE ORANGE ON SHIP");
+            ImGui.Text("CLIENT-SIDE ESTIMATE, NOT SERVER TELEMETRY");
         }
         ImGui.End();
 

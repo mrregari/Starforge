@@ -135,10 +135,23 @@ public sealed class ShipControlSystem : IEntitySystem
             Vector3 angularAcceleration = Vector3.Transform(localAngularAcceleration, transform.Rotation);
             Vector3 angularVelocity = physics.AngularVelocity + angularAcceleration * deltaSeconds;
 
-            float angularSpeedSquared = angularVelocity.LengthSquared();
-            float maximumAngularSpeedSquared = MaximumAngularSpeed * MaximumAngularSpeed;
-            if (angularSpeedSquared > maximumAngularSpeedSquared)
-                angularVelocity *= MaximumAngularSpeed / MathF.Sqrt(angularSpeedSquared);
+            if (shipStructure is not null)
+            {
+                // Ограничители заданы в осях корпуса, а PhysicsComponent хранит скорость в мировых осях.
+                Vector3 localAngularVelocityNext = Vector3.Transform(
+                    angularVelocity,
+                    Quaternion.Inverse(transform.Rotation));
+                localAngularVelocityNext = maneuveringStats.Clamp(localAngularVelocityNext);
+                angularVelocity = Vector3.Transform(localAngularVelocityNext, transform.Rotation);
+            }
+            else
+            {
+                // Для ECS-сущностей без блочной конструкции сохраняем прежний общий cap.
+                float angularSpeedSquared = angularVelocity.LengthSquared();
+                float maximumAngularSpeedSquared = MaximumAngularSpeed * MaximumAngularSpeed;
+                if (angularSpeedSquared > maximumAngularSpeedSquared)
+                    angularVelocity *= MaximumAngularSpeed / MathF.Sqrt(angularSpeedSquared);
+            }
 
             angularVelocity *= MathF.Exp(-AngularDamping * deltaSeconds);
             physics.AngularVelocity = angularVelocity;

@@ -146,6 +146,21 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     }
 
     /// <summary>
+    /// Возвращает максимальную угловую скорость по каждой оси на основе установленных
+    /// исполнительных модулей, их направлений, плеча относительно центра масс и типа.
+    /// </summary>
+    public ShipManeuveringStats GetManeuveringStats()
+    {
+        ShipPropulsionStats propulsion = GetPropulsionStats();
+        return ShipManeuveringProfile.Calculate(
+            _cachedActuators,
+            Structure.Stats.CenterOfMass,
+            Structure.Stats.InertiaTensor,
+            propulsion.MaximumManeuveringTorque,
+            propulsion.PowerAvailability);
+    }
+
+    /// <summary>
     /// Совместимый helper: возвращает только линейную составляющую тяги.
     /// Для физической симуляции используйте GetAvailableThrustWrench, чтобы не терять момент силы.
     /// </summary>
