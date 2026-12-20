@@ -26,6 +26,7 @@ public sealed class StarterShipFlightTests
 
         Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.X), 0f, 1e-5f);
         Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.Y), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.Z), 0f, 1e-5f);
     }
 
     [Fact]
