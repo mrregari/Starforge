@@ -10,6 +10,7 @@ public sealed class InputState
 
     private bool _hasCursor;
     private bool _hasCursorPosition;
+    private bool _ignoreNextCursorPosition;
     private double _lastCursorX;
     private double _lastCursorY;
 
@@ -101,6 +102,8 @@ public sealed class InputState
                 _mouseDeltaX = 0f;
                 _mouseDeltaY = 0f;
                 _hasCursor = false;
+                if (!pressed)
+                    _ignoreNextCursorPosition = true;
             }
             return;
         }
@@ -133,6 +136,21 @@ public sealed class InputState
 
     public void OnCursorPos(double x, double y)
     {
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+            return;
+
+        if (_ignoreNextCursorPosition)
+        {
+            // При выходе из GLFW disabled-mode оконная система может переставить указатель.
+            // Это событие не должно превращаться в скачок камеры.
+            _ignoreNextCursorPosition = false;
+            _lastCursorX = x;
+            _lastCursorY = y;
+            _hasCursor = true;
+            _hasCursorPosition = true;
+            return;
+        }
+
         if (_hasCursor)
         {
             _mouseDeltaX += (float)(x - _lastCursorX);
@@ -202,11 +220,12 @@ public sealed class InputState
     }
 
     /// <summary>Сбрасывает накопленное смещение после переключения режима курсора.</summary>
-    public void ResetCursorDelta()
+    public void ResetCursorDelta(bool ignoreNextCursorPosition = false)
     {
         _mouseDeltaX = 0f;
         _mouseDeltaY = 0f;
         _hasCursor = false;
+        _ignoreNextCursorPosition = ignoreNextCursorPosition;
     }
 
     /// <summary>Возвращает смещение мыши только во время удержания ПКМ.</summary>
