@@ -24,6 +24,7 @@ namespace Starforge.Tests;
 /// Real TCP integration coverage for the server protocol. These tests run the server
 /// in-process and use sockets, not mocked connections or the Vulkan client window.
 /// </summary>
+[Collection("ServerIntegration")]
 public sealed class MultiplayerNetworkIntegrationTests
 {
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(5);

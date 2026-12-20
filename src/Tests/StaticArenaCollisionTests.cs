@@ -13,6 +13,7 @@ using Xunit;
 
 namespace Starforge.Tests;
 
+[Collection("ServerIntegration")]
 public sealed class StaticArenaCollisionTests
 {
     [Fact]
