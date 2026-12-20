@@ -33,7 +33,6 @@ public sealed class PlayerIdentityRegistry
     private readonly object _sync = new();
     private readonly string _registryPath;
     private readonly TimeProvider _timeProvider;
-    private readonly Dictionary<Guid, byte[]> _keysByPlayer = [];
     private readonly Dictionary<string, Guid> _playersByKey = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, PendingChallenge> _pending = [];
 
@@ -96,7 +95,10 @@ public sealed class PlayerIdentityRegistry
     /// Проверяет подпись challenge и только после успеха создаёт/возвращает постоянный PlayerId.
     /// Challenge сгорает при первой попытке завершения, в том числе при неверной подписи.
     /// </summary>
-    public PlayerIdentity CompleteChallenge(Guid challengeId, ReadOnlySpan<byte> signature)
+    public PlayerIdentity CompleteChallenge(
+        Guid challengeId,
+        ReadOnlySpan<byte> signature,
+        Guid? accountPlayerId = null)
     {
         PendingChallenge pending;
         lock (_sync)
@@ -142,16 +144,22 @@ public sealed class PlayerIdentityRegistry
             lock (_sync)
             {
                 string key = Convert.ToBase64String(pending.PublicKey);
+                if (accountPlayerId == Guid.Empty)
+                    throw new CryptographicException("PlayerId учётной записи пуст.");
+
                 if (_playersByKey.TryGetValue(key, out Guid existingPlayerId))
+                {
+                    if (accountPlayerId.HasValue && existingPlayerId != accountPlayerId.Value)
+                        throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
                     return new PlayerIdentity(existingPlayerId);
+                }
 
-                if (_keysByPlayer.Count >= MaximumIdentities)
-                    throw new InvalidOperationException("Достигнут лимит зарегистрированных игроков.");
+                if (_playersByKey.Count >= MaximumIdentities)
+                    throw new InvalidOperationException("Достигнут лимит зарегистрированных ключей устройств.");
 
-                Guid playerId = Guid.NewGuid();
+                Guid playerId = accountPlayerId ?? Guid.NewGuid();
                 var entry = new IdentityEntry(playerId, key);
                 PersistWith(entry);
-                _keysByPlayer.Add(playerId, pending.PublicKey.ToArray());
                 _playersByKey.Add(key, playerId);
                 return new PlayerIdentity(playerId);
             }
@@ -249,14 +257,13 @@ public sealed class PlayerIdentityRegistry
 
                 string canonical = Convert.ToBase64String(normalized);
                 if (!string.Equals(canonical, entry.PublicKey, StringComparison.Ordinal)
-                    || _keysByPlayer.ContainsKey(entry.PlayerId)
                     || _playersByKey.ContainsKey(canonical))
                 {
                     CryptographicOperations.ZeroMemory(normalized);
                     throw new InvalidDataException("В реестре обнаружены дублирующиеся или некорректные ключи.");
                 }
 
-                _keysByPlayer.Add(entry.PlayerId, normalized);
+                CryptographicOperations.ZeroMemory(normalized);
                 _playersByKey.Add(canonical, entry.PlayerId);
             }
         }
@@ -278,9 +285,10 @@ public sealed class PlayerIdentityRegistry
 
         var document = new RegistryDocument(
             FileVersion,
-            _keysByPlayer.Select(pair => new IdentityEntry(pair.Key, Convert.ToBase64String(pair.Value)))
+            _playersByKey.Select(pair => new IdentityEntry(pair.Value, pair.Key))
                 .Append(newEntry)
                 .OrderBy(entry => entry.PlayerId)
+                .ThenBy(entry => entry.PublicKey, StringComparer.Ordinal)
                 .ToList());
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
         string temporary = _registryPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
