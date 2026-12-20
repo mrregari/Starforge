@@ -137,6 +137,26 @@ public sealed class MultiplayerNetworkIntegrationTests
         long secondShipId = secondEntities.ControlledEntityId;
         Assert.NotEqual(firstShipId, secondShipId);
 
+        // Сразу после входа оба клиента находятся в личной Builder-комнате.
+        // Для боевого сценария каждый публикует свою конструкцию в общий сектор.
+        await first.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstPublish = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(firstPublish.Accepted, firstPublish.Message);
+
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondPublish = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(secondPublish.Accepted, secondPublish.Message);
+
         // Дожидаемся, пока первый клиент получит реплику второго корабля в общем секторе.
         ServerMessage joined = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
