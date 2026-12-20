@@ -1742,7 +1742,7 @@ public sealed class TcpGameServer(
                 await damagedShipOwner.SendAsync(ownerDelta, cancellationToken);
             }
 
-            BroadcastRemoteShipGeometry(sender.Runtime, damagedShip, damagedShipOwner);
+            BroadcastDamagedShipSnapshot(sender.Runtime, damagedShip, damagedShipOwner);
         }
     }
 
@@ -2826,6 +2826,60 @@ public sealed class TcpGameServer(
                 if (!recipient.TryQueueSend(update))
                 {
                     Console.WriteLine("Не удалось передать обновлённую геометрию корабля клиенту: очередь переполнена.");
+                    recipient.Dispose();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Рассылает полное актуальное состояние повреждённого корабля всем участникам сектора,
+    /// кроме владельца: владелец получает свой WorldDelta. Это намеренно надёжный путь для
+    /// боевого урона в первой альфе; компактные геометрические deltas остаются для обычной синхронизации.
+    /// </summary>
+    private void BroadcastDamagedShipSnapshot(
+        SectorRuntime runtime,
+        Entity ship,
+        ClientConnection? excludedRecipient)
+    {
+        RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
+        if (snapshot is null)
+            return;
+
+        lock (_simulationLock)
+        {
+            if (!runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+                return;
+
+            foreach (ClientConnection recipient in _clients.Values)
+            {
+                if (ReferenceEquals(recipient, excludedRecipient)
+                    || !ReferenceEquals(recipient.Runtime, runtime)
+                    || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
+                    || recipientSector != shipSector)
+                {
+                    continue;
+                }
+
+                long nextGeometryRevision =
+                    recipient.LastSentRemoteShipStates.TryGetValue(ship.Id, out RemoteShipState? previous)
+                        ? Math.Max(snapshot.GeometryRevision, checked(previous.GeometryRevision + 1))
+                        : Math.Max(1L, snapshot.GeometryRevision);
+
+                RemoteShipState recipientSnapshot =
+                    snapshot with { GeometryRevision = nextGeometryRevision };
+                recipient.LastSentRemoteShipStates[ship.Id] = recipientSnapshot;
+
+                var update = new ServerMessage(
+                    NetworkMessageTypes.EntityDelta,
+                    EntityRevision: ++recipient.EntityRevision,
+                    Entities: Array.Empty<EntityTransformState>(),
+                    RemovedEntityIds: Array.Empty<long>(),
+                    RemoteShips: [recipientSnapshot]);
+
+                if (!recipient.TryQueueSend(update))
+                {
+                    Console.WriteLine("Не удалось передать повреждённый корабль клиенту: очередь переполнена.");
                     recipient.Dispose();
                 }
             }
