@@ -28,6 +28,10 @@ public sealed class GameContent(
         runner.Add(new KinematicMovementSystem());
         if (enableDebugArenaCollision)
             runner.Add(new StaticBoxCollisionSystem());
+
+        // Динамические корабельные контакты работают во всех игровых секторах,
+        // а статический тестовый полигон остаётся особенностью Home Sector.
+        runner.Add(new DynamicShipCollisionSystem());
         return runner;
     }
 }
