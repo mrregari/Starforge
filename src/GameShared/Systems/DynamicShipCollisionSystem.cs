@@ -29,6 +29,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     public int LastNarrowphaseTestCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
     public int LastSweptContactCount { get; private set; }
+    public int LastResolvedManifoldCount { get; private set; }
     public int LastResolvedManifoldPointCount { get; private set; }
     public long LastFirstEntityId { get; private set; }
     public long LastSecondEntityId { get; private set; }
@@ -80,6 +81,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                         ResolveContact(first, second, contact);
                     }
 
+                    LastResolvedManifoldCount++;
                     LastResolvedManifoldPointCount += contact.Points.Length;
                     LastFirstEntityId = first.Entity.Id;
                     LastSecondEntityId = second.Entity.Id;
@@ -735,6 +737,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastNarrowphaseTestCount = 0;
         LastResolvedContactCount = 0;
         LastSweptContactCount = 0;
+        LastResolvedManifoldCount = 0;
         LastResolvedManifoldPointCount = 0;
         LastFirstEntityId = 0;
         LastSecondEntityId = 0;
