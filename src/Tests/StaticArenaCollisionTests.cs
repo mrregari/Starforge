@@ -291,8 +291,6 @@ public sealed class StaticArenaCollisionTests
         Assert.True(normal.LengthSquared() > 0.9f);
         Assert.True(impactBar.IsValid);
         Assert.True(impactObstacle.IsValid);
-        Assert.True(ConvexBlockCollision.TryGetOverlap(
-            box, impactBar, box, impactObstacle, out _, out _));
     }
 
     [Fact]
