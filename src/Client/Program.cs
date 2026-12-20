@@ -248,6 +248,8 @@ static unsafe void Run(string[] args)
             new JsonSerializerOptions(JsonSerializerDefaults.Web))
             ?? throw new InvalidDataException("Лаунчер передал некорректные данные учётной записи.");
 
+        string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
+
         // Сначала проверяется TLS pin/сертификат, затем сервер проверяет логин и пароль
         // и отдельно доказывает владение закрытым ключом выбранного устройства.
         networkClient = TcpGameClient.ConnectAsync(

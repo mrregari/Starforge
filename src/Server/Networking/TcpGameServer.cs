@@ -411,13 +411,14 @@ public sealed class TcpGameServer(
                     || request.Password is null || request.Password.Length > 512)
                     throw new CryptographicException("Не переданы корректные учётные данные.");
 
+                PlayerAccount account;
                 byte[] publicKey = Convert.FromBase64String(request.PublicKey);
                 try
                 {
                     if (publicKey.Length > 512)
                         throw new CryptographicException("Публичный ключ слишком велик.");
 
-                    PlayerAccount account;
+                    
                     if (request.RegisterAccount)
                     {
                         Guid linkedPlayerId = _identities.TryGetPlayerId(publicKey, out Guid previousPlayerId)

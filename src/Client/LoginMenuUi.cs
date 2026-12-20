@@ -187,8 +187,8 @@ public static class LoginMenuUi
                 hintPointer,
                 bufferPointer,
                 (nuint)value.Capacity,
-                default,
                 flags,
+                0,
                 null))
             {
                 value.EvaluateLength();
