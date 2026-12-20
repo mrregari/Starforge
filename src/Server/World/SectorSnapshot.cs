@@ -7,6 +7,7 @@ using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
+using Starforge.Server.Debugging;
 
 namespace Starforge.Server.World;
 
@@ -120,6 +121,11 @@ public static class SectorSnapshotService
         var entities = new List<SectorEntitySnapshot>();
         foreach (Entity entity in runtime.Entities.All.OrderBy(entity => entity.Id))
         {
+            // Developer-spawned test entities are intentionally transient: they take part
+            // in physics and network replication but never enter durable sector snapshots.
+            if (entity.HasComponent<DeveloperSpawnedEntityComponent>())
+                continue;
+
             foreach (IComponent component in entity.Components)
             {
                 if (component is not TransformComponent

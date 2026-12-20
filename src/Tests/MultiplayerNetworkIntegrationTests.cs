@@ -53,6 +53,54 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task DeveloperSpawnShip_CanBeReplicatedAndRemovedByArenaReset()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage initialEntities = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long controlledEntityId = initialEntities.ControlledEntityId;
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9003,
+            Command: "spawnship"));
+
+        ServerMessage spawnResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9003,
+            NetworkTimeout);
+        Assert.True(spawnResult.Accepted, spawnResult.Message);
+
+        ServerMessage spawned = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId != controlledEntityId) == true
+                && message.RemoteShips?.Any(ship => ship.EntityId != controlledEntityId) == true,
+            NetworkTimeout);
+        long spawnedEntityId = Assert.Single(
+            spawned.Entities!.Where(entity => entity.EntityId != controlledEntityId)).EntityId;
+        Assert.Contains(spawned.RemoteShips!, ship => ship.EntityId == spawnedEntityId);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9004,
+            Command: "arena_reset"));
+
+        ServerMessage resetResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9004,
+            NetworkTimeout);
+        Assert.True(resetResult.Accepted, resetResult.Message);
+        Assert.Contains("Удалено", resetResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage removed = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemovedEntityIds?.Contains(spawnedEntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(spawnedEntityId, removed.RemovedEntityIds!);
+    }
+
+    [Fact]
     public async Task DeveloperCommand_IsRejectedForAuthenticatedPlayerWithoutServerGrant()
     {
         await using RunningServer server = RunningServer.Start();
