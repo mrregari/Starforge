@@ -38,8 +38,38 @@ The client already contains a dedicated test arena:
 - The arena contains a floor, perimeter walls, distance gates, a slalom, impact panels of different thicknesses, a ramp, and a speedometer.
 - The speedometer has 12 segments and a 240 km/h display range.
 
-These are client-side visualization/debug controls. They do not imply that every visible arena prop has a server-authoritative collision body.
+The geometry is rendered by the client, while physical obstacles are also registered by the server in Home Sector through `StaticBoxCollisionSystem`. Only primitives marked `IsObstacle` receive collision bodies; distance gates and grid markings remain visual guides. F3 controls visibility, not server physics activation. F4 shows client-measured/interpolated movement telemetry, not a full authoritative physics trace.
 
-## Next debug-console layer
+## Developer console
 
-A full SS14-style in-game command console and spawn command system is a separate gameplay feature. The current repository has no general command registry/permission pipeline, so this change deliberately does not add unsafe ad-hoc commands to the network protocol. The next step is a server-authoritative developer command registry with permission checks and commands such as `spawn`, `spawnship`, `arena_reset`, and `teleport`.
+Press `F2` in the game client to open or close the in-game Developer Console. While it is open, the cursor is released and gameplay input is captured by the UI.
+
+Developer commands are authorized by the server using the authenticated permanent `PlayerId`. To grant access, add one or more PlayerIds to `STARFORGE_DEVELOPER_PLAYER_IDS` before starting the server:
+
+Linux/macOS:
+
+```bash
+export STARFORGE_DEVELOPER_PLAYER_IDS="00000000-0000-0000-0000-000000000000"
+./tools/starforge.sh server
+```
+
+Windows PowerShell:
+
+```powershell
+$env:STARFORGE_DEVELOPER_PLAYER_IDS = "00000000-0000-0000-0000-000000000000"
+./tools/starforge.ps1 server
+```
+
+The list accepts comma-, semicolon-, or whitespace-separated GUIDs. An empty value disables developer access. Malformed GUIDs stop server startup rather than silently granting or guessing access.
+
+Implemented commands are currently read-only:
+
+| Command | Result |
+|---|---|
+| `help` | Lists registered commands |
+| `status` | Shows the authenticated PlayerId, mode, sector, controlled entity and server connection/sector counts |
+| `arena` | Reports Home Sector availability and test-arena obstacle/primitive counts |
+
+The client sends a `developerCommand` request and receives a normal `commandResult` with the matching request ID. The server independently checks the PlayerId and applies a dedicated rate limit. Editing a local client or sending a forged role field cannot grant access.
+
+Spawn, teleport and arena-reset commands are not implemented yet. They will be added only with server-side argument validation and controlled entity lifecycle operations.
