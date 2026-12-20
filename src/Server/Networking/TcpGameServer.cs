@@ -2550,7 +2550,7 @@ public sealed class TcpGameServer(
                 continue;
             }
 
-            Vector3 worldHitPoint = Vector3.Transform(hit.Position, targetWorld);
+            Vector3 worldHitPoint = Vector3.Transform(hit.Point, targetWorld);
             float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
             if (!float.IsFinite(worldDistance)
                 || worldDistance < 0f
