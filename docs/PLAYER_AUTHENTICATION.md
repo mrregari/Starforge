@@ -8,7 +8,7 @@ The identity is a server-generated GUID bound to one ECDSA public key. A client 
 
 ## Protocol decision
 
-1. The client establishes TLS and validates the server certificate using the configured trust chain or an explicitly pinned SHA-256 certificate fingerprint. Plain TCP must not carry authentication messages.
+1. The client establishes TLS. Public servers (server-access password disabled) must present a certificate trusted by the operating system and matching the requested hostname. Private servers can enable `STARFORGE_SERVER_ACCESS_PASSWORD`; the client and server then complete OPAQUE mutual authentication before account credentials are sent. They derive a session key and protect all following application traffic with an AES-256-GCM record stream. Plain TCP must not carry authentication messages.
 2. The client sends its ECDSA P-256 SubjectPublicKeyInfo.
 3. The server creates a cryptographically random 256-bit nonce and a random challenge ID with a 30-second lifetime.
 4. The client signs a domain-separated payload with its private key: `Starforge.PlayerAuth.v1\n{challengeId:D}\n{nonceBytes}`.
@@ -25,18 +25,19 @@ This protects against other ordinary local accounts, not malware or an attacker 
 
 ## TLS deployment configuration
 
-The server automatically creates a persistent self-signed TLS server identity on first launch and prints its SHA-256 fingerprint. The default identity file is under `<ServerData>/security/server-identity.bin`. TLS 1.2/1.3 is required; there is no plaintext fallback. Existing PFX settings (`STARFORGE_TLS_CERT_PATH` and `STARFORGE_TLS_CERT_PASSWORD`) are migrated on first launch when present.
+The server automatically creates a persistent self-signed TLS identity on first launch. The default identity file is under `<ServerData>/security/server-identity.bin`. TLS 1.2/1.3 is required; plaintext fallback is disabled. Existing PFX settings (`STARFORGE_TLS_CERT_PATH` and `STARFORGE_TLS_CERT_PASSWORD`) are migrated on first launch when present.
 
-The client no longer needs `STARFORGE_SERVER_CERT_SHA256`. On the first connection to a host:port it displays the presented fingerprint and requires the user to enter the same fingerprint after checking the server console through a trusted channel. The pin is then stored locally and shared by all profiles on that device. A changed certificate requires a new explicit confirmation; expired/not-yet-valid certificates are still rejected.
+There are two client trust modes:
 
-The first pin must never be blindly accepted from the same untrusted network connection. For multiple simultaneously launched profiles, complete first-time pin verification in one client before starting the others, so their terminal prompts do not compete for console input.
+- Public server: leave `STARFORGE_SERVER_ACCESS_PASSWORD` unset. The client requires a CA-trusted TLS chain and hostname match. Configure ACME or another publicly trusted certificate. A self-signed certificate is rejected.
+- Private server: set `STARFORGE_SERVER_ACCESS_PASSWORD` to a unique 10–128 character secret, and enter the same secret in the client launcher. OPAQUE authenticates both peers without transmitting the password. Both sides then derive an AES-GCM application transport key. In this mode the self-signed TLS certificate is only an encrypted carrier and is not used as the server identity.
 
-The public fingerprint is not a secret. The server's private TLS key and the client player private keys must remain local, outside the repository. Losing the server TLS identity requires a deliberate certificate rotation and re-confirmation by clients.
+The server's OPAQUE setup key is stored under `<ServerData>/security/server-access-opaque-setup.txt` with owner-only permissions; the access password and OPAQUE registration record are not persisted. Back up the setup file. Changing the access password takes effect after a server restart. The server's TLS private key and client player private keys must remain local, outside the repository.
 
 ## Current implementation boundary
 
 The merged server/client networking layer implements:
-- TLS 1.2/1.3 before any JSON protocol bytes; client-side SHA-256 certificate pinning with hostname validation; plaintext fallback is disabled.
+- TLS 1.2/1.3 before any JSON protocol bytes. Public mode validates the system CA chain and hostname. Private mode performs OPAQUE mutual authentication then protects all application messages with AES-256-GCM records; plaintext fallback is disabled.
 - A protocol-v27 two-step handshake: client sends P-256 SubjectPublicKeyInfo, server issues a 256-bit one-time challenge, client signs the domain-separated challenge, and server returns the stable PlayerId only after verification.
 - Client PKCS#8 key persistence through `PlayerProfileStore` and `PlayerKeyPairStore`; each local profile has a distinct private key, and the private key is never sent over the network.
 - A per-IP limit of five failed authentication proofs per minute and a global cap on pending challenges.
@@ -48,7 +49,7 @@ This completes network authentication integration, but not the full account-secu
 
 ## Required follow-up before production use
 
-- Add automated TLS certificate-pin rejection and handshake timeout tests.
+- Add public-mode CA rejection and private-mode OPAQUE/AES-GCM handshake integration tests, including wrong-password and tampering cases.
 - Extend authentication integration coverage to replay/invalid-signature/expired-challenge cases and verify identity after a full server restart.
 - Define private-key recovery/rotation, multi-device identity linking and server-side display names before production account rollout.
 - Use the authenticated PlayerId for all future ownership checks. Never accept ownership IDs from client commands.
@@ -59,14 +60,14 @@ This completes network authentication integration, but not the full account-secu
 The public-key registry is identity metadata, not a password database. Back it up with the world data and protect it from modification. Losing the registry means previously saved PlayerId ownership cannot be reliably mapped back to client keys. Key recovery/rotation and account recovery require a deliberate future policy; do not silently create a new identity when a known key is lost.
 
 
-## Server account login and authorization (protocol v29)
+## Server account login and authorization (protocol v30)
 
 Every client launch selects two distinct things:
 
 - a **local device profile**, which holds an ECDSA P-256 private key and is never sent to the server;
 - a **server account**, authenticated by a username and password.
 
-The launcher sends the username/password to the child client through a one-time redirected standard-input pipe. Credentials are not placed in process arguments or environment variables. The child first validates the server TLS certificate/pin; only then are credentials included in the encrypted TLS handshake. The server never accepts account credentials over plaintext TCP.
+The launcher sends the username/password to the child client through a one-time redirected standard-input pipe. Credentials are not placed in process arguments or environment variables. The child first performs public CA validation or, for private servers, OPAQUE mutual authentication and then protects the application stream with AES-GCM. Account credentials are never sent before this trust step and never travel over plaintext TCP.
 
 New accounts require usernames of 3–24 ASCII letters/digits/period/dash/underscore and passwords of 10–128 characters. The server stores PBKDF2-HMAC-SHA256 verifiers with per-account random salts (600,000 iterations), never plaintext passwords. Authentication failures use a generic message, are rate-limited per source IP, and do not create a player session.
 
@@ -77,7 +78,7 @@ For existing installations, registering an account using a previously registered
 This is password-based account login plus device-key possession, not a full commercial account service. Email recovery, password reset, MFA, account deletion, and administrative moderation tools are not yet implemented. Use a unique password for the server and keep the account registry backed up.
 
 
-For the graphical launcher, the optional TLS fingerprint field allows first-time self-signed trust and planned certificate rotation without prompting through the child process console. Paste the SHA-256 fingerprint shown by the server console only after comparing it through an independent trusted channel. The launcher stores that exact pin for the selected host and port; it does not fetch or blindly trust a certificate fingerprint.
+The graphical launcher has an optional masked server-access password field. Leave it empty for a public CA-trusted server. Enter the shared password for a private server; no console fingerprint is required.
 
 
 Account registration is committed only after the client proves possession of its ECDSA device key. The server checks username availability before completing the challenge, so an unauthenticated public key cannot reserve a legacy PlayerId or block a valid account registration.

@@ -21,8 +21,8 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-// Публичный сервер может автоматически получать и обновлять доверенный CA сертификат через ACME.
-// Для localhost/LAN без публичного DNS сохраняется self-signed + проверяемый pin.
+// Публичный сервер может автоматически получать и обновлять доверенный CA-сертификат через ACME.
+// Для закрытого localhost/LAN сервера без публичного DNS используется OPAQUE-пароль доступа.
 AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
 using var tlsCertificateProvider = new TlsServerCertificateProvider(
     dataDirectory,
@@ -44,8 +44,7 @@ if (acmeOptions is not null)
 }
 else
 {
-    string tlsFingerprint = CertificatePin.Compute(tlsCertificateProvider.CurrentCertificate);
-    Console.WriteLine($"TLS локального сервера включён. SHA-256 отпечаток для первого доверия: {tlsFingerprint}");
+    Console.WriteLine("TLS локального сервера включён. Для закрытого доступа задайте STARFORGE_SERVER_ACCESS_PASSWORD.");
 }
 
 string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
@@ -55,6 +54,17 @@ string accountRegistryPath = Path.Combine(dataDirectory, "players", "accounts.js
 var accountRegistry = new PlayerAccountRegistry(accountRegistryPath);
 Console.WriteLine($"Реестр ключей устройств: {identityRegistryPath}");
 Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
+
+string? serverAccessPassword = Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD");
+ServerAccessPasswordService? serverAccessPasswordService =
+    string.IsNullOrEmpty(serverAccessPassword)
+        ? null
+        : ServerAccessPasswordService.CreateOrLoad(dataDirectory, serverAccessPassword);
+
+Console.WriteLine(
+    serverAccessPasswordService is null
+        ? "Пароль доступа к серверу отключён: клиентам требуется доверенный TLS-сертификат (CA)."
+        : "Включён закрытый доступ: пароль проверяется через OPAQUE, отпечаток TLS-сертификата не требуется.");
 
 IReadOnlySet<Guid> developerPlayerIds;
 try
@@ -122,7 +132,8 @@ var networkServer = new TcpGameServer(
     tlsCertificateProvider.CurrentCertificate,
     builderRoomStore,
     tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
-    developerPlayerIds: developerPlayerIds);
+    developerPlayerIds: developerPlayerIds,
+    serverAccessPasswordService: serverAccessPasswordService);
 networkServer.Start();
 
 var loop = new FixedStepLoop();

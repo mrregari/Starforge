@@ -20,7 +20,7 @@ public sealed class TcpGameClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly TcpClient _client;
-    private readonly SslStream _transport;
+    private readonly Stream _transport;
     private readonly BoundedLineReader _reader;
     private readonly StreamWriter _writer;
     private readonly CancellationTokenSource _shutdown = new();
@@ -45,7 +45,7 @@ public sealed class TcpGameClient : IDisposable
     private int _disconnectReported;
     private int _disposed;
 
-    private TcpGameClient(TcpClient client, SslStream transport, BoundedLineReader reader, StreamWriter writer)
+    private TcpGameClient(TcpClient client, Stream transport, BoundedLineReader reader, StreamWriter writer)
     {
         _client = client;
         _transport = transport;
@@ -64,7 +64,8 @@ public sealed class TcpGameClient : IDisposable
         string? playerKeyPath = null,
         string? userName = null,
         string? password = null,
-        bool registerAccount = false)
+        bool registerAccount = false,
+        string? serverAccessPassword = null)
     {
         if (string.IsNullOrWhiteSpace(userName))
             throw new ArgumentException("Для подключения требуется имя учётной записи.", nameof(userName));
@@ -75,40 +76,29 @@ public sealed class TcpGameClient : IDisposable
         BoundedLineReader? reader = null;
         StreamWriter? writer = null;
         SslStream? tlsStream = null;
+        Stream? activeTransport = null;
 
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await client.ConnectAsync(host, port, timeout.Token);
 
-            var pinStore = new ServerCertificatePinStore();
-            string? expectedServerPin = string.IsNullOrWhiteSpace(serverCertificateSha256)
-                ? null
-                : serverCertificateSha256;
-
+            bool useServerAccessPassword = !string.IsNullOrEmpty(serverAccessPassword);
             tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false,
                 (_, certificate, _, errors) =>
                 {
                     if (certificate is null)
                         return false;
 
-                    // Явно переданный pin остаётся доступен тестам и администраторским сценариям.
+                    // Private servers authenticate independently with OPAQUE.
+                    if (useServerAccessPassword)
+                        return true;
+
+                    // Public servers must use a normal CA-trusted certificate.
                     if (!string.IsNullOrWhiteSpace(serverCertificateSha256))
                         return CertificatePin.Validate(certificate, serverCertificateSha256, errors);
 
-                    // Публичный ACME-сертификат проверяется штатным системным trust store:
-                    // цепочка CA и имя хоста должны совпасть. В этом режиме никаких prompts нет.
-                    if (errors == SslPolicyErrors.None)
-                        return true;
-
-                    // Локальный self-signed режим сохраняет проверяемое первое доверие.
-                    // Принимаем его только после совпадения pin, а не просто из-за ошибки CA.
-                    string presentedPin = CertificatePin.Compute(certificate);
-                    if (!CertificatePin.Validate(certificate, presentedPin, errors))
-                        return false;
-
-                    expectedServerPin ??= pinStore.GetOrTrust(host, port, presentedPin);
-                    return CertificatePin.Validate(certificate, expectedServerPin, errors);
+                    return errors == SslPolicyErrors.None;
                 });
             await tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
@@ -118,11 +108,94 @@ public sealed class TcpGameClient : IDisposable
             }, timeout.Token);
 
             Stream stream = tlsStream;
+
+            if (useServerAccessPassword)
+            {
+                // OPAQUE authenticates both peers without a console fingerprint.
+                using var accessReader = new BoundedLineReader(tlsStream);
+                using var accessWriter = new StreamWriter(tlsStream, new UTF8Encoding(false), 1024, leaveOpen: true)
+                {
+                    AutoFlush = true
+                };
+
+                ServerAccessClientLoginState loginState =
+                    ServerAccessPasswordProtocol.StartClientLogin(serverAccessPassword!);
+                await accessWriter.WriteLineAsync(JsonSerializer.Serialize(
+                    new ClientServerAccessLoginRequest(
+                        ServerAccessMessageTypes.LoginRequest,
+                        loginState.LoginRequest),
+                    JsonOptions));
+
+                string? accessLine = await accessReader.ReadLineAsync(32_768, timeout.Token);
+                if (string.IsNullOrWhiteSpace(accessLine))
+                    throw new AuthenticationException("Сервер закрыл соединение при проверке пароля доступа.");
+
+                var accessResponse = JsonSerializer.Deserialize<ServerServerAccessLoginResponse>(accessLine, JsonOptions);
+                if (accessResponse is null
+                    || accessResponse.Type != ServerAccessMessageTypes.LoginResponse
+                    || string.IsNullOrWhiteSpace(accessResponse.LoginResponse))
+                {
+                    var rejected = JsonSerializer.Deserialize<ServerServerAccessLoginResult>(accessLine, JsonOptions);
+                    throw new AuthenticationException(
+                        rejected?.Message ?? "Сервер не подтвердил режим закрытого доступа.");
+                }
+
+                if (!ServerAccessPasswordProtocol.TryFinishClientLogin(
+                        loginState,
+                        accessResponse.LoginResponse,
+                        serverAccessPassword!,
+                        out string finishLoginRequest,
+                        out byte[] transportKey))
+                    throw new AuthenticationException("Неверный пароль доступа к серверу.");
+
+                try
+                {
+                    await accessWriter.WriteLineAsync(JsonSerializer.Serialize(
+                        new ClientServerAccessLoginProof(
+                            ServerAccessMessageTypes.LoginProof,
+                            finishLoginRequest),
+                        JsonOptions));
+
+                    // From this point onward no application message is sent or received
+                    // outside the PAKE-derived authenticated transport.
+                    activeTransport = new AesGcmRecordStream(
+                        tlsStream,
+                        transportKey,
+                        isServer: false,
+                        leaveOpen: false);
+                    stream = activeTransport;
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(transportKey);
+                }
+            }
+            else
+            {
+                activeTransport = tlsStream;
+            }
+
             reader = new BoundedLineReader(stream);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
                 AutoFlush = true
             };
+
+            if (useServerAccessPassword)
+            {
+                string? accessResultLine = await reader.ReadLineAsync(4096, timeout.Token);
+                if (string.IsNullOrWhiteSpace(accessResultLine))
+                    throw new AuthenticationException("Сервер не завершил проверку пароля доступа.");
+
+                var accessResult = JsonSerializer.Deserialize<ServerServerAccessLoginResult>(
+                    accessResultLine,
+                    JsonOptions);
+                if (accessResult is null
+                    || accessResult.Type != ServerAccessMessageTypes.LoginResult
+                    || !accessResult.Accepted)
+                    throw new AuthenticationException(
+                        accessResult?.Message ?? "Сервер отклонил пароль доступа.");
+            }
 
             // Профильный путь загружает только уже существующий ключ: потерянная личность не заменяется автоматически.
             using ECDsa playerKey = string.IsNullOrWhiteSpace(playerKeyPath)
@@ -200,13 +273,16 @@ public sealed class TcpGameClient : IDisposable
                 throw new IOException("Сервер принял соединение без подтверждённого PlayerId.");
 
             Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message} PlayerId={response.PlayerId}");
-            return new TcpGameClient(client, tlsStream, reader, writer);
+            return new TcpGameClient(client, activeTransport ?? tlsStream, reader, writer);
         }
         catch
         {
             writer?.Dispose();
             reader?.Dispose();
-            tlsStream?.Dispose();
+            if (activeTransport is not null && !ReferenceEquals(activeTransport, tlsStream))
+                activeTransport.Dispose();
+            else
+                tlsStream?.Dispose();
             client.Dispose();
             throw;
         }
