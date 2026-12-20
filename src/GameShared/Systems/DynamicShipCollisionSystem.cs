@@ -61,6 +61,10 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
                     continue;
 
                 ResolveContact(first, second, contact);
+                // Контакт мог сдвинуть оба корабля. Обновляем их broadphase перед
+                // следующей парой, иначе третье тело увидело бы старые границы.
+                first.Refresh();
+                second.Refresh();
                 LastResolvedContactCount++;
                 LastFirstEntityId = first.Entity.Id;
                 LastSecondEntityId = second.Entity.Id;
@@ -93,8 +97,7 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
                 continue;
 
             physics.SetMass(actualMass);
-            var colliders = new List<BlockCollider>();
-            var bounds = WorldBounds.Empty;
+            var localColliders = new List<LocalBlockCollider>();
 
             foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
             {
@@ -108,32 +111,23 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
                 if (definition is null)
                     continue;
 
-                BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, block.Geometry);
-                var broadphase = new OrientedBox3(
-                    worldGeometry.Center,
-                    worldGeometry.Dimensions.Value * 0.5f,
-                    worldGeometry.Orientation);
-
-                colliders.Add(new BlockCollider(
-                    definition.ShapeGeometry,
-                    worldGeometry,
-                    broadphase));
-
-                bounds = bounds.Include(broadphase);
+                localColliders.Add(new LocalBlockCollider(
+                    definition.ShapeGeometry, block.Geometry));
             }
 
-            if (colliders.Count == 0 || !bounds.IsValid)
+            if (localColliders.Count == 0)
                 continue;
 
-            result.Add(new CollisionBody(
+            var body = new CollisionBody(
                 entity,
                 transform,
                 physics,
                 structure,
                 actualMass,
                 structure.Stats.InertiaTensor,
-                colliders.ToArray(),
-                bounds));
+                localColliders.ToArray());
+            body.Refresh();
+            result.Add(body);
         }
 
         return result;
@@ -379,15 +373,49 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
         LastNormalImpulse = 0f;
     }
 
-    private sealed record CollisionBody(
-        Entity Entity,
-        TransformComponent Transform,
-        PhysicsComponent Physics,
-        BlockStructure Structure,
-        float Mass,
-        StructureInertiaTensor Inertia,
-        BlockCollider[] Blocks,
-        WorldBounds Bounds);
+    private sealed class CollisionBody(
+        Entity entity,
+        TransformComponent transform,
+        PhysicsComponent physics,
+        BlockStructure structure,
+        float mass,
+        StructureInertiaTensor inertia,
+        LocalBlockCollider[] localBlocks)
+    {
+        public Entity Entity { get; } = entity;
+        public TransformComponent Transform { get; } = transform;
+        public PhysicsComponent Physics { get; } = physics;
+        public BlockStructure Structure { get; } = structure;
+        public float Mass { get; } = mass;
+        public StructureInertiaTensor Inertia { get; } = inertia;
+        public BlockCollider[] Blocks { get; private set; } = [];
+        public WorldBounds Bounds { get; private set; } = WorldBounds.Empty;
+
+        public void Refresh()
+        {
+            var worldBlocks = new BlockCollider[localBlocks.Length];
+            WorldBounds bounds = WorldBounds.Empty;
+            for (int index = 0; index < localBlocks.Length; index++)
+            {
+                LocalBlockCollider local = localBlocks[index];
+                BlockInstanceGeometry worldGeometry = ToWorldGeometry(Transform, local.Geometry);
+                var broadphase = new OrientedBox3(
+                    worldGeometry.Center,
+                    worldGeometry.Dimensions.Value * 0.5f,
+                    worldGeometry.Orientation);
+                worldBlocks[index] = new BlockCollider(
+                    local.Shape, worldGeometry, broadphase);
+                bounds = bounds.Include(broadphase);
+            }
+
+            Blocks = worldBlocks;
+            Bounds = bounds;
+        }
+    }
+
+    private readonly record struct LocalBlockCollider(
+        ConvexBlockShape Shape,
+        BlockInstanceGeometry Geometry);
 
     private readonly record struct BlockCollider(
         ConvexBlockShape Shape,
