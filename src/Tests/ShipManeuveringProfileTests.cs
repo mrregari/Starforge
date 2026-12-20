@@ -46,7 +46,7 @@ public sealed class ShipManeuveringProfileTests
     }
 
     [Fact]
-    public void MainEngineDoesNotProvideFreeAttitudeControl()
+    public void MainEngineProvidesMomentEnvelopeOnlyWhileProducingThrust()
     {
         ShipActuatorInstance engine = CreateActuator(
             1, ShipActuatorRole.MainEngine,
@@ -54,10 +54,34 @@ public sealed class ShipManeuveringProfileTests
 
         ShipManeuveringStats stats = ShipManeuveringProfile.Calculate(
             [engine], Vector3.Zero, UniformInertia);
+        ShipEngineFeedback idleFeedback = ShipEngineFeedbackCalculator.Calculate(
+            [engine],
+            Vector3.Zero,
+            new ShipControlState(0f, Pitch: -1f, Yaw: 0f, Roll: 0f));
 
-        Assert.Equal(0f, stats.Pitch.Maximum);
-        Assert.Equal(0f, stats.Yaw.Maximum);
-        Assert.Equal(0f, stats.Roll.Maximum);
+        // Смещённый главный двигатель может создавать побочный момент при разгоне,
+        // но не получает команду поворота, если линейная тяга не включена.
+        Assert.Equal(0f, stats.Pitch.Positive);
+        Assert.True(stats.Pitch.Negative > 0f);
+        Assert.Empty(idleFeedback.ActiveActuators);
+        Assert.Equal(0f, idleFeedback.PitchActivity);
+    }
+
+    [Fact]
+    public void VectoringEngineGimbalAddsMomentInBothDirections()
+    {
+        ShipActuatorInstance engine = CreateActuator(
+            1,
+            ShipActuatorRole.VectoringEngine,
+            Vector3.UnitY,
+            -Vector3.UnitZ,
+            maximumThrust: 10f) with { MaximumGimbalAngleDegrees = 30f };
+
+        ShipManeuveringStats stats = ShipManeuveringProfile.Calculate(
+            [engine], Vector3.Zero, UniformInertia);
+
+        Assert.True(stats.Pitch.Positive > 0f);
+        Assert.True(stats.Pitch.Negative > stats.Pitch.Positive);
     }
 
     [Fact]
@@ -84,7 +108,7 @@ public sealed class ShipManeuveringProfileTests
     }
 
     [Fact]
-    public void BrakeThrusterDoesNotIncreaseAngularManeuverability()
+    public void BrakeThrusterContributesOnlyItsBrakingSideEffect()
     {
         ShipActuatorInstance brake = CreateActuator(
             1, ShipActuatorRole.BrakeThruster,
@@ -92,10 +116,14 @@ public sealed class ShipManeuveringProfileTests
 
         ShipManeuveringStats stats = ShipManeuveringProfile.Calculate(
             [brake], Vector3.Zero, UniformInertia);
+        ShipEngineFeedback idleFeedback = ShipEngineFeedbackCalculator.Calculate(
+            [brake],
+            Vector3.Zero,
+            new ShipControlState(0f, Pitch: -1f, Yaw: 0f, Roll: 0f));
 
-        Assert.Equal(0f, stats.Pitch.Maximum);
-        Assert.Equal(0f, stats.Yaw.Maximum);
-        Assert.Equal(0f, stats.Roll.Maximum);
+        Assert.True(stats.Pitch.Negative > 0f);
+        Assert.Equal(0f, stats.Pitch.Positive);
+        Assert.Empty(idleFeedback.ActiveActuators);
     }
 
     [Fact]

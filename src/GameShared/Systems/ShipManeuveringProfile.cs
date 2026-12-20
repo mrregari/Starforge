@@ -68,27 +68,46 @@ public static class ShipManeuveringProfile
                 || !IsFinite(actuator.TorqueAxis))
                 continue;
 
-            Vector3 torque;
             if (actuator.Role == ShipActuatorRole.ReactionWheel)
             {
-                torque = actuator.TorqueAxis * actuator.MaximumTorque;
+                // Маховик меняет знак создаваемого момента переключением направления вращения.
+                Vector3 capacity = Vector3.Abs(actuator.TorqueAxis) * actuator.MaximumTorque;
+                positiveTorque += capacity;
+                negativeTorque += capacity;
+                continue;
             }
-            else
+
+            if (actuator.Role is not (
+                ShipActuatorRole.MainEngine
+                or ShipActuatorRole.ManeuveringThruster
+                or ShipActuatorRole.AttitudeThruster
+                or ShipActuatorRole.VectoringEngine
+                or ShipActuatorRole.BrakeThruster)
+                || actuator.MaximumThrust <= 0f)
+                continue;
+
+            float directionLengthSquared = actuator.ThrustDirection.LengthSquared();
+            if (directionLengthSquared <= Epsilon * Epsilon)
+                continue;
+
+            Vector3 force = Vector3.Normalize(actuator.ThrustDirection) * actuator.MaximumThrust;
+            Vector3 torque = Vector3.Cross(actuator.Position - centerOfMass, force);
+
+            // Векторное сопло создаёт дополнительный диапазон момента при отклонении
+            // направления тяги. Это расширяет скоростной предел, но не означает, что
+            // двигатель поворачивает корабль без команды поступательного движения.
+            if (actuator.Role == ShipActuatorRole.VectoringEngine
+                && actuator.MaximumGimbalAngleDegrees > 0f)
             {
-                // На этапе текущего allocator-а управляющий момент напрямую распределяется
-                // между AttitudeThruster и ManeuveringThruster. MainEngine и VectoringEngine
-                // создают побочный момент только во время линейной тяги, но не могут сами
-                // выполнить команду поворота из неподвижного состояния.
-                if (actuator.Role is not (ShipActuatorRole.AttitudeThruster or ShipActuatorRole.ManeuveringThruster)
-                    || actuator.MaximumThrust <= 0f)
-                    continue;
-
-                float directionLengthSquared = actuator.ThrustDirection.LengthSquared();
-                if (directionLengthSquared <= Epsilon * Epsilon)
-                    continue;
-
-                Vector3 force = Vector3.Normalize(actuator.ThrustDirection) * actuator.MaximumThrust;
-                torque = Vector3.Cross(actuator.Position - centerOfMass, force);
+                float gimbalFraction = MathF.Sin(
+                    Math.Clamp(actuator.MaximumGimbalAngleDegrees, 0f, 90f) * (MathF.PI / 180f));
+                Vector3 lever = actuator.Position - centerOfMass;
+                Vector3 envelope = new(
+                    Vector3.Cross(lever, Vector3.UnitX).Length() * actuator.MaximumThrust * gimbalFraction,
+                    Vector3.Cross(lever, Vector3.UnitY).Length() * actuator.MaximumThrust * gimbalFraction,
+                    Vector3.Cross(lever, Vector3.UnitZ).Length() * actuator.MaximumThrust * gimbalFraction);
+                positiveTorque += envelope;
+                negativeTorque += envelope;
             }
 
             AddDirectionalCapacity(torque, ref positiveTorque, ref negativeTorque);
