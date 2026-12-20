@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Entities;
+using Engine.Structures;
 using GameShared.Components;
 
 namespace GameShared.Systems;
@@ -17,6 +18,7 @@ public sealed class ShipControlSystem : IEntitySystem
     public const float LinearDamping = 0.06f;
     public const float AngularDamping = 1f;
     private const float AutomaticBrakeStopSpeed = 0.05f;
+    private const float ActuatorAngularAccelerationInfluence = 0.15f;
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -43,7 +45,6 @@ public sealed class ShipControlSystem : IEntitySystem
             {
                 shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
-                maximumTorque = propulsion.AvailableManeuveringTorque;
                 maneuveringStats = shipStructure.GetManeuveringStats();
 
                 float structureMass = shipStructure.Structure.Stats.TotalMass;
@@ -96,46 +97,52 @@ public sealed class ShipControlSystem : IEntitySystem
             }
             physics.LinearVelocity = velocity;
 
-            // Ручное вращение задаёт дополнительный управляющий момент.
-            // Момент от фактически созданной тяги уже входит в thrustWrench.Torque.
-            // Для корабля с блочной конструкцией используем полный тензор инерции;
-            // для прочих ECS-сущностей сохраняем прежнюю scalar fallback-модель.
-            Vector3 localTorque = thrustWrench.Torque;
-            if (shipStructure is null)
-            {
-                localTorque += new Vector3(
-                    input.Pitch * maximumTorque,
-                    input.Yaw * maximumTorque,
-                    input.Roll * maximumTorque);
-            }
+            // У корабля с блочной конструкцией поворот обеспечивает встроенный контур
+            // ориентации. Его сила зависит от радиуса инерции корпуса, а не от наличия
+            // маневровых сопел. Реальные приводы могут добавить не более 15% этого ускорения.
             Vector3 localAngularAcceleration;
             if (shipStructure is not null)
             {
-                // Inertia tensor хранится в локальных осях корпуса, а PhysicsComponent
-                // хранит угловую скорость в мировых. Возвращаем omega в body space.
+                localAngularAcceleration = new Vector3(
+                    input.Pitch * maneuveringStats.ControlAngularAcceleration.X,
+                    input.Yaw * maneuveringStats.ControlAngularAcceleration.Y,
+                    input.Roll * maneuveringStats.ControlAngularAcceleration.Z);
+
+                StructureInertiaTensor inertia = shipStructure.Structure.Stats.InertiaTensor;
                 Vector3 localAngularVelocity = Vector3.Transform(
                     physics.AngularVelocity,
                     Quaternion.Inverse(transform.Rotation));
-                var inertia = shipStructure.Structure.Stats.InertiaTensor;
 
+                // Размерный автопилот не отменяет физику свободного вращения:
+                // учитываем гироскопическую прецессию даже без внешнего момента.
                 if (inertia.TryMultiply(localAngularVelocity, out Vector3 angularMomentum))
                 {
-                    // Уравнение Эйлера твёрдого тела:
-                    // torque = I * alpha + omega x (I * omega).
                     Vector3 gyroscopicTorque = Vector3.Cross(localAngularVelocity, angularMomentum);
-                    Vector3 effectiveTorque = localTorque - gyroscopicTorque;
-                    if (!inertia.TrySolve(effectiveTorque, out localAngularAcceleration))
-                        localAngularAcceleration = Vector3.Zero;
+                    if (inertia.TrySolve(-gyroscopicTorque, out Vector3 gyroscopicAcceleration))
+                        localAngularAcceleration += gyroscopicAcceleration;
                 }
-                else
+
+                // Силы и моменты реальных двигателей сохраняются, но их влияние ограничено.
+                // Это не позволяет неудачному плечу сопла полностью лишить корабль управляемости
+                // или раскрутить его сильнее размерного контура.
+                if (inertia.TrySolve(thrustWrench.Torque, out Vector3 actuatorAngularAcceleration))
                 {
-                    // Некорректные mass properties не должны разгонять корабль.
-                    localAngularAcceleration = Vector3.Zero;
+                    Vector3 actuatorLimit = maneuveringStats.ControlAngularAcceleration
+                        * ActuatorAngularAccelerationInfluence;
+                    actuatorAngularAcceleration = Vector3.Clamp(
+                        actuatorAngularAcceleration,
+                        -actuatorLimit,
+                        actuatorLimit);
+                    localAngularAcceleration += actuatorAngularAcceleration;
                 }
             }
             else
             {
                 // Старый scalar fallback для ECS-сущностей без физической блочной структуры.
+                Vector3 localTorque = thrustWrench.Torque + new Vector3(
+                    input.Pitch * maximumTorque,
+                    input.Yaw * maximumTorque,
+                    input.Roll * maximumTorque);
                 localAngularAcceleration = localTorque / physics.Mass;
             }
 

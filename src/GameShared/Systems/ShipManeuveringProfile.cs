@@ -13,15 +13,21 @@ public readonly record struct DirectionalAngularSpeedLimit(float Positive, float
     public float Clamp(float value) => Math.Clamp(value, -Negative, Positive);
 }
 
-/// <summary>Предельная угловая скорость корабля по тангажу, рысканию и крену.</summary>
+/// <summary>Скоростные пределы и базовая угловая управляемость корабля.</summary>
 public readonly record struct ShipManeuveringStats(
     DirectionalAngularSpeedLimit Pitch,
     DirectionalAngularSpeedLimit Yaw,
     DirectionalAngularSpeedLimit Roll)
 {
+    /// <summary>
+    /// Базовое угловое ускорение автопилота ориентации по осям корпуса.
+    /// Оно зависит от габаритов и распределения массы корабля, а не от установленных двигателей.
+    /// </summary>
+    public Vector3 ControlAngularAcceleration { get; init; }
+
     public static ShipManeuveringStats None => default;
 
-    /// <summary>Ограничивает локальную угловую скорость возможностями установленных двигателей.</summary>
+    /// <summary>Ограничивает локальную угловую скорость размерами корпуса и небольшим вкладом приводов.</summary>
     public Vector3 Clamp(Vector3 localAngularVelocity) => new(
         Pitch.Clamp(localAngularVelocity.X),
         Yaw.Clamp(localAngularVelocity.Y),
@@ -29,14 +35,22 @@ public readonly record struct ShipManeuveringStats(
 }
 
 /// <summary>
-/// Простая оценка манёвренности по фактической компоновке исполнительных модулей.
-/// Сопла дают момент через плечо r × F, маховики — напрямую по своей оси.
-/// Тормозные сопла не считаются двигателями ориентации.
+/// Оценивает манёвренность прежде всего по радиусу инерции корпуса.
+/// Встроенный контур управления ориентацией обеспечивает базовый поворот даже без
+/// маневровых двигателей; установленные приводы дают только небольшой дополнительный вклад.
 /// </summary>
 public static class ShipManeuveringProfile
 {
-    private const float MaximumAngularSpeed = 1.2f;
+    private const float ReferenceRadiusOfGyration = 2.5f;
+    private const float BaseAngularSpeed = 1.25f;
+    private const float MinimumAngularSpeed = 0.35f;
+    private const float MaximumAngularSpeed = 1.8f;
+    private const float BaseAngularAcceleration = 4f;
+    private const float MinimumAngularAcceleration = 1.2f;
+    private const float MaximumAngularAcceleration = 6f;
     private const float AngularRateScale = 0.75f;
+    private const float EngineAngularRateInfluence = 0.08f;
+    private const float MinimumRadiusOfGyration = 0.25f;
     private const float Epsilon = 1e-5f;
 
     public static ShipManeuveringStats Calculate(
@@ -44,7 +58,8 @@ public static class ShipManeuveringProfile
         Vector3 centerOfMass,
         StructureInertiaTensor inertia,
         float fallbackTorque = 0f,
-        float powerAvailability = 1f)
+        float powerAvailability = 1f,
+        float structureMass = 1f)
     {
         ArgumentNullException.ThrowIfNull(actuators);
         if (!IsFinite(centerOfMass))
@@ -53,6 +68,8 @@ public static class ShipManeuveringProfile
             throw new ArgumentOutOfRangeException(nameof(fallbackTorque));
         if (!float.IsFinite(powerAvailability))
             throw new ArgumentOutOfRangeException(nameof(powerAvailability));
+        if (!float.IsFinite(structureMass) || structureMass <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(structureMass));
 
         Vector3 positiveTorque = Vector3.Zero;
         Vector3 negativeTorque = Vector3.Zero;
@@ -120,24 +137,63 @@ public static class ShipManeuveringProfile
         AddFallbackIfMissing(ref positiveTorque.Z, ref negativeTorque.Z, fallbackTorque);
 
         float power = Math.Clamp(powerAvailability, 0f, 1f);
-        return new ShipManeuveringStats(
-            CreateAxisLimit(positiveTorque.X * power, negativeTorque.X * power, inertia.Ixx),
-            CreateAxisLimit(positiveTorque.Y * power, negativeTorque.Y * power, inertia.Iyy),
-            CreateAxisLimit(positiveTorque.Z * power, negativeTorque.Z * power, inertia.Izz));
+        var (pitchLimit, pitchAcceleration) = CreateAxisLimit(
+            positiveTorque.X * power, negativeTorque.X * power, inertia.Ixx, structureMass);
+        var (yawLimit, yawAcceleration) = CreateAxisLimit(
+            positiveTorque.Y * power, negativeTorque.Y * power, inertia.Iyy, structureMass);
+        var (rollLimit, rollAcceleration) = CreateAxisLimit(
+            positiveTorque.Z * power, negativeTorque.Z * power, inertia.Izz, structureMass);
+
+        return new ShipManeuveringStats(pitchLimit, yawLimit, rollLimit)
+        {
+            ControlAngularAcceleration = new Vector3(
+                pitchAcceleration,
+                yawAcceleration,
+                rollAcceleration)
+        };
     }
 
-    private static DirectionalAngularSpeedLimit CreateAxisLimit(
+    private static (DirectionalAngularSpeedLimit Limit, float ControlAcceleration) CreateAxisLimit(
         float positiveTorque,
         float negativeTorque,
-        double momentOfInertia)
+        double momentOfInertia,
+        float structureMass)
     {
         if (!double.IsFinite(momentOfInertia) || momentOfInertia <= 1e-6d)
-            return default;
+            return (default, 0f);
 
         float inertia = (float)Math.Min(momentOfInertia, float.MaxValue);
-        return new DirectionalAngularSpeedLimit(
-            CalculateRate(positiveTorque, inertia),
-            CalculateRate(negativeTorque, inertia));
+        float radiusOfGyration = (float)Math.Sqrt(momentOfInertia / structureMass);
+        if (!float.IsFinite(radiusOfGyration))
+            return (default, 0f);
+
+        // sqrt(I / mass) — характерный радиус корпуса вокруг выбранной оси.
+        // Крупному кораблю требуется больше времени на разворот, но базовое управление
+        // не исчезает из-за отсутствия сопел или неудачной их расстановки.
+        float sizeScale = MathF.Sqrt(
+            ReferenceRadiusOfGyration / MathF.Max(radiusOfGyration, MinimumRadiusOfGyration));
+        float sizeBasedRate = Math.Clamp(
+            BaseAngularSpeed * sizeScale,
+            MinimumAngularSpeed,
+            MaximumAngularSpeed);
+        float controlAcceleration = Math.Clamp(
+            BaseAngularAcceleration * sizeScale,
+            MinimumAngularAcceleration,
+            MaximumAngularAcceleration);
+
+        // Максимальный бонус приводов — 8% от размерного предела, даже на очень крупных корпусах.
+        float positiveEngineFactor = Math.Clamp(
+            CalculateRate(positiveTorque, inertia) / MaximumAngularSpeed, 0f, 1f);
+        float negativeEngineFactor = Math.Clamp(
+            CalculateRate(negativeTorque, inertia) / MaximumAngularSpeed, 0f, 1f);
+        float positiveRate = sizeBasedRate * (1f + EngineAngularRateInfluence * positiveEngineFactor);
+        float negativeRate = sizeBasedRate * (1f + EngineAngularRateInfluence * negativeEngineFactor);
+
+        return (
+            new DirectionalAngularSpeedLimit(
+                Math.Clamp(positiveRate, MinimumAngularSpeed, MaximumAngularSpeed),
+                Math.Clamp(negativeRate, MinimumAngularSpeed, MaximumAngularSpeed)),
+            controlAcceleration);
     }
 
     private static float CalculateRate(float torque, float momentOfInertia)

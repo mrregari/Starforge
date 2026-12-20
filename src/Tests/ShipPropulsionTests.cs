@@ -442,20 +442,23 @@ public sealed class ShipPropulsionTests
     {
         Fixture fixture = CreateFixture(engineCount: 1, includeReactor: true);
         var structureComponent = new ShipStructureComponent(fixture.Structure);
-        ShipThrustWrench wrench = structureComponent.GetAvailableThrustWrench(-Vector3.UnitZ);
         var inertia = fixture.Structure.Stats.InertiaTensor;
-        Assert.True(inertia.TrySolve(wrench.Torque, out Vector3 expectedLocalAngularAcceleration));
-
         var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
         Entity ship = entities.Spawn("ship_scout");
         ship.SetComponent(structureComponent);
-        ship.GetComponent<ShipControlComponent>().SetInput(
-            new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
 
+        ShipControlState input = new(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f);
         const float deltaSeconds = 0.001f;
+        ShipThrustWrench wrench = structureComponent.SimulateActuators(
+            input, Vector3.Zero, deltaSeconds, fixture.Structure.Stats.TotalMass);
+        Assert.True(inertia.TrySolve(wrench.Torque, out Vector3 expectedLocalAngularAcceleration));
+        Vector3 actuatorLimit = structureComponent.GetManeuveringStats().ControlAngularAcceleration * 0.15f;
+        expectedLocalAngularAcceleration = Vector3.Clamp(
+            expectedLocalAngularAcceleration, -actuatorLimit, actuatorLimit);
         Vector3 expectedAngularVelocity = expectedLocalAngularAcceleration * deltaSeconds;
         expectedAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
 
+        ship.GetComponent<ShipControlComponent>().SetInput(input);
         new ShipControlSystem().Update(entities, deltaSeconds);
 
         Vector3 actual = ship.GetComponent<PhysicsComponent>().AngularVelocity;
@@ -627,21 +630,20 @@ public sealed class ShipPropulsionTests
         Fixture fixture = CreateFixture(engineCount: 2, includeReactor: true);
         var entities = new EntityManager(new EntityFactory(fixture.Prototypes, fixture.Factories));
         Entity ship = entities.Spawn("ship_scout");
-        ship.SetComponent(new ShipStructureComponent(fixture.Structure));
+        var structureComponent = new ShipStructureComponent(fixture.Structure);
+        ship.SetComponent(structureComponent);
 
         TransformComponent transform = ship.GetComponent<TransformComponent>();
         transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 0.35f);
 
-        ShipPropulsionStats propulsion = ship.GetComponent<ShipStructureComponent>().GetPropulsionStats();
-        Vector3 localTorque = Vector3.UnitY * propulsion.AvailableManeuveringTorque;
-        Assert.True(fixture.Structure.Stats.InertiaTensor.TrySolve(
-            localTorque, out Vector3 localAngularAcceleration));
+        Vector3 localAngularAcceleration = new(
+            0f,
+            structureComponent.GetManeuveringStats().ControlAngularAcceleration.Y,
+            0f);
 
         const float deltaSeconds = 0.001f;
-        Vector3 expectedWorldAcceleration = Vector3.Transform(
-            localAngularAcceleration, transform.Rotation);
-        Vector3 expectedAngularVelocity = expectedWorldAcceleration * deltaSeconds;
-        expectedAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
+        Vector3 expectedLocalAngularVelocity = localAngularAcceleration * deltaSeconds;
+        expectedLocalAngularVelocity *= MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds);
 
         ship.GetComponent<ShipControlComponent>().SetInput(
             new ShipControlState(Throttle: 0f, Pitch: 0f, Yaw: 1f, Roll: 0f));
@@ -649,9 +651,16 @@ public sealed class ShipPropulsionTests
         new ShipControlSystem().Update(entities, deltaSeconds);
 
         Vector3 actual = ship.GetComponent<PhysicsComponent>().AngularVelocity;
-        Assert.Equal(expectedAngularVelocity.X, actual.X, 5);
-        Assert.Equal(expectedAngularVelocity.Y, actual.Y, 5);
-        Assert.Equal(expectedAngularVelocity.Z, actual.Z, 5);
+        Vector3 actualLocal = Vector3.Transform(actual, Quaternion.Inverse(transform.Rotation));
+        Vector3 allowedActuatorDelta = structureComponent.GetManeuveringStats().ControlAngularAcceleration
+            * (0.15f * deltaSeconds * MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds));
+        Vector3 difference = Vector3.Abs(actualLocal - expectedLocalAngularVelocity);
+
+        // Основной поворот задаётся корпусом. Фактические двигатели могут отклонить
+        // результат только в пределах 15% от размерного ускорения по каждой оси.
+        Assert.True(difference.X <= allowedActuatorDelta.X + 1e-6f);
+        Assert.True(difference.Y <= allowedActuatorDelta.Y + 1e-6f);
+        Assert.True(difference.Z <= allowedActuatorDelta.Z + 1e-6f);
         Assert.True(actual.Length() > 0f);
         Assert.NotEqual(Vector3.UnitY, Vector3.Normalize(actual));
     }
