@@ -59,7 +59,7 @@ Damage is applied directly to the spatial block that produced the collision cont
 
 A small adaptive voxel fragment can be removed while the legacy integer HP summary remains unchanged. That summary rounds up for compatibility; tests verify the actual removed voxel volume instead.
 
-StaticBoxCollisionSystem exposes last-impact diagnostics for automated tests and future developer UI: closing speed, impact energy, damage amount, target instance ID and DamageOutcome.
+StaticBoxCollisionSystem exposes last-contact diagnostics and the most recent successful damage event for automated tests and future developer UI: contact point/normal/velocity, closing speed, impact energy, damage amount, target instance ID and DamageOutcome. Repeated contacts against a voxel already removed during the same fixed step do not erase the previous successful damage result.
 
 ## Current limitations
 

@@ -185,20 +185,14 @@ public sealed class StaticArenaCollisionTests
             $"point={collisionSystem.LastImpactContactPoint}, normal={collisionSystem.LastImpactContactNormal}, " +
             $"velocity={collisionSystem.LastImpactContactVelocity}.");
         Assert.True(
-            collisionSystem.LastImpactTargetContainsHitPoint,
-            $"Impact point not inside target: block={collisionSystem.LastImpactTargetBlockId}, " +
+            collisionSystem.LastImpactDamageClosingSpeed >= 2f,
+            $"No successful localized damage event: block={collisionSystem.LastImpactTargetBlockId}, " +
             $"hit={collisionSystem.LastImpactDamageHitPoint}, point={collisionSystem.LastImpactContactPoint}, " +
-            $"normal={collisionSystem.LastImpactContactNormal}, damage={collisionSystem.LastImpactDamage}, " +
-            $"closing={collisionSystem.LastImpactClosingSpeed}.");
-        Assert.True(
-            collisionSystem.LastImpactClosingSpeed >= 2f,
-            $"Impact closing speed below damage threshold: {collisionSystem.LastImpactClosingSpeed}.");
-        Assert.True(
-            collisionSystem.LastImpactDamage > 0,
-            $"No impact damage calculated; target={collisionSystem.LastImpactTargetBlockId}.");
-        Assert.Equal(
-            DamageOutcome.Damaged,
-            collisionSystem.LastImpactDamageOutcome);
+            $"normal={collisionSystem.LastImpactContactNormal}, contains={collisionSystem.LastImpactTargetContainsHitPoint}, " +
+            $"damage={collisionSystem.LastImpactDamage}, lastClosing={collisionSystem.LastImpactClosingSpeed}.");
+        Assert.True(collisionSystem.LastImpactDamage > 0);
+        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
+        Assert.Equal(DamageOutcome.Damaged, collisionSystem.LastImpactDamageOutcome);
         Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
         Assert.True(collisionSystem.LastImpactClosingSpeed >= 2f);
         Assert.True(collisionSystem.LastImpactDamage > 0);

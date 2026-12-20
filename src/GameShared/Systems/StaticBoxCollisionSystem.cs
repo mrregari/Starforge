@@ -51,6 +51,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
     public float LastImpactClosingSpeed { get; private set; }
+    public float LastImpactDamageClosingSpeed { get; private set; }
     public float LastImpactEnergy { get; private set; }
     public int LastImpactDamage { get; private set; }
     public long LastImpactTargetBlockId { get; private set; }
@@ -70,6 +71,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             return;
 
         LastImpactClosingSpeed = 0f;
+        LastImpactDamageClosingSpeed = 0f;
         LastImpactEnergy = 0f;
         LastImpactDamage = 0;
         LastImpactTargetBlockId = 0;
@@ -450,16 +452,24 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         LastImpactTargetContainsHitPoint = contact.Definition.ShapeGeometry.ContainsPoint(
             contact.Block.Geometry, localHitPoint, tolerance: 0.025f);
 
-        LastImpactDamageOutcome = ApplyImpactDamage(
+        DamageOutcome damageOutcome = ApplyImpactDamage(
             structure,
             contact.Block,
             localHitPoint,
             closingSpeed,
             out int damage,
             out float energy);
-        LastImpactEnergy = energy;
-        LastImpactDamage = damage;
-        LastImpactTargetBlockId = damage > 0 ? contact.Block.InstanceId : 0;
+
+        // Physical contacts can revisit a voxel that an earlier contact already removed.
+        // Keep the most recent successful damage event instead of replacing it with a later miss.
+        if (damageOutcome != DamageOutcome.None)
+        {
+            LastImpactDamageOutcome = damageOutcome;
+            LastImpactDamageClosingSpeed = closingSpeed;
+            LastImpactEnergy = energy;
+            LastImpactDamage = damage;
+            LastImpactTargetBlockId = contact.Block.InstanceId;
+        }
     }
 
     private static DamageOutcome ApplyImpactDamage(
