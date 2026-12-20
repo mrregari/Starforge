@@ -19,7 +19,7 @@ public static class DeveloperConsoleUi
 
         if (ImGui.Begin("STARFORGE / DEVELOPER CONSOLE"u8))
         {
-            ImGui.Text("F2 ОТКРЫТЬ / ЗАКРЫТЬ  |  КОМАНДЫ ПРОВЕРЯЮТСЯ СЕРВЕРОМ");
+            ImGui.Text("F2 ОТКРЫТЬ / ЗАКРЫТЬ  |  ПРАВА ПРОВЕРЯЮТСЯ СЕРВЕРОМ");
             ImGui.Separator();
             DrawCommandInput();
 

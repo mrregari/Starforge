@@ -34,4 +34,6 @@ dotnet run --project src/Server
 
 Сейчас команды read-only. Server-side spawn, teleport и arena reset не добавлялись: для них сначала нужен отдельный безопасный lifecycle сущностей, серверная валидация аргументов и атомарное выполнение под simulation lock.
 
-Сетевой API клиента: `TcpGameClient.SendDeveloperCommand(...)`. Результат возвращается сообщением `commandResult` с тем же `RequestId`. Полноценная in-game консоль и UI для ввода команд остаются следующим шагом.
+В игровом клиенте нажмите **F2**, чтобы открыть/закрыть окно Developer Console. При открытой консоли курсор освобождается, а игровой ввод не управляет кораблём. Введите `help`, `status` или `arena`, затем нажмите «ОТПРАВИТЬ». Ответ сервера отображается в том же окне.
+
+Сетевой API клиента доступен также через `TcpGameClient.SendDeveloperCommand(...)`. Результат возвращается сообщением `commandResult` с тем же `RequestId`.

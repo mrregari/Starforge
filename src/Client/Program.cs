@@ -928,7 +928,7 @@ static unsafe void Run(string[] args)
         var now = clock.Elapsed.TotalSeconds;
         var deltaSeconds = (float)(now - lastTime);
         lastTime = now;
-        if (input.ConsumeToggleDeveloperConsole() && !ImGui.GetIO().WantCaptureKeyboard)
+        if (input.ConsumeToggleDeveloperConsole())
             ShipBuilderUi.ToggleDeveloperConsole();
 
         bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
