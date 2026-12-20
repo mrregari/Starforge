@@ -151,6 +151,34 @@ public sealed class StaticArenaCollisionTests
         Assert.True(normal.LengthSquared() > 0.9f);
     }
 
+
+    [Fact]
+    public void RotationalSweep_UsesLinearPathWhenOmittedArcIsBelowCollisionSkin()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBox = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 0.01f, 0.01f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(0f, 0.5052f, 0f),
+            new BlockDimensions(new Vector3(0.01f)),
+            Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBox,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * 0.0005f,
+            box,
+            obstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
     [Fact]
     public void RotationalSweep_DoesNotHitWhenTouchingBodyMovesAway()
     {

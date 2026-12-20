@@ -31,7 +31,7 @@ The system is executed after ShipControlSystem and KinematicMovementSystem.
 6. The entity is moved to the collision pose, a rigid-body impulse is applied, and the remaining fraction of the step is simulated with the updated linear and angular velocities.
 7. A final bounded penetration-correction pass removes residual overlap.
 
-Rotational CCD is continuous for the constant angular-velocity segment between contacts. The solver uses a bounded iteration count and reports a conservative early contact if that budget is exhausted; this favors preventing tunnelling over allowing a fast rotating block to pass through an obstacle. A contact tolerance bounds the early-contact distance.
+Rotational CCD is continuous for the constant angular-velocity segment between contacts. When maximum vertex travel from rotation is at most 1 mm, the solver uses the established linear-only fast path because the omitted arc is below the 2 mm static collision skin. Above that threshold, it uses conservative advancement with a bounded iteration count and reports a conservative early contact if the budget is exhausted; this favors preventing tunnelling over allowing a fast rotating block to pass through an obstacle. A contact tolerance bounds the early-contact distance.
 
 ## Contact response
 

@@ -12,6 +12,12 @@ public static class ConvexBlockCollision
     private const float ParallelAxisTolerance = 0.9995f;
 
     /// <summary>
+    /// Below this rotational surface travel, the omitted arc is smaller than the static
+    /// collision skin. Use the existing linear-only path instead of running rotational CCD.
+    /// </summary>
+    public const float MinimumRotationalSweepTravel = 0.001f;
+
+    /// <summary>
     /// Проверяет объёмное пересечение двух выпуклых форм по SAT.
     /// Простое касание гранью, ребром или вершиной не считается пересечением объёмов.
     /// </summary>
@@ -239,8 +245,20 @@ public static class ConvexBlockCollision
             return false;
 
         // Preserve the established linear-only fast path. TrySweep performs its own initial
-        // overlap test, so checking it here as well would run SAT twice for the common zero-rotation case.
+        // overlap test, so checking it here as well would run SAT twice for zero rotation.
         if (angularSpeed <= 1e-8f)
+            return TrySweep(
+                shapeA, geometryA, linearDisplacement, shapeB, geometryB,
+                out timeOfImpact, out normal, tolerance);
+
+        float radius = GetMaximumRadius(shapeA, geometryA, rotationPivot);
+        float rotationalTravelBound = angularSpeed * radius;
+        if (!float.IsFinite(radius) || !float.IsFinite(rotationalTravelBound))
+            return false;
+
+        // A sub-millimetre angular arc is below the collision skin. Preserve the existing
+        // linear sweep fast path until rotation can move any vertex by a meaningful amount.
+        if (rotationalTravelBound <= MinimumRotationalSweepTravel)
             return TrySweep(
                 shapeA, geometryA, linearDisplacement, shapeB, geometryB,
                 out timeOfImpact, out normal, tolerance);
@@ -249,10 +267,8 @@ public static class ConvexBlockCollision
                 out normal, out _, tolerance: 0f))
             return true;
 
-        float radius = GetMaximumRadius(shapeA, geometryA, rotationPivot);
-        float maximumPointSpeed = linearSpeed + angularSpeed * radius;
-        if (!float.IsFinite(radius) || !float.IsFinite(maximumPointSpeed)
-            || maximumPointSpeed <= 1e-8f)
+        float maximumPointSpeed = linearSpeed + rotationalTravelBound;
+        if (!float.IsFinite(maximumPointSpeed) || maximumPointSpeed <= 1e-8f)
             return false;
 
         float time = 0f;

@@ -313,6 +313,10 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             radius = MathF.Max(radius, candidate);
         }
 
+        float rotationalTravelBound = angle * radius;
+        if (rotationalTravelBound <= ConvexBlockCollision.MinimumRotationalSweepTravel)
+            return 0f;
+
         // Any point can travel at most angle * radius, and never more than the diameter 2r.
         return MathF.Min(angle, 2f) * radius;
     }
