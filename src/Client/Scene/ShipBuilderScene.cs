@@ -704,7 +704,8 @@ public sealed class ShipBuilderScene
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
         }
         _wasGameplayActive = Mode == ClientGameMode.Gameplay;
-        _engineEffectTime += Math.Clamp(deltaSeconds, 0f, 0.1f);
+        if (float.IsFinite(deltaSeconds))
+            _engineEffectTime += Math.Clamp(deltaSeconds, 0f, 0.1f);
         UpdateEngineFeedback(shipInput);
         if (_networkClient is not null && _lastSentShipInput != shipInput
             && _networkClient.SendShipInput(shipInput))
@@ -1294,9 +1295,8 @@ public sealed class ShipBuilderScene
     }
 
     /// <summary>
-    /// Оценивает телеметрию по движению клиентского трансформа. Это диагностическое измерение,
-    /// а не серверная скорость: отдельные PhysicsComponent ещё не передаются клиенту.
-    /// Телепорты и смена сектора сбрасывают выборку, чтобы не показывать ложный пик скорости.
+    /// Оценивает активность установленных двигателей для панели и пульсирующей подсветки блоков.
+    /// Это клиентский прогноз по текущим командам, а не серверная телеметрия.
     /// </summary>
     private void UpdateEngineFeedback(ShipControlState input)
     {
@@ -1339,6 +1339,11 @@ public sealed class ShipBuilderScene
         return Vector3.Lerp(color, new Vector3(1f, 0.48f, 0.12f), blend);
     }
 
+    /// <summary>
+    /// Оценивает скорость по движению клиентского трансформа. Это диагностическое измерение,
+    /// а не серверная скорость: отдельные PhysicsComponent ещё не передаются клиенту.
+    /// Телепорты и смена сектора сбрасывают выборку, чтобы не показывать ложный пик скорости.
+    /// </summary>
     private void UpdateDebugTelemetry(float deltaSeconds)
     {
         if (Mode != ClientGameMode.Gameplay || !float.IsFinite(deltaSeconds)

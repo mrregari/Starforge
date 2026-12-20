@@ -36,12 +36,14 @@ public sealed class ShipControlSystem : IEntitySystem
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             float maximumTorque = MaximumTorque;
             ShipStructureComponent? shipStructure = null;
+            ShipManeuveringStats maneuveringStats = ShipManeuveringStats.None;
             if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? attachedStructure)
                 && attachedStructure is not null)
             {
                 shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
                 maximumTorque = propulsion.AvailableManeuveringTorque;
+                maneuveringStats = shipStructure.GetManeuveringStats();
 
                 float structureMass = shipStructure.Structure.Stats.TotalMass;
                 if (float.IsFinite(structureMass) && structureMass > 0f)

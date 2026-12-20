@@ -138,6 +138,22 @@ public sealed class ShipManeuveringProfileTests
     }
 
     [Fact]
+    public void EngineFeedbackDoesNotTreatIdleMainEngineAsAnAttitudeThruster()
+    {
+        ShipActuatorInstance engine = CreateActuator(
+            7, ShipActuatorRole.MainEngine,
+            Vector3.UnitY, -Vector3.UnitZ, 30f);
+
+        ShipEngineFeedback feedback = ShipEngineFeedbackCalculator.Calculate(
+            [engine],
+            Vector3.Zero,
+            new ShipControlState(0f, Pitch: -1f, Yaw: 0f, Roll: 0f));
+
+        Assert.Empty(feedback.ActiveActuators);
+        Assert.Equal(0f, feedback.PitchActivity);
+    }
+
+    [Fact]
     public void EngineFeedbackShowsForwardEngineForForwardThrust()
     {
         ShipActuatorInstance engine = CreateActuator(
