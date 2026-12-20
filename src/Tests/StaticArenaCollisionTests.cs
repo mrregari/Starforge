@@ -208,6 +208,59 @@ public sealed class StaticArenaCollisionTests
         Assert.Equal(DebugArenaGeometry.ObstacleCount, new StaticBoxCollisionSystem().ColliderCount);
     }
 
+
+    [Fact]
+    public void AuthoritativeSimulation_SweepsRotatingShipThroughStaticObstacle()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+
+        var structure = new BlockStructure("Rotational CCD test", 9, 9, 9, content.Blocks);
+        ushort hullId = content.Blocks.Get("block_hull").Id;
+        var leftPanel = new SpatialBlockPlacement(
+            hullId,
+            new BlockInstanceGeometry(
+                new Vector3(-1.5f, 0f, 0f),
+                new BlockDimensions(new Vector3(2f, 0.2f, 0.2f)),
+                Quaternion.Identity));
+        var rightPanel = new SpatialBlockPlacement(
+            hullId,
+            new BlockInstanceGeometry(
+                new Vector3(1.5f, 0f, 0f),
+                new BlockDimensions(new Vector3(2f, 0.2f, 0.2f)),
+                Quaternion.Identity));
+        Assert.True(
+            structure.TryPlaceSpatialBlocks([leftPanel, rightPanel], out _),
+            "The test ship must have a connected, symmetric long hull.");
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        var obstacle = new DebugArenaPrimitive(
+            "rotational_ccd_obstacle",
+            new Vector3(1.75f, 1.75f, 0f),
+            new Vector3(0.2f),
+            Quaternion.Identity,
+            new Vector4(0.9f, 0.2f, 0.2f, 1f),
+            IsObstacle: true);
+        var collisionSystem = new StaticBoxCollisionSystem([obstacle]);
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collisionSystem);
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        physics.LinearVelocity = Vector3.Zero;
+        physics.AngularVelocity = Vector3.UnitZ * (MathF.PI * 0.5f);
+
+        systems.Update(entities, 1f);
+
+        Assert.True(
+            collisionSystem.LastImpactClosingSpeed > 0f,
+            $"Rotation should create a closing contact; point={collisionSystem.LastImpactContactPoint}, " +
+            $"normal={collisionSystem.LastImpactContactNormal}, velocity={collisionSystem.LastImpactContactVelocity}.");
+        Assert.True(collisionSystem.LastImpactContactPoint.LengthSquared() > 0.1f);
+        Assert.True(collisionSystem.LastImpactContactNormal.LengthSquared() > 0.9f);
+    }
+
     [Fact]
     public void AuthoritativeSimulation_SweepsShipIntoRunwayWallAndAppliesHullDamage()
     {
