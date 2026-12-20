@@ -72,8 +72,11 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 {
                     ResolveContact(first, second, contact);
                 }
-                // Контакт мог сдвинуть оба корабля. Обновляем их broadphase перед
-                // следующей парой, иначе третье тело увидело бы старые границы.
+                // Контакт меняет траекторию тел внутри текущего шага. Старую линейную
+                // траекторию больше нельзя использовать для CCD с третьим кораблём.
+                first.InvalidateMotionHistory();
+                second.InvalidateMotionHistory();
+                // Обновляем broadphase перед следующей парой.
                 first.Refresh();
                 second.Refresh();
                 LastResolvedContactCount++;
@@ -210,7 +213,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         out CollisionContact contact)
     {
         contact = default;
-        if (!first.HasStepHistory || !second.HasStepHistory
+        if (!first.CanUseStepHistory || !second.CanUseStepHistory
             || HasRotated(first.StartRotation, first.Transform.Rotation)
             || HasRotated(second.StartRotation, second.Transform.Rotation))
         {
@@ -579,13 +582,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         public float Mass { get; }
         public StructureInertiaTensor Inertia { get; }
         public LocalBlockCollider[] LocalBlocks { get; }
-        public bool HasStepHistory { get; }
+        public bool CanUseStepHistory { get; private set; } = hasStepHistory;
         public Vector3 StartPosition { get; }
         public Quaternion StartRotation { get; }
         public WorldBounds StartBounds { get; }
         public BlockCollider[] Blocks { get; private set; } = [];
         public WorldBounds Bounds { get; private set; } = WorldBounds.Empty;
-        public WorldBounds SweptBounds => HasStepHistory ? Bounds.Union(StartBounds) : Bounds;
+        public WorldBounds SweptBounds => CanUseStepHistory ? Bounds.Union(StartBounds) : Bounds;
+
+        public void InvalidateMotionHistory() => CanUseStepHistory = false;
 
         public void Refresh()
         {
