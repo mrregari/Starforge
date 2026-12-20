@@ -240,7 +240,9 @@ public sealed class MultiplayerNetworkIntegrationTests
         // The vertically oriented OBB thruster also contributes its lever-arm moment.
         Assert.NotEqual(strafedSecondTransform.Rotation, liftedSecondTransform.Rotation);
 
-        // A logical sector transition changes interest membership, not local Transform.
+        // Ordinary inter-sector travel is intentionally disabled while the test arena and
+        // sector persistence are being stabilized. A normal hyperjump must not load a
+        // second runtime or change the player's interest set.
         await second.SendAsync(new ClientSectorTransition(
             NetworkMessageTypes.ChangeSector,
             RequestId: 77,
@@ -248,49 +250,18 @@ public sealed class MultiplayerNetworkIntegrationTests
             TargetY: 0,
             TargetZ: 0));
 
-        ServerMessage secondSectorSnapshot = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-        Assert.Equal(GalaxyRegistry.PositiveXSectorId, secondSectorSnapshot.ControlledSectorId);
-        Assert.Equal(new SectorCoordinates(1, 0, 0), secondSectorSnapshot.ControlledSectorCoordinates);
-        Assert.Single(secondSectorSnapshot.Entities!);
-        ServerMessage secondSectorResult = await second.ReadUntilAsync(
+        ServerMessage disabledTravelResult = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 77,
             NetworkTimeout);
-        Assert.True(secondSectorResult.Accepted, secondSectorResult.Message);
-        Assert.Equal(2, server.LoadedSectorRuntimeCount);
-        Assert.Equal(2, server.ActiveSectorRuntimeCount);
-
-        ServerMessage leftOldSector = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemovedEntityIds?.Contains(secondEntityId) == true,
-            NetworkTimeout);
-        Assert.Contains(secondEntityId, leftOldSector.RemovedEntityIds!);
-
-        await first.SendAsync(new ClientSectorTransition(
-            NetworkMessageTypes.ChangeSector,
-            RequestId: 78,
-            TargetX: 1,
-            TargetY: 0,
-            TargetZ: 0));
-
-        ServerMessage firstSectorSnapshot = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
-        Assert.Equal(GalaxyRegistry.PositiveXSectorId, firstSectorSnapshot.ControlledSectorId);
-        Assert.Equal(new SectorCoordinates(1, 0, 0), firstSectorSnapshot.ControlledSectorCoordinates);
-        Assert.Equal(2, firstSectorSnapshot.Entities!.Length);
-        ServerMessage firstSectorResult = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 78,
-            NetworkTimeout);
-        Assert.True(firstSectorResult.Accepted, firstSectorResult.Message);
-        Assert.Equal(2, server.LoadedSectorRuntimeCount);
+        Assert.False(disabledTravelResult.Accepted);
+        Assert.Contains("отключены", disabledTravelResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(GalaxyRegistry.HomeSectorId, secondEntities.ControlledSectorId);
+        Assert.Equal(1, server.LoadedSectorRuntimeCount);
         Assert.Equal(1, server.ActiveSectorRuntimeCount);
+        Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
 
-        ServerMessage enteredNewInterestSet = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.Entities?.Any(entity => entity.EntityId == firstEntityId) == true,
-            NetworkTimeout);
-        Assert.Contains(enteredNewInterestSet.Entities!, entity => entity.EntityId == firstEntityId);
-        Assert.Contains(enteredNewInterestSet.RemoteShips!, ship => ship.EntityId == firstEntityId);
-
-        // An unknown map coordinate must not create a sector implicitly.
+        // Unknown destinations are rejected by the same freeze; they must not be
+        // materialized as implicit sectors.
         await second.SendAsync(new ClientSectorTransition(
             NetworkMessageTypes.ChangeSector,
             RequestId: 79,
@@ -301,7 +272,9 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 79,
             NetworkTimeout);
         Assert.False(unknownSectorResult.Accepted);
-        Assert.Contains("GalaxyRegistry", unknownSectorResult.Message, StringComparison.Ordinal);
+        Assert.Contains("отключены", unknownSectorResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, server.LoadedSectorRuntimeCount);
+        Assert.Equal(1, server.ActiveSectorRuntimeCount);
 
         // Disconnecting the owner no longer destroys the gameplay ship. It remains
         // in the shared sector, so the first client must not receive a despawn delta.
