@@ -78,9 +78,11 @@ public sealed class DynamicShipCollisionTests
         float middleMass = middle.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
         float thirdMass = third.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
 
+        // Unequal incoming velocities avoid the physically symmetric case where
+        // impulses from both sides cancel and the middle ship correctly stays still.
         firstPhysics.LinearVelocity = new Vector3(3f, 0f, 0f);
         middlePhysics.LinearVelocity = Vector3.Zero;
-        thirdPhysics.LinearVelocity = new Vector3(-3f, 0f, 0f);
+        thirdPhysics.LinearVelocity = new Vector3(-1f, 0f, 0f);
 
         Vector3 initialMomentum =
             firstPhysics.LinearVelocity * firstMass
