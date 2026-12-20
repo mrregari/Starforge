@@ -1,0 +1,3 @@
+id: asteroid_small
+parent: base_dynamic_object
+name: Малый астероид

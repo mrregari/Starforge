@@ -8,8 +8,8 @@ using GameShared.Physics;
 namespace GameShared.Systems;
 
 /// <summary>
-/// Авторитетные столкновения двух динамических кораблей в одном SectorRuntime.
-/// Broadphase использует границы конструкций и OBB отдельных блоков, narrowphase —
+/// Авторитетные столкновения динамических твёрдых тел в одном SectorRuntime.
+/// Broadphase использует границы составных коллайдеров, narrowphase —
 /// фактические convex hull блоков. Реакция учитывает массу, COM и полный тензор инерции.
 /// </summary>
 public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext = null) : IEntitySystem
@@ -306,23 +306,66 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         var result = new List<CollisionBody>();
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
-            if (!entity.TryGetComponent<ShipStructureComponent>(
-                    out ShipStructureComponent? ship) || ship is null)
+            TransformComponent transform = entity.GetComponent<TransformComponent>();
+            PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
+
+            float mass;
+            Vector3 centerOfMass;
+            StructureInertiaTensor inertia;
+            LocalBlockCollider[] localColliders;
+
+            if (entity.TryGetComponent<ShipStructureComponent>(
+                    out ShipStructureComponent? ship) && ship is not null)
             {
+                BlockStructure structure = ship.Structure;
+                if (structure.IsDestroyed || structure.SpatialBlockCount == 0)
+                    continue;
+
+                StructureStats stats = structure.Stats;
+                mass = stats.TotalMass;
+                centerOfMass = stats.CenterOfMass;
+                inertia = stats.InertiaTensor;
+
+                var colliders = new List<LocalBlockCollider>();
+                foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
+                {
+                    if (block.Block.Health == 0
+                        || !structure.IsSpatialBlockConnected(block.InstanceId))
+                    {
+                        continue;
+                    }
+
+                    BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
+                    if (definition is null)
+                        continue;
+
+                    colliders.Add(new LocalBlockCollider(
+                        definition.ShapeGeometry, block.Geometry));
+                }
+
+                localColliders = colliders.ToArray();
+            }
+            else if (entity.TryGetComponent<DynamicColliderComponent>(
+                         out DynamicColliderComponent? dynamicCollider)
+                     && dynamicCollider is not null)
+            {
+                mass = dynamicCollider.Mass;
+                centerOfMass = dynamicCollider.CenterOfMass;
+                inertia = dynamicCollider.Inertia;
+                localColliders = dynamicCollider.Colliders
+                    .Select(collider => new LocalBlockCollider(collider.Shape, collider.Geometry))
+                    .ToArray();
+            }
+            else
+            {
+                // Dynamic entities without collision geometry are movement-only bodies.
                 continue;
             }
 
-            TransformComponent transform = entity.GetComponent<TransformComponent>();
-            PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
-            BlockStructure structure = ship.Structure;
-            if (structure.IsDestroyed || structure.SpatialBlockCount == 0)
+            if (!float.IsFinite(mass) || mass <= 1e-3f || localColliders.Length == 0)
                 continue;
 
-            float actualMass = structure.Stats.TotalMass;
-            if (!float.IsFinite(actualMass) || actualMass <= 1e-3f)
-                continue;
-
-            physics.SetMass(actualMass);
+            physics.SetMass(mass);
             PhysicsStepPose startPose = default;
             bool hasStepHistory = _stepContext is not null
                 && _stepContext.TryGetStartPose(entity.Id, out startPose);
@@ -331,35 +374,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Vector3 angularDisplacement = hasStepHistory
                 ? GetAngularDisplacement(startRotation, transform.Rotation)
                 : Vector3.Zero;
-            var localColliders = new List<LocalBlockCollider>();
-
-            foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
-            {
-                if (block.Block.Health == 0
-                    || !structure.IsSpatialBlockConnected(block.InstanceId))
-                {
-                    continue;
-                }
-
-                BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
-                if (definition is null)
-                    continue;
-
-                localColliders.Add(new LocalBlockCollider(
-                    definition.ShapeGeometry, block.Geometry));
-            }
-
-            if (localColliders.Count == 0)
-                continue;
 
             var body = new CollisionBody(
                 entity,
                 transform,
                 physics,
-                structure,
-                actualMass,
-                structure.Stats.InertiaTensor,
-                localColliders.ToArray(),
+                mass,
+                centerOfMass,
+                inertia,
+                localColliders,
                 hasStepHistory,
                 startPosition,
                 startRotation,
@@ -810,7 +833,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
     private static Vector3 GetWorldCenterOfMass(CollisionBody body) =>
         body.Transform.Position
-        + Vector3.Transform(body.Structure.Stats.CenterOfMass, body.Transform.Rotation);
+        + Vector3.Transform(body.LocalCenterOfMass, body.Transform.Rotation);
 
     private static Vector3 GetContactVelocity(PhysicsComponent physics, Vector3 arm) =>
         physics.LinearVelocity + Vector3.Cross(physics.AngularVelocity, arm);
@@ -925,8 +948,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Entity entity,
             TransformComponent transform,
             PhysicsComponent physics,
-            BlockStructure structure,
             float mass,
+            Vector3 localCenterOfMass,
             StructureInertiaTensor inertia,
             LocalBlockCollider[] localBlocks,
             bool hasStepHistory,
@@ -937,8 +960,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Entity = entity;
             Transform = transform;
             Physics = physics;
-            Structure = structure;
             Mass = mass;
+            LocalCenterOfMass = localCenterOfMass;
             Inertia = inertia;
             LocalBlocks = localBlocks;
             CanUseStepHistory = hasStepHistory;
@@ -953,8 +976,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         public Entity Entity { get; }
         public TransformComponent Transform { get; }
         public PhysicsComponent Physics { get; }
-        public BlockStructure Structure { get; }
         public float Mass { get; }
+        public Vector3 LocalCenterOfMass { get; }
         public StructureInertiaTensor Inertia { get; }
         public LocalBlockCollider[] LocalBlocks { get; }
         public bool CanUseStepHistory { get; private set; }
