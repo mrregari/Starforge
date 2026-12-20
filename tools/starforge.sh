@@ -79,7 +79,7 @@ case "$command" in
   client|run)
     need_dotnet
     shift
-    env -u WAYLAND_DISPLAY dotnet run --project src/Client/Client.csproj -c Debug -- "$@"
+    dotnet run --project src/Client/Client.csproj -c Debug -- "$@"
     ;;
   server)
     need_dotnet
