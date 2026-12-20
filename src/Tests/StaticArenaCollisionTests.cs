@@ -1,6 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Debugging;
@@ -53,6 +54,61 @@ public sealed class StaticArenaCollisionTests
         Assert.True(overlap);
         Assert.Equal(Vector3.UnitX, normal);
         Assert.Equal(0.5f, penetration, 4);
+    }
+
+    [Fact]
+    public void ConvexBlockOverlap_RejectsEmptyCornerInsideWedgeBounds()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var wedgeGeometry = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var obstacleGeometry = new BlockInstanceGeometry(
+            new Vector3(0.25f, 0.25f, 0f),
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            Quaternion.Identity);
+
+        // AABB/OBB envelope overlaps, but the obstacle is in the missing upper-right wedge corner.
+        Assert.True(wedgeGeometry.Overlaps(obstacleGeometry));
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            wedge, wedgeGeometry, box, obstacleGeometry,
+            out _, out _));
+    }
+
+    [Fact]
+    public void ConvexBlockSweep_RejectsEmptyCornerButDetectsRealWedgeImpact()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingGeometry = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var emptyCornerObstacle = new BlockInstanceGeometry(
+            new Vector3(0.25f, 0.25f, 0f),
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            Quaternion.Identity);
+
+        Assert.False(ConvexBlockCollision.TrySweep(
+            wedge, movingGeometry, new Vector3(0.3f, 0f, 0f),
+            box, emptyCornerObstacle, out _, out _));
+
+        var incomingWedge = new BlockInstanceGeometry(
+            new Vector3(-3f, 0f, 0f),
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var solidObstacle = new BlockInstanceGeometry(
+            new Vector3(-1f, -0.5f, 0f),
+            new BlockDimensions(new Vector3(0.2f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+
+        Assert.True(ConvexBlockCollision.TrySweep(
+            wedge, incomingWedge, new Vector3(2.2f, 0f, 0f),
+            box, solidObstacle, out float timeOfImpact, out Vector3 normal));
+        Assert.InRange(timeOfImpact, 0.5f, 0.8f);
+        Assert.True(Vector3.Dot(normal, Vector3.UnitX) < 0f);
     }
 
     [Fact]
@@ -118,22 +174,25 @@ public sealed class StaticArenaCollisionTests
         Assert.True(transform.Position.Z >= requiredMinimumZ);
         Assert.True(transform.Position.Z < 0f);
 
-        // Контакт может развернуть корпус вокруг центра масс, поэтому проверяем
-        // скорость самой точки контакта, а не только линейную скорость центра.
-        Vector3 estimatedContactPoint = new(0f, 3.225f, -51.5f);
-        Vector3 worldCenterOfMass = transform.Position
-            + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
-        Vector3 contactArm = estimatedContactPoint - worldCenterOfMass;
-        Vector3 contactVelocity = physics.LinearVelocity
-            + Vector3.Cross(physics.AngularVelocity, contactArm);
+        // Проверяем скорость именно в реальной точке контакта конкретного convex-блока.
+        // Для асимметричного корпуса линейная скорость центра может не отражать направление
+        // движения контактной точки из-за полученного углового импульса.
         Assert.True(
-            Vector3.Dot(contactVelocity, Vector3.UnitZ) > 0f,
-            $"Контактная точка должна отскакивать от стены; linear={physics.LinearVelocity}, angular={physics.AngularVelocity}, contact={contactVelocity}.");
-        Assert.Equal(DamageOutcome.Damaged, collisionSystem.LastImpactDamageOutcome);
-        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
-        Assert.True(collisionSystem.LastImpactClosingSpeed >= 2f);
+            Vector3.Dot(
+                collisionSystem.LastImpactContactVelocity,
+                collisionSystem.LastImpactContactNormal) > 0f,
+            $"Фактическая точка контакта должна отскакивать по нормали; " +
+            $"point={collisionSystem.LastImpactContactPoint}, normal={collisionSystem.LastImpactContactNormal}, " +
+            $"velocity={collisionSystem.LastImpactContactVelocity}.");
+        Assert.True(
+            collisionSystem.LastImpactDamageClosingSpeed >= 2f,
+            $"No successful localized damage event: block={collisionSystem.LastImpactTargetBlockId}, " +
+            $"hit={collisionSystem.LastImpactDamageHitPoint}, point={collisionSystem.LastImpactContactPoint}, " +
+            $"normal={collisionSystem.LastImpactContactNormal}, contains={collisionSystem.LastImpactTargetContainsHitPoint}, " +
+            $"damage={collisionSystem.LastImpactDamage}, lastClosing={collisionSystem.LastImpactClosingSpeed}.");
         Assert.True(collisionSystem.LastImpactDamage > 0);
-
+        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
+        Assert.Equal(DamageOutcome.Damaged, collisionSystem.LastImpactDamageOutcome);
         // Adaptive voxel damage can destroy a small fragment while the legacy integer HP
         // compatibility summary remains unchanged due to upward rounding. Verify lost material,
         // not an unrelated coarse integer health counter.
