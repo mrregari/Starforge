@@ -310,7 +310,9 @@ public static class LoginMenuUi
 
         RunningInstances[profile.Id] = process;
         AccountPassword.SetValue(string.Empty.AsSpan());
-        _status = _registerAccount
+        bool wasRegistration = _registerAccount;
+        _registerAccount = false;
+        _status = wasRegistration
             ? $"Клиент профиля «{profile.Name}» запущен: регистрация аккаунта «{accountName}»."
             : $"Клиент профиля «{profile.Name}» запущен: вход в аккаунт «{accountName}».";
     }

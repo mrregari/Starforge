@@ -7,6 +7,38 @@ namespace Starforge.Tests;
 public sealed class ServerCertificatePinStoreTests
 {
     [Fact]
+    public void TrustedFingerprintFromIndependentChannel_IsPersistedAndScopedToHostPort()
+    {
+        string directory = CreateTemporaryDirectory();
+        string path = Path.Combine(directory, "server-pins.json");
+        string fingerprint = new string('C', 64);
+        try
+        {
+            var store = new ServerCertificatePinStore(path);
+            Assert.Equal(
+                fingerprint,
+                store.TrustFromTrustedChannel("Starforge.Test", 7777, fingerprint));
+
+            var reloaded = new ServerCertificatePinStore(path);
+            Assert.Equal(
+                fingerprint,
+                reloaded.GetOrTrust(
+                    "starforge.test",
+                    7777,
+                    fingerprint,
+                    new StringReader(string.Empty),
+                    new StringWriter()));
+
+            Assert.Throws<AuthenticationException>(() =>
+                store.TrustFromTrustedChannel("starforge.test", 7777, "not-a-fingerprint"));
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
     public void FirstConnection_RequiresManualFingerprintConfirmationAndPersistsPin()
     {
         string directory = CreateTemporaryDirectory();

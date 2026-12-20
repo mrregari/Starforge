@@ -75,3 +75,6 @@ After account authentication, the server issues the existing one-time 256-bit EC
 For existing installations, registering an account using a previously registered local device key preserves that key's existing PlayerId and therefore preserves Builder/ship ownership. The identity registry now supports several public keys referencing the same PlayerId. The account registry is stored separately at `players/accounts.json`; both registries must be backed up with world data.
 
 This is password-based account login plus device-key possession, not a full commercial account service. Email recovery, password reset, MFA, account deletion, and administrative moderation tools are not yet implemented. Use a unique password for the server and keep the account registry backed up.
+
+
+For the graphical launcher, the optional TLS fingerprint field allows first-time self-signed trust and planned certificate rotation without prompting through the child process console. Paste the SHA-256 fingerprint shown by the server console only after comparing it through an independent trusted channel. The launcher stores that exact pin for the selected host and port; it does not fetch or blindly trust a certificate fingerprint.
