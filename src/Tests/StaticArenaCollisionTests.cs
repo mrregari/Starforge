@@ -149,7 +149,9 @@ public sealed class StaticArenaCollisionTests
         TransformComponent transform = ship.GetComponent<TransformComponent>();
         PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
         ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
-        transform.Position = Vector3.Zero;
+        // Keep the entire test ship above the home arena floor; this test targets
+        // thrust/rotational CCD rather than initial depenetration of an embedded hull.
+        transform.Position = new Vector3(0f, 2f, 0f);
         control.SetInput(new ShipControlState(
             Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
 
@@ -212,7 +214,7 @@ public sealed class StaticArenaCollisionTests
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
         var movingBar = new BlockInstanceGeometry(
-            Vector3.Zero,
+            new Vector3(0f, 0.2f, 0f),
             new BlockDimensions(new Vector3(4f, 0.1f, 0.2f)),
             Quaternion.Identity);
         var floor = new BlockInstanceGeometry(
@@ -223,7 +225,7 @@ public sealed class StaticArenaCollisionTests
         bool hit = ConvexBlockCollision.TrySweepRotational(
             box,
             movingBar,
-            Vector3.Zero,
+            new Vector3(0f, 0.2f, 0f),
             new Vector3(0f, 0f, -1f),
             Vector3.UnitY * 1.2f,
             box,

@@ -523,8 +523,11 @@ public sealed class TcpGameServer(
                         scout = gameplayRuntime.Entities.Spawn("ship_scout");
                         scout.SetComponent(new ShipStructureComponent(gameplayWorld));
                         scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
+                        // Spawn above the home debug arena floor. The starter ship includes
+                        // lower/offset modules, so placing its structure origin at Y=0 embeds
+                        // some blocks inside the floor before the first physics tick.
                         scout.GetComponent<TransformComponent>().Position =
-                            new Vector3((clientId - 1) * 12f, 0f, 0f);
+                            new Vector3((clientId - 1) * 12f, 2f, 0f);
                         gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
                     }
 
