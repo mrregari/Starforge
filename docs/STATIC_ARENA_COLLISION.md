@@ -67,7 +67,6 @@ StaticBoxCollisionSystem exposes last-contact diagnostics and the most recent su
 This is a bounded first version, not a complete rigid-body physics engine:
 
 - The debug arena still uses static obstacles; dynamic ship-vs-ship or ship-vs-moving-object impulses are not implemented.
-- Dynamic ship-vs-ship or ship-vs-moving-object impulses are not implemented.
 - The fixed debug static arena only exists in the home development sector.
 - Adaptive voxel leaves removed by damage are not yet individual collision primitives; the parent block's convex hull remains the collision shape until the dedicated voxel collision/fracture stage.
 - Physics velocity is not yet a separately replicated client telemetry channel.
