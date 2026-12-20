@@ -19,7 +19,10 @@ public sealed class AesGcmRecordStream : Stream
     private const uint ServerDirection = 0x53525652; // "SRVR"
 
     private readonly Stream _inner;
-    private readonly AesGcm _aes;
+    // AesGcm хранит изменяемое состояние OpenSSL/CNG и не потокобезопасен.
+    // Чтение и запись идут одновременно, поэтому каждому направлению нужен свой экземпляр.
+    private readonly AesGcm _encryptor;
+    private readonly AesGcm _decryptor;
     private readonly bool _leaveOpen;
     private readonly uint _writeDirection;
     private readonly uint _readDirection;
@@ -40,7 +43,17 @@ public sealed class AesGcmRecordStream : Stream
         if (key.Length != 32)
             throw new ArgumentException("Для AES-256-GCM требуется ключ длиной 32 байта.", nameof(key));
 
-        _aes = new AesGcm(key, TagSize);
+        AesGcm encryptor = new(key, TagSize);
+        try
+        {
+            _decryptor = new AesGcm(key, TagSize);
+            _encryptor = encryptor;
+        }
+        catch
+        {
+            encryptor.Dispose();
+            throw;
+        }
         _leaveOpen = leaveOpen;
         _writeDirection = isServer ? ServerDirection : ClientDirection;
         _readDirection = isServer ? ClientDirection : ServerDirection;
@@ -112,7 +125,7 @@ public sealed class AesGcmRecordStream : Stream
 
                 try
                 {
-                    _aes.Encrypt(
+                    _encryptor.Encrypt(
                         nonce,
                         buffer.Span.Slice(offset, count),
                         ciphertext,
@@ -176,7 +189,7 @@ public sealed class AesGcmRecordStream : Stream
         {
             await ReadExactlyFromInnerAsync(ciphertext, cancellationToken).ConfigureAwait(false);
             await ReadExactlyFromInnerAsync(tag, cancellationToken).ConfigureAwait(false);
-            _aes.Decrypt(nonce, ciphertext, tag, plaintext, header);
+            _decryptor.Decrypt(nonce, ciphertext, tag, plaintext, header);
             _pendingPlaintext = plaintext;
             _pendingOffset = 0;
             plaintext = [];
@@ -232,7 +245,8 @@ public sealed class AesGcmRecordStream : Stream
         if (disposing && !_disposed)
         {
             _disposed = true;
-            _aes.Dispose();
+            _encryptor.Dispose();
+            _decryptor.Dispose();
             CryptographicOperations.ZeroMemory(_pendingPlaintext);
             _pendingPlaintext = [];
             if (!_leaveOpen)
@@ -248,7 +262,8 @@ public sealed class AesGcmRecordStream : Stream
         if (!_disposed)
         {
             _disposed = true;
-            _aes.Dispose();
+            _encryptor.Dispose();
+            _decryptor.Dispose();
             CryptographicOperations.ZeroMemory(_pendingPlaintext);
             _pendingPlaintext = [];
             if (!_leaveOpen)

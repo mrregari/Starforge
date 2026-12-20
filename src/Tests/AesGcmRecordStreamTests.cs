@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using GameShared.Networking;
 using Xunit;
@@ -94,4 +96,70 @@ public sealed class AesGcmRecordStreamTests
             CryptographicOperations.ZeroMemory(key);
         }
     }
+    [Fact]
+    public async Task Records_SupportConcurrentFullDuplexTraffic()
+    {
+        const int frameCount = 192;
+        const int frameSize = 512;
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        byte[] clientPayload = RandomNumberGenerator.GetBytes(frameCount * frameSize);
+        byte[] serverPayload = RandomNumberGenerator.GetBytes(frameCount * frameSize);
+        byte[] receivedByServer = new byte[clientPayload.Length];
+        byte[] receivedByClient = new byte[serverPayload.Length];
+
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            using var clientSocket = new TcpClient { NoDelay = true };
+            Task connectTask = clientSocket.ConnectAsync(IPAddress.Loopback, port);
+            using TcpClient serverSocket = await listener.AcceptTcpClientAsync();
+            await connectTask;
+            serverSocket.NoDelay = true;
+
+            await using var client = new AesGcmRecordStream(
+                clientSocket.GetStream(), key, isServer: false, leaveOpen: true);
+            await using var server = new AesGcmRecordStream(
+                serverSocket.GetStream(), key, isServer: true, leaveOpen: true);
+
+            async Task SendFramesAsync(Stream stream, byte[] payload)
+            {
+                for (int offset = 0; offset < payload.Length; offset += frameSize)
+                    await stream.WriteAsync(payload.AsMemory(offset, frameSize));
+            }
+
+            static async Task ReceivePayloadAsync(Stream stream, byte[] destination)
+            {
+                byte[] buffer = new byte[2048];
+                int offset = 0;
+                while (offset < destination.Length)
+                {
+                    int requested = Math.Min(buffer.Length, destination.Length - offset);
+                    int read = await stream.ReadAsync(buffer.AsMemory(0, requested));
+                    Assert.True(read > 0, "Защищённый поток завершился до получения всех записей.");
+                    buffer.AsMemory(0, read).CopyTo(destination.AsMemory(offset));
+                    offset += read;
+                }
+            }
+
+            await Task.WhenAll(
+                SendFramesAsync(client, clientPayload),
+                ReceivePayloadAsync(server, receivedByServer),
+                SendFramesAsync(server, serverPayload),
+                ReceivePayloadAsync(client, receivedByClient))
+                .WaitAsync(TimeSpan.FromSeconds(20));
+
+            Assert.Equal(clientPayload, receivedByServer);
+            Assert.Equal(serverPayload, receivedByClient);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(clientPayload);
+            CryptographicOperations.ZeroMemory(serverPayload);
+        }
+    }
+
 }
