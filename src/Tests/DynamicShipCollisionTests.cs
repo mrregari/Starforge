@@ -63,6 +63,54 @@ public sealed class DynamicShipCollisionTests
     }
 
     [Fact]
+    public void DynamicCollision_ResolvesTwoContactsInvolvingTheSameMiddleShip()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, new Vector3(-6.8f, 0f, 0f));
+        Entity middle = CreateShip(entities, content, Vector3.Zero);
+        Entity third = CreateShip(entities, content, new Vector3(6.8f, 0f, 0f));
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent middlePhysics = middle.GetComponent<PhysicsComponent>();
+        PhysicsComponent thirdPhysics = third.GetComponent<PhysicsComponent>();
+        float firstMass = first.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float middleMass = middle.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+        float thirdMass = third.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass;
+
+        // Unequal incoming velocities avoid the physically symmetric case where
+        // impulses from both sides cancel and the middle ship correctly stays still.
+        firstPhysics.LinearVelocity = new Vector3(3f, 0f, 0f);
+        middlePhysics.LinearVelocity = Vector3.Zero;
+        thirdPhysics.LinearVelocity = new Vector3(-1f, 0f, 0f);
+
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstMass
+            + middlePhysics.LinearVelocity * middleMass
+            + thirdPhysics.LinearVelocity * thirdMass;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + middlePhysics.LinearVelocity * middlePhysics.Mass
+            + thirdPhysics.LinearVelocity * thirdMass;
+
+        Assert.Equal(3, collision.LastBodyCount);
+        Assert.Equal(2, collision.LastBroadphasePairCount);
+        Assert.Equal(2, collision.LastResolvedContactCount);
+        Assert.True(firstPhysics.LinearVelocity.X < 3f);
+        Assert.True(middlePhysics.LinearVelocity.X > 0f);
+        Assert.True(thirdPhysics.LinearVelocity.X > -3f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.05f);
+    }
+
+    [Fact]
     public void DynamicCollision_TranslationalCcdStopsShipsThatCrossWithinOneTick()
     {
         GameContent content = ContentLoader.Load();
