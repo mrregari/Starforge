@@ -1665,7 +1665,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                             string deltaStates = string.Join(
                                 "; ",
                                 (message.RemoteShipDeltas ?? Array.Empty<RemoteShipGeometryDelta>()).Select(delta =>
-                                    $"#{delta.EntityId}/g{delta.BaseRevision}->{delta.GeometryRevision}/blocks=[{string.Join(",", delta.BlockChanges.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", delta.SpatialBlockChanges.Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]/removed=[{string.Join(",", delta.RemovedSpatialBlockIds)}]"));
+                                    $"#{delta.EntityId}/g{delta.BaseGeometryRevision}->{delta.GeometryRevision}/blocks=[{string.Join(",", delta.BlockChanges.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", delta.SpatialBlockChanges.Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]/removed=[{string.Join(",", delta.RemovedSpatialBlockIds)}]"));
                             return $"{message.Type}(req={message.RequestId}, rev={message.EntityRevision}, remote=[{remoteStates}], deltas=[{deltaStates}])";
                         }));
                     throw new TimeoutException(
