@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 20 декабря 2026.  
-**Актуальный master:** `063e24dc3f0bba9c9db6dfbdfe8b200412320b40`. PR #126 добавил per-block convex collision, PR #127 — rotational CCD для столкновений со статической геометрией, PR #128 — восстановление корабля в Home Sector и временную блокировку обычных межсекторных переходов, PR #129 — дискретные динамические столкновения корабль-корабль, PR #130 — relative linear CCD для двух динамических кораблей. CI PR #130 и master CI успешны: Release Build, 373/373 теста. Ручная Vulkan/ImGui-проверка полигона и верфи остаётся отдельной задачей.
+**Актуальный master:** `9248da3da577f110aa868a8912fbfb2112aa34ca`. PR #126 добавил per-block convex collision, PR #127 — rotational CCD против статической геометрии, PR #128 — временную политику возврата домой, PR #129 — дискретные динамические столкновения, PR #130 — relative linear CCD, PR #131 — relative rotational CCD двух движущихся корпусов. CI PR #131 и master CI успешны: Release Build, 374/374 теста. Ручная Vulkan/ImGui-проверка полигона и верфи остаётся отдельной задачей.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
 **GalaxyRegistry:** PR #34 в master; Release Build успешен, 87 тестов пройдены.  
@@ -52,7 +52,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `063e24dc3f0bba9c9db6dfbdfe8b200412320b40`. В master входят PR #31–#130: allocator 6DOF, TLS/ACME, профили, gridless Builder, секторная persistence, per-block convex collision, rotational CCD против статических препятствий, дискретная динамическая корабельная collision response и relative linear CCD.
+Проверенная кодовая база: `master` на commit `9248da3da577f110aa868a8912fbfb2112aa34ca`. В master входят PR #31–#131: allocator 6DOF, TLS/ACME, профили, gridless Builder, секторная persistence, per-block convex collision, static rotational CCD, dynamic discrete collision и relative linear/rotational CCD.
 
 ## Уже реализовано
 
@@ -84,7 +84,7 @@ Starforge — многопользовательская космическая 
 - Builder намеренно приватный. Другие игроки не видят процесс строительства; они получают корабль после публикации. Это новое осознанное правило, а не ошибка синхронизации.
 - Тестовый урон существует, но не является общей боевой системой и не повреждает произвольные чужие корабли с репликацией всем наблюдателям. Полное развитие урона/повреждений остаётся отложенным.
 - `BlockStructure` уже хранит свободные OBB-экземпляры с произвольными размерами, ориентацией, отдельными InstanceId и связностью по контактам граней. Legacy BlockWorld остаётся адаптером для старых editor-команд; полный voxel damage и локальное дробление брони отложены.
-- Серверная collision response для статической геометрии подключена через PR #124/#126: swept convex collision по подключённым per-block hulls, correction, impulse/friction и локализация урона по контактному блоку. PR #127 добавил rotational CCD против статических препятствий. PR #129 добавил дискретную динамическую ship-to-ship response с convex narrowphase, массой/инерцией, restitution и friction; PR #130 добавил relative linear CCD. Текущий PR #131 добавляет relative rotational CCD для двух тел, вращающихся вокруг собственных pivot; contact manifolds и inter-ship impact damage остаются последующими задачами.
+- Серверная collision response для статической геометрии подключена через PR #124/#126: swept convex collision по подключённым per-block hulls, correction, impulse/friction и локализация урона по контактному блоку. PR #127 добавил rotational CCD против статических препятствий. PR #129 добавил дискретную динамическую ship-to-ship response; PR #130 — relative linear CCD; PR #131 — relative rotational CCD двух тел с собственными pivot и угловыми перемещениями. Текущая задача — устойчивые многоточечные contact manifolds и итерационный impulse solver; затем inter-ship impact damage.
 - PR #36 добавил отдельные EntityManager и EntitySystemRunner на сектор. PR #64 добавил загрузку снимков, 30-секундный autosave и безопасную выгрузку неактивных runtime после успешной записи. Offline catch-up и NPC-активность без игроков не реализованы.
 - GalaxyRegistry содержит development-набор из семи фиксированных описаний секторов. Загрузки постоянной галактики из сохранений и процедурной генерации ещё нет.
 - Связи между секторами валидируются реестром, но пока не управляют переходами; реальных gate entities ещё нет.
@@ -203,7 +203,7 @@ Starforge — многопользовательская космическая 
 - Сетевая интерполяция, предсказание и серверная коррекция движения.
 - Физика обломков — после появления стабильной базовой модели.
 
-**Статус:** PR #103–#109 реализовали модульную тягу, полный тензор инерции, гироскопический член и allocator 6DOF. PR #120/#124/#126 добавили полигон, static collision response и per-block convex collision; PR #127 завершил rotational CCD против статической геометрии. PR #128 вернул сохранённые корабли в Home Sector и временно отключил обычные переходы. PR #129 добавил дискретные динамические ship-to-ship контакты; PR #130 добавил relative linear CCD для двух тел, CI — 373/373. PR #131 добавляет conservative relative rotational CCD для тел с разными pivot и угловыми перемещениями. Далее — устойчивые contact manifolds, движущиеся объекты, отсоединяемые секции, гравитация/опора, температура/охлаждение и аккумуляторы/топливо.
+**Статус:** PR #103–#109 реализовали модульную тягу, полный тензор инерции, гироскопический член и allocator 6DOF. PR #120/#124/#126 добавили полигон, static collision response и per-block convex collision; PR #127 завершил static rotational CCD. PR #128 стабилизировал Home Sector, PR #129 — дискретные динамические контакты, PR #130 — relative linear CCD, PR #131 — relative rotational CCD для двух движущихся тел. CI #131 и master: 374/374. Текущая задача — многоточечные contact manifolds для face contacts и итерационное разрешение накопленных импульсов. Далее — движущиеся объекты, отсоединяемые секции, гравитация/опора, температура/охлаждение и аккумуляторы/топливо.
 
 ### Подэтап после PR #108: распределение исполнительных модулей 6DOF
 
@@ -443,9 +443,10 @@ Starforge — многопользовательская космическая 
 4. [x] Динамический ship-to-ship broadphase и convex narrowphase по подключённым блокам — PR #129.
 5. [x] Импульсный ответ для пары кораблей: restitution, Coulomb friction, разделение по обратным массам, полный тензор инерции и угловой импульс — PR #129.
 6. [x] Continuous CCD для относительного линейного движения двух кораблей — PR #130.
-7. [ ] Relative rotational CCD при движении/вращении обоих тел — текущая задача PR #131; затем устойчивые contact manifolds для нескольких одновременных контактов и трёх и более кораблей.
-8. [ ] Столкновения с движущимися объектами и передача импульса отсоединяемым секциям.
-9. [ ] Локальный impact damage между кораблями, server-authoritative геометрические дельты и интеграционные тесты multiplayer combat.
+7. [x] Relative rotational CCD для двух одновременно движущихся/вращающихся тел с разными pivot — PR #131.
+8. [ ] Устойчивые многоточечные contact manifolds и итерационный impulse solver — текущая задача PR #132; затем одновременные контакты нескольких пар кораблей.
+9. [ ] Столкновения с движущимися объектами и передача импульса отсоединяемым секциям.
+10. [ ] Локальный impact damage между кораблями, server-authoritative геометрические дельты и интеграционные тесты multiplayer combat.
 
 Полная adaptive voxel damage/фрагментация брони остаётся отложенной до завершения основной физики и строительной системы.
 
@@ -558,7 +559,7 @@ PR #73/#74 завершили базовый цикл репликации ship 
 
 ## Обновление: convex hulls и модульная физика кораблей
 
-PR #75–#106 завершили первый UI-проход верфи, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview/clipboard, ship analysis, convex shape physics, Vulkan mesh rendering, shape-aware previews и базовую модульную физику кораблей. PR #120/#124 добавили визуальный физический полигон и collision response для статических препятствий; PR #126 — connected convex-блоки; PR #127 — rotational CCD против препятствий; PR #129 — дискретные динамические ship-to-ship контакты; PR #130 — relative linear CCD. Текущий этап (PR #131) добавляет conservative relative rotational CCD для двух одновременно движущихся и вращающихся кораблей. Contact manifolds и inter-ship impact damage остаются отдельными задачами. Base-game hull prototypes пока остаются Box. Ручная Vulkan/ImGui-проверка drag/clipboard и физического полигона остаётся обязательным smoke test; blueprints — отдельный этап.
+PR #75–#106 завершили первый UI-проход верфи, OBB Move/Rotation Gizmo, mixed Move/Rotate, mixed ghost preview/clipboard, ship analysis, convex shape physics, Vulkan mesh rendering, shape-aware previews и базовую модульную физику кораблей. PR #120/#124 добавили визуальный физический полигон и collision response для статических препятствий; PR #126 — connected convex-блоки; PR #127 — static rotational CCD; PR #129 — дискретные ship-to-ship контакты; PR #130/#131 — relative linear/rotational CCD двух движущихся корпусов. Текущий этап (PR #132) добавляет многоточечные contact manifolds и итерационный impulse solve для face contacts. Inter-ship impact damage остаётся отдельной задачей. Base-game hull prototypes пока остаются Box. Ручная Vulkan/ImGui-проверка drag/clipboard и физического полигона остаётся обязательным smoke test; blueprints — отдельный этап.
 
 **Первый UI-проход:**
 - Dear ImGui через штатные BRUTAL GLFW/Vulkan backends.

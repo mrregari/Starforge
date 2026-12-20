@@ -130,6 +130,203 @@ public static class ConvexBlockCollision
     }
 
     /// <summary>
+    /// Строит небольшой контактный manifold для пересекающихся выпуклых форм.
+    /// При face-face контакте инцидентная грань обрезается боковыми плоскостями
+    /// опорной грани; edge-edge и вырожденные случаи возвращают одну опорную точку.
+    /// Normal направлена от B к A, то есть в сторону раздвижения A.
+    /// </summary>
+    public static bool TryGetContactManifold(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        out Vector3 normal,
+        out float penetration,
+        out Vector3[] contactPoints,
+        int maximumContactPoints = 4,
+        float tolerance = 1e-4f)
+    {
+        normal = Vector3.Zero;
+        penetration = 0f;
+        contactPoints = [];
+        if (maximumContactPoints is < 1 or > 8
+            || !float.IsFinite(tolerance) || tolerance < 0f
+            || !TryGetOverlap(
+                shapeA, geometryA, shapeB, geometryB,
+                out normal, out penetration))
+        {
+            return false;
+        }
+
+        ConvexShapeFace? referenceFaceA = null;
+        ConvexShapeFace? referenceFaceB = null;
+        float alignmentA = float.NegativeInfinity;
+        float alignmentB = float.NegativeInfinity;
+
+        foreach (ConvexShapeFace face in shapeA.Faces)
+        {
+            float alignment = Vector3.Dot(
+                shapeA.GetStructureNormal(geometryA, face), -normal);
+            if (alignment <= alignmentA)
+                continue;
+            alignmentA = alignment;
+            referenceFaceA = face;
+        }
+
+        foreach (ConvexShapeFace face in shapeB.Faces)
+        {
+            float alignment = Vector3.Dot(
+                shapeB.GetStructureNormal(geometryB, face), normal);
+            if (alignment <= alignmentB)
+                continue;
+            alignmentB = alignment;
+            referenceFaceB = face;
+        }
+
+        // If SAT found an edge-edge axis, neither polygon is a useful reference face.
+        // Keep a stable one-point manifold instead of fabricating a face contact.
+        if (referenceFaceA is null || referenceFaceB is null
+            || MathF.Max(alignmentA, alignmentB) < 0.94f)
+        {
+            contactPoints =
+            [
+                (shapeA.GetSupportPoint(geometryA, -normal)
+                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
+            ];
+            return true;
+        }
+
+        bool useAAsReference = alignmentA >= alignmentB;
+        ConvexBlockShape referenceShape = useAAsReference ? shapeA : shapeB;
+        BlockInstanceGeometry referenceGeometry = useAAsReference ? geometryA : geometryB;
+        ConvexShapeFace referenceFace = (useAAsReference ? referenceFaceA : referenceFaceB)!;
+        ConvexBlockShape incidentShape = useAAsReference ? shapeB : shapeA;
+        BlockInstanceGeometry incidentGeometry = useAAsReference ? geometryB : geometryA;
+        Vector3 referenceNormal = referenceShape.GetStructureNormal(
+            referenceGeometry, referenceFace);
+
+        ConvexShapeFace? incidentFace = null;
+        float incidentAlignment = float.NegativeInfinity;
+        foreach (ConvexShapeFace face in incidentShape.Faces)
+        {
+            float alignment = Vector3.Dot(
+                incidentShape.GetStructureNormal(incidentGeometry, face),
+                -referenceNormal);
+            if (alignment <= incidentAlignment)
+                continue;
+            incidentAlignment = alignment;
+            incidentFace = face;
+        }
+
+        if (incidentFace is null || incidentAlignment < 0.5f)
+        {
+            contactPoints =
+            [
+                (shapeA.GetSupportPoint(geometryA, -normal)
+                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
+            ];
+            return true;
+        }
+
+        (Vector3 axisU, Vector3 axisV) = BuildPlaneBasis(referenceNormal);
+        List<Vector2> referencePolygon = ProjectFace(
+            referenceShape, referenceGeometry, referenceFace, axisU, axisV);
+        List<Vector2> incidentPolygon = ProjectFace(
+            incidentShape, incidentGeometry, incidentFace, axisU, axisV);
+        EnsureCounterClockwise(referencePolygon);
+        EnsureCounterClockwise(incidentPolygon);
+
+        List<Vector2> clipped = ClipConvexPolygon(
+            incidentPolygon, referencePolygon, tolerance);
+        if (clipped.Count == 0)
+        {
+            contactPoints =
+            [
+                (shapeA.GetSupportPoint(geometryA, -normal)
+                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
+            ];
+            return true;
+        }
+
+        Vector3 referencePoint = referenceShape.GetStructurePoint(
+            referenceGeometry, referenceFace.VertexIndices[0]);
+        float planeDistance = Vector3.Dot(referencePoint, referenceNormal);
+        List<int> selectedIndices = SelectManifoldVertexIndices(
+            clipped, maximumContactPoints);
+
+        contactPoints = selectedIndices
+            .Select(index => axisU * clipped[index].X
+                + axisV * clipped[index].Y
+                + referenceNormal * planeDistance)
+            .ToArray();
+        return contactPoints.Length > 0;
+    }
+
+    private static List<int> SelectManifoldVertexIndices(
+        IReadOnlyList<Vector2> polygon,
+        int maximumContactPoints)
+    {
+        if (polygon.Count <= maximumContactPoints)
+            return Enumerable.Range(0, polygon.Count).ToList();
+
+        var selected = new List<int>(maximumContactPoints);
+        AddExtreme(static p => p.X);
+        AddExtreme(static p => -p.X);
+        AddExtreme(static p => p.Y);
+        AddExtreme(static p => -p.Y);
+
+        while (selected.Count < maximumContactPoints)
+        {
+            int bestIndex = -1;
+            float bestDistance = float.NegativeInfinity;
+            for (int candidate = 0; candidate < polygon.Count; candidate++)
+            {
+                if (selected.Contains(candidate))
+                    continue;
+
+                float nearestDistance = float.PositiveInfinity;
+                foreach (int existing in selected)
+                {
+                    nearestDistance = MathF.Min(
+                        nearestDistance,
+                        Vector2.DistanceSquared(polygon[candidate], polygon[existing]));
+                }
+
+                if (nearestDistance <= bestDistance)
+                    continue;
+                bestDistance = nearestDistance;
+                bestIndex = candidate;
+            }
+
+            if (bestIndex < 0)
+                break;
+            selected.Add(bestIndex);
+        }
+
+        return selected;
+
+        void AddExtreme(Func<Vector2, float> projection)
+        {
+            if (selected.Count >= maximumContactPoints)
+                return;
+
+            int bestIndex = 0;
+            float bestValue = projection(polygon[0]);
+            for (int index = 1; index < polygon.Count; index++)
+            {
+                float value = projection(polygon[index]);
+                if (value <= bestValue)
+                    continue;
+                bestValue = value;
+                bestIndex = index;
+            }
+
+            if (!selected.Contains(bestIndex))
+                selected.Add(bestIndex);
+        }
+    }
+
+    /// <summary>
     /// Непрерывная проверка выпуклых форм при линейном перемещении A.
     /// Ориентации обоих экземпляров считаются постоянными в течение sweep.
     /// </summary>
