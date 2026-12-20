@@ -21,12 +21,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     private const float PositionSlop = 0.005f;
     private const float PositionCorrectionPercent = 0.65f;
     private const float MinimumClosingSpeed = 1e-3f;
+    private const int ManifoldSolverIterations = 8;
+    private const int MaximumManifoldPoints = 4;
 
     public int LastBodyCount { get; private set; }
     public int LastBroadphasePairCount { get; private set; }
     public int LastNarrowphaseTestCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
     public int LastSweptContactCount { get; private set; }
+    public int LastResolvedManifoldPointCount { get; private set; }
     public long LastFirstEntityId { get; private set; }
     public long LastSecondEntityId { get; private set; }
     public Vector3 LastContactPoint { get; private set; }
@@ -84,6 +87,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 LastSecondEntityId = second.Entity.Id;
                 LastContactPoint = contact.Point;
                 LastContactNormal = contact.Normal;
+                LastResolvedManifoldPointCount = contact.Points.Length;
                 LastPenetration = contact.Penetration;
             }
         }
@@ -165,8 +169,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         out CollisionContact contact)
     {
         contact = default;
-        float deepestPenetration = 0f;
-        bool found = false;
+        var candidates = new List<BlockContactCandidate>();
 
         foreach (BlockCollider firstBlock in first.Blocks)
         foreach (BlockCollider secondBlock in second.Blocks)
@@ -181,34 +184,60 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             }
 
             LastNarrowphaseTestCount++;
-            if (!ConvexBlockCollision.TryGetOverlap(
+            if (!ConvexBlockCollision.TryGetContactManifold(
                     firstBlock.Shape,
                     firstBlock.Geometry,
                     secondBlock.Shape,
                     secondBlock.Geometry,
                     out Vector3 normal,
-                    out float penetration))
+                    out float penetration,
+                    out Vector3[] points,
+                    MaximumManifoldPoints))
             {
                 continue;
             }
 
-            if (penetration <= deepestPenetration)
-                continue;
-
-            Vector3 firstSurface = GetSupportFeatureCenter(
-                firstBlock.Shape, firstBlock.Geometry, -normal);
-            Vector3 secondSurface = GetSupportFeatureCenter(
-                secondBlock.Shape, secondBlock.Geometry, normal);
-
-            deepestPenetration = penetration;
-            contact = new CollisionContact(
-                (firstSurface + secondSurface) * 0.5f,
-                normal,
-                penetration);
-            found = true;
+            candidates.Add(new BlockContactCandidate(normal, penetration, points));
         }
 
-        return found || TryFindSweptContact(first, second, out contact);
+        if (candidates.Count == 0)
+            return TryFindSweptContact(first, second, out contact);
+
+        // A single ship-to-ship manifold must describe one dominant contact plane.
+        // Keep block-pair candidates with compatible normals and merge their points.
+        BlockContactCandidate deepest = candidates
+            .OrderByDescending(candidate => candidate.Penetration)
+            .First();
+        var mergedPoints = new List<Vector3>();
+        float maximumPenetration = deepest.Penetration;
+        foreach (BlockContactCandidate candidate in candidates)
+        {
+            if (Vector3.Dot(candidate.Normal, deepest.Normal) < 0.94f)
+                continue;
+
+            maximumPenetration = MathF.Max(maximumPenetration, candidate.Penetration);
+            foreach (Vector3 point in candidate.Points)
+            {
+                if (mergedPoints.Any(existing =>
+                        Vector3.DistanceSquared(existing, point) <= 1e-4f))
+                {
+                    continue;
+                }
+
+                mergedPoints.Add(point);
+            }
+        }
+
+        Vector3[] contactPoints = SelectContactPoints(
+            mergedPoints, deepest.Normal, MaximumManifoldPoints);
+        if (contactPoints.Length == 0)
+            return false;
+
+        contact = new CollisionContact(
+            contactPoints,
+            deepest.Normal,
+            maximumPenetration);
+        return true;
     }
 
     private bool TryFindSweptContact(
@@ -268,7 +297,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
             earliestTime = timeOfImpact;
             contact = new CollisionContact(
-                (firstSurface + secondSurface) * 0.5f,
+                [(firstSurface + secondSurface) * 0.5f],
                 normal,
                 0f,
                 IsSwept: true,
@@ -277,6 +306,82 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         }
 
         return found;
+    }
+
+    private static Vector3[] SelectContactPoints(
+        IReadOnlyList<Vector3> points,
+        Vector3 normal,
+        int maximumPoints)
+    {
+        if (points.Count <= maximumPoints)
+            return points.ToArray();
+
+        (Vector3 axisU, Vector3 axisV) = BuildContactPlaneBasis(normal);
+        var selected = new List<int>(maximumPoints);
+
+        AddExtreme(point => Vector3.Dot(point, axisU));
+        AddExtreme(point => -Vector3.Dot(point, axisU));
+        AddExtreme(point => Vector3.Dot(point, axisV));
+        AddExtreme(point => -Vector3.Dot(point, axisV));
+
+        while (selected.Count < maximumPoints)
+        {
+            int bestIndex = -1;
+            float bestDistance = float.NegativeInfinity;
+            for (int candidate = 0; candidate < points.Count; candidate++)
+            {
+                if (selected.Contains(candidate))
+                    continue;
+
+                float nearestDistance = float.PositiveInfinity;
+                foreach (int existing in selected)
+                {
+                    nearestDistance = MathF.Min(
+                        nearestDistance,
+                        Vector3.DistanceSquared(points[candidate], points[existing]));
+                }
+
+                if (nearestDistance <= bestDistance)
+                    continue;
+                bestDistance = nearestDistance;
+                bestIndex = candidate;
+            }
+
+            if (bestIndex < 0)
+                break;
+            selected.Add(bestIndex);
+        }
+
+        return selected.Select(index => points[index]).ToArray();
+
+        void AddExtreme(Func<Vector3, float> projection)
+        {
+            if (selected.Count >= maximumPoints)
+                return;
+
+            int bestIndex = 0;
+            float bestValue = projection(points[0]);
+            for (int index = 1; index < points.Count; index++)
+            {
+                float value = projection(points[index]);
+                if (value <= bestValue)
+                    continue;
+                bestValue = value;
+                bestIndex = index;
+            }
+
+            if (!selected.Contains(bestIndex))
+                selected.Add(bestIndex);
+        }
+    }
+
+    private static (Vector3 U, Vector3 V) BuildContactPlaneBasis(Vector3 normal)
+    {
+        Vector3 reference = MathF.Abs(Vector3.Dot(normal, Vector3.UnitX)) < 0.8f
+            ? Vector3.UnitX
+            : Vector3.UnitY;
+        Vector3 axisU = Vector3.Normalize(Vector3.Cross(reference, normal));
+        return (axisU, Vector3.Cross(normal, axisU));
     }
 
     private static WorldBounds BuildBlockSweptBounds(
@@ -381,76 +486,110 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         CollisionBody second,
         CollisionContact contact)
     {
+        Vector3 normal = contact.Normal;
         Vector3 firstWorldCenterOfMass = GetWorldCenterOfMass(first);
         Vector3 secondWorldCenterOfMass = GetWorldCenterOfMass(second);
-        Vector3 firstArm = contact.Point - firstWorldCenterOfMass;
-        Vector3 secondArm = contact.Point - secondWorldCenterOfMass;
-        Vector3 normal = contact.Normal;
-
-        Vector3 relativeVelocity =
-            GetContactVelocity(first.Physics, firstArm)
-            - GetContactVelocity(second.Physics, secondArm);
-        float normalSpeed = Vector3.Dot(relativeVelocity, normal);
-        float normalImpulseMagnitude = 0f;
-
         float inverseFirstMass = 1f / first.Mass;
         float inverseSecondMass = 1f / second.Mass;
         float inverseMassSum = inverseFirstMass + inverseSecondMass;
 
-        if (float.IsFinite(normalSpeed) && normalSpeed < -MinimumClosingSpeed)
+        int pointCount = contact.Points.Length;
+        var normalImpulses = new float[pointCount];
+        var tangentImpulses = new Vector3[pointCount];
+        var firstArms = new Vector3[pointCount];
+        var secondArms = new Vector3[pointCount];
+        var restitutionTargets = new float[pointCount];
+
+        for (int index = 0; index < pointCount; index++)
         {
-            float inverseEffectiveMass =
-                GetInverseEffectiveMass(first, firstArm, normal)
-                + GetInverseEffectiveMass(second, secondArm, normal);
+            Vector3 point = contact.Points[index];
+            firstArms[index] = point - firstWorldCenterOfMass;
+            secondArms[index] = point - secondWorldCenterOfMass;
 
-            if (!float.IsFinite(inverseEffectiveMass) || inverseEffectiveMass <= 1e-8f)
-                inverseEffectiveMass = inverseMassSum;
+            Vector3 initialRelativeVelocity =
+                GetContactVelocity(first.Physics, firstArms[index])
+                - GetContactVelocity(second.Physics, secondArms[index]);
+            float initialNormalSpeed = Vector3.Dot(initialRelativeVelocity, normal);
+            if (float.IsFinite(initialNormalSpeed) && initialNormalSpeed < -MinimumClosingSpeed)
+                restitutionTargets[index] = -Restitution * initialNormalSpeed;
+        }
 
-            normalImpulseMagnitude =
-                -(1f + Restitution) * normalSpeed / inverseEffectiveMass;
-
-            if (float.IsFinite(normalImpulseMagnitude) && normalImpulseMagnitude > 0f)
+        // Sequential impulses let every point contribute torque. Accumulated impulses
+        // are clamped per point, avoiding repeated restitution/friction from each iteration.
+        for (int iteration = 0; iteration < ManifoldSolverIterations; iteration++)
+        {
+            for (int index = 0; index < pointCount; index++)
             {
-                Vector3 normalImpulse = normal * normalImpulseMagnitude;
-                ApplyImpulse(first, firstArm, normalImpulse);
-                ApplyImpulse(second, secondArm, -normalImpulse);
+                Vector3 firstArm = firstArms[index];
+                Vector3 secondArm = secondArms[index];
+                Vector3 relativeVelocity =
+                    GetContactVelocity(first.Physics, firstArm)
+                    - GetContactVelocity(second.Physics, secondArm);
+                float normalSpeed = Vector3.Dot(relativeVelocity, normal);
 
-                // Ограниченный кулоновский импульс трения после нормального импульса.
+                float inverseNormalMass =
+                    GetInverseEffectiveMass(first, firstArm, normal)
+                    + GetInverseEffectiveMass(second, secondArm, normal);
+                if (!float.IsFinite(inverseNormalMass) || inverseNormalMass <= 1e-8f)
+                    inverseNormalMass = inverseMassSum;
+
+                float impulseDelta = (
+                    restitutionTargets[index] - normalSpeed) / inverseNormalMass;
+                float previousNormalImpulse = normalImpulses[index];
+                normalImpulses[index] = MathF.Max(0f, previousNormalImpulse + impulseDelta);
+                impulseDelta = normalImpulses[index] - previousNormalImpulse;
+
+                if (MathF.Abs(impulseDelta) > 1e-7f)
+                {
+                    Vector3 impulse = normal * impulseDelta;
+                    ApplyImpulse(first, firstArm, impulse);
+                    ApplyImpulse(second, secondArm, -impulse);
+                }
+
                 relativeVelocity =
                     GetContactVelocity(first.Physics, firstArm)
                     - GetContactVelocity(second.Physics, secondArm);
                 Vector3 tangentVelocity =
                     relativeVelocity - normal * Vector3.Dot(relativeVelocity, normal);
                 float tangentSpeed = tangentVelocity.Length();
-
-                if (float.IsFinite(tangentSpeed) && tangentSpeed > 1e-4f)
+                if (!float.IsFinite(tangentSpeed) || tangentSpeed <= 1e-4f
+                    || normalImpulses[index] <= 0f)
                 {
-                    Vector3 tangent = tangentVelocity / tangentSpeed;
-                    float inverseTangentMass =
-                        GetInverseEffectiveMass(first, firstArm, tangent)
-                        + GetInverseEffectiveMass(second, secondArm, tangent);
-
-                    if (float.IsFinite(inverseTangentMass) && inverseTangentMass > 1e-8f)
-                    {
-                        float tangentImpulseMagnitude = -tangentSpeed / inverseTangentMass;
-                        float maximumFrictionImpulse = Friction * normalImpulseMagnitude;
-                        tangentImpulseMagnitude = Math.Clamp(
-                            tangentImpulseMagnitude,
-                            -maximumFrictionImpulse,
-                            maximumFrictionImpulse);
-
-                        Vector3 tangentImpulse = tangent * tangentImpulseMagnitude;
-                        ApplyImpulse(first, firstArm, tangentImpulse);
-                        ApplyImpulse(second, secondArm, -tangentImpulse);
-                    }
+                    continue;
                 }
+
+                Vector3 tangent = tangentVelocity / tangentSpeed;
+                float inverseTangentMass =
+                    GetInverseEffectiveMass(first, firstArm, tangent)
+                    + GetInverseEffectiveMass(second, secondArm, tangent);
+                if (!float.IsFinite(inverseTangentMass) || inverseTangentMass <= 1e-8f)
+                    continue;
+
+                Vector3 previousTangentImpulse = tangentImpulses[index];
+                Vector3 candidateTangentImpulse =
+                    previousTangentImpulse - tangent * (tangentSpeed / inverseTangentMass);
+                float maximumFrictionImpulse = Friction * normalImpulses[index];
+                float candidateLength = candidateTangentImpulse.Length();
+                if (candidateLength > maximumFrictionImpulse && candidateLength > 1e-8f)
+                {
+                    candidateTangentImpulse *= maximumFrictionImpulse / candidateLength;
+                }
+
+                Vector3 tangentImpulseDelta =
+                    candidateTangentImpulse - previousTangentImpulse;
+                tangentImpulses[index] = candidateTangentImpulse;
+                if (tangentImpulseDelta.LengthSquared() <= 1e-14f)
+                    continue;
+
+                ApplyImpulse(first, firstArm, tangentImpulseDelta);
+                ApplyImpulse(second, secondArm, -tangentImpulseDelta);
             }
         }
 
-        LastNormalImpulse = normalImpulseMagnitude;
+        LastNormalImpulse = normalImpulses.Sum();
 
-        // Раздвигаем оба тела пропорционально обратной массе. Это устраняет остаточное
-        // проникновение, не перемещая неподвижный/более тяжёлый корабль как лёгкий.
+        // Correct penetration once per manifold, not once per point, so a four-point
+        // face contact does not multiply the positional correction by four.
         float correctionDepth = MathF.Max(contact.Penetration - PositionSlop, 0f);
         if (correctionDepth <= 0f || inverseMassSum <= 1e-8f)
             return;
@@ -563,6 +702,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastNarrowphaseTestCount = 0;
         LastResolvedContactCount = 0;
         LastSweptContactCount = 0;
+        LastResolvedManifoldPointCount = 0;
         LastFirstEntityId = 0;
         LastSecondEntityId = 0;
         LastContactPoint = Vector3.Zero;
@@ -687,12 +827,32 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         BlockInstanceGeometry Geometry,
         OrientedBox3 Broadphase);
 
+    private readonly record struct BlockContactCandidate(
+        Vector3 Normal,
+        float Penetration,
+        Vector3[] Points);
+
     private readonly record struct CollisionContact(
-        Vector3 Point,
+        Vector3[] Points,
         Vector3 Normal,
         float Penetration,
         bool IsSwept = false,
-        float TimeOfImpact = 0f);
+        float TimeOfImpact = 0f)
+    {
+        public Vector3 Point
+        {
+            get
+            {
+                if (Points.Length == 0)
+                    return Vector3.Zero;
+
+                Vector3 sum = Vector3.Zero;
+                foreach (Vector3 point in Points)
+                    sum += point;
+                return sum / Points.Length;
+            }
+        }
+    }
 
     private readonly record struct WorldBounds(
         Vector3 Minimum,
