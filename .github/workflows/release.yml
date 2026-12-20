@@ -3,7 +3,7 @@ name: Release builds
 on:
   push:
     branches: [master, ci/github-release-builds]
-    tags: ['v*']
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -90,7 +90,7 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: publish
     runs-on: ubuntu-latest
     permissions:
@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(--title "Starforge ${RELEASE_TAG}" --generate-notes --verify-tag)
-          if [[ "${RELEASE_TAG}" =~ (alpha|beta|rc) ]]; then
+          if [[ "${RELEASE_TAG,,}" =~ (alpha|альфа|beta|бета|rc) ]]; then
             args+=(--prerelease)
           fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
