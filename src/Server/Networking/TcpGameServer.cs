@@ -72,6 +72,10 @@ public sealed class TcpGameServer(
     public int LoadedSectorRuntimeCount => _sectorRuntimes?.LoadedRuntimeCount ?? 0;
     public int ActiveSectorRuntimeCount => _sectorRuntimes?.ActiveRuntimeCount ?? 0;
     public int ConnectedClientCount => _clients.Count;
+
+    /// <summary>Последняя ошибка ECS-симуляции, пойманная серверным tick loop.</summary>
+    public Exception? LastSimulationException { get; private set; }
+
     public int ConnectedIdentityCount
     {
         get
@@ -946,6 +950,7 @@ public sealed class TcpGameServer(
             }
             catch (Exception exception)
             {
+                LastSimulationException = exception;
                 Console.WriteLine($"Ошибка ECS-симуляции сектора: {exception}");
                 return;
             }

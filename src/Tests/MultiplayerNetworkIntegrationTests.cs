@@ -61,10 +61,20 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(2, secondEntities.RemoteShips!.Length);
 
         // The first player must learn about the second ship through a server delta.
-        ServerMessage joined = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
-            NetworkTimeout);
+        ServerMessage joined;
+        try
+        {
+            joined = await first.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.EntityDelta
+                    && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
+                NetworkTimeout);
+        }
+        catch (OperationCanceledException exception) when (server.LastSimulationException is { } simulationException)
+        {
+            throw new InvalidOperationException(
+                $"Server ECS tick failed before publishing the joining ship: {simulationException}",
+                exception);
+        }
         Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
         RemoteShipState joinedSecondShip = joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId);
         Assert.Equal(4, joinedSecondShip.Blocks.Length);
@@ -1112,6 +1122,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
+        public Exception? LastSimulationException => _server.LastSimulationException;
 
         public static RunningServer Start(
             string? persistenceDirectory = null,
