@@ -108,9 +108,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     float closingSpeed = ResolveImpact(
                         transform, physics, structure, contactPoint, overlap.Normal);
 
-                    transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
                     RecordImpactDamage(
                         transform, structure, shipSurfacePoint, closingSpeed, overlap);
+                    transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
                     continue;
                 }
 
@@ -134,9 +134,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 float impactClosingSpeed = ResolveImpact(
                     transform, physics, structure, impactPoint, impact.Normal);
 
-                transform.Position += impact.Normal * SkinWidth;
                 RecordImpactDamage(
                     transform, structure, impactShipSurfacePoint, impactClosingSpeed, impact);
+                transform.Position += impact.Normal * SkinWidth;
 
                 remainingTime *= 1f - timeOfImpact;
                 if (remainingTime <= 1e-5f)

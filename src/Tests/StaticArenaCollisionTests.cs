@@ -56,7 +56,6 @@ public sealed class StaticArenaCollisionTests
         Assert.Equal(0.5f, penetration, 4);
     }
 
-
     [Fact]
     public void ConvexBlockOverlap_RejectsEmptyCornerInsideWedgeBounds()
     {
