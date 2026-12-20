@@ -36,12 +36,14 @@ public sealed class ShipControlSystem : IEntitySystem
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             float maximumTorque = MaximumTorque;
             ShipStructureComponent? shipStructure = null;
+            ShipManeuveringStats maneuveringStats = ShipManeuveringStats.None;
             if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? attachedStructure)
                 && attachedStructure is not null)
             {
                 shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
                 maximumTorque = propulsion.AvailableManeuveringTorque;
+                maneuveringStats = shipStructure.GetManeuveringStats();
 
                 float structureMass = shipStructure.Structure.Stats.TotalMass;
                 if (float.IsFinite(structureMass) && structureMass > 0f)
@@ -135,10 +137,23 @@ public sealed class ShipControlSystem : IEntitySystem
             Vector3 angularAcceleration = Vector3.Transform(localAngularAcceleration, transform.Rotation);
             Vector3 angularVelocity = physics.AngularVelocity + angularAcceleration * deltaSeconds;
 
-            float angularSpeedSquared = angularVelocity.LengthSquared();
-            float maximumAngularSpeedSquared = MaximumAngularSpeed * MaximumAngularSpeed;
-            if (angularSpeedSquared > maximumAngularSpeedSquared)
-                angularVelocity *= MaximumAngularSpeed / MathF.Sqrt(angularSpeedSquared);
+            if (shipStructure is not null)
+            {
+                // Ограничители заданы в осях корпуса, а PhysicsComponent хранит скорость в мировых осях.
+                Vector3 localAngularVelocityNext = Vector3.Transform(
+                    angularVelocity,
+                    Quaternion.Inverse(transform.Rotation));
+                localAngularVelocityNext = maneuveringStats.Clamp(localAngularVelocityNext);
+                angularVelocity = Vector3.Transform(localAngularVelocityNext, transform.Rotation);
+            }
+            else
+            {
+                // Для ECS-сущностей без блочной конструкции сохраняем прежний общий cap.
+                float angularSpeedSquared = angularVelocity.LengthSquared();
+                float maximumAngularSpeedSquared = MaximumAngularSpeed * MaximumAngularSpeed;
+                if (angularSpeedSquared > maximumAngularSpeedSquared)
+                    angularVelocity *= MaximumAngularSpeed / MathF.Sqrt(angularSpeedSquared);
+            }
 
             angularVelocity *= MathF.Exp(-AngularDamping * deltaSeconds);
             physics.AngularVelocity = angularVelocity;

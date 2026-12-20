@@ -93,11 +93,14 @@ public sealed class InputState
 
         if (button == GlfwMouseButton.Right)
         {
-            _rightMouseDown = pressed;
-            if (!pressed)
+            if (_rightMouseDown != pressed)
             {
+                _rightMouseDown = pressed;
+                // Переход между наведением и свободным обзором не должен переносить
+                // остаточное смещение мыши из одного режима управления в другой.
                 _mouseDeltaX = 0f;
                 _mouseDeltaY = 0f;
+                _hasCursor = false;
             }
             return;
         }
@@ -189,6 +192,13 @@ public sealed class InputState
         _mouseDeltaX = 0f;
         _mouseDeltaY = 0f;
         return delta;
+    }
+
+    /// <summary>Отбрасывает смещение, когда мышь занята интерфейсом или другим режимом ввода.</summary>
+    public void DiscardMouseDelta()
+    {
+        _mouseDeltaX = 0f;
+        _mouseDeltaY = 0f;
     }
 
     /// <summary>Сбрасывает накопленное смещение после переключения режима курсора.</summary>

@@ -75,16 +75,35 @@ public sealed class ShipInputTests
     }
 
     [Fact]
-    public void InputState_DoesNotUseRightMouseButtonToDisableAim()
+    public void InputState_RightMouseMotionIsConsumedByCameraOrbit()
     {
         var input = new InputState();
+        input.OnCursorPos(100, 100);
         input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
 
-        input.OnCursorPos(100, 100);
         input.OnCursorPos(120, 100);
+        input.OnCursorPos(135, 104);
 
-        Assert.Equal((20f, 0f), input.ConsumeLookDelta());
         Assert.True(input.IsRightMouseDown);
+        Assert.Equal((15f, 4f), input.ConsumeOrbitDelta());
+        Assert.Equal((0f, 0f), input.ConsumeLookDelta());
+    }
+
+    [Fact]
+    public void InputState_ReleasingRightMouseStartsFreshShipAimDelta()
+    {
+        var input = new InputState();
+        input.OnCursorPos(100, 100);
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+        input.OnCursorPos(120, 100);
+        _ = input.ConsumeOrbitDelta();
+
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Release);
+        input.OnCursorPos(200, 200);
+        input.OnCursorPos(205, 202);
+
+        Assert.False(input.IsRightMouseDown);
+        Assert.Equal((5f, 2f), input.ConsumeLookDelta());
     }
 }
 
