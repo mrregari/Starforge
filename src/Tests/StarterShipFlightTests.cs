@@ -1,4 +1,5 @@
 using System.Numerics;
+using Engine.Structures;
 using Engine.Entities;
 using GameShared.Components;
 using GameShared.Content;
@@ -8,6 +9,27 @@ namespace Starforge.Tests;
 
 public sealed class StarterShipFlightTests
 {
+    [Fact]
+    public void StarterShip_AllBlockCentresAreOnTheGridAndUseUnitCells()
+    {
+        GameContent content = ContentLoader.Load();
+        BlockStructure structure = StarterShipFactory.Create(content.Blocks);
+
+        Assert.True(structure.SpatialBlocks.Count > 1);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+        Assert.All(structure.EnumerateSpatialBlocks(), block =>
+        {
+            Assert.Equal(Vector3.One, block.Geometry.Dimensions.Value);
+            Assert.InRange(MathF.Abs(block.Geometry.Center.X - MathF.Round(block.Geometry.Center.X)), 0f, 1e-5f);
+            Assert.InRange(MathF.Abs(block.Geometry.Center.Y - MathF.Round(block.Geometry.Center.Y)), 0f, 1e-5f);
+            Assert.InRange(MathF.Abs(block.Geometry.Center.Z - MathF.Round(block.Geometry.Center.Z)), 0f, 1e-5f);
+        });
+
+        Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.X), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.Y), 0f, 1e-5f);
+        Assert.InRange(MathF.Abs(structure.Stats.CenterOfMass.Z), 0f, 1e-5f);
+    }
+
     [Fact]
     public void StarterShip_TranslatesInAllSixDirectionsThroughGameplaySystems()
     {

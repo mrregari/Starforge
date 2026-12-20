@@ -138,6 +138,24 @@ public partial class BlockStructure : SceneObject
     /// <summary>Проверяет, представлен ли экземпляр старой ячейкой сетки.</summary>
     public bool IsLegacySpatialBlock(long instanceId) => _legacySpatialIds.Contains(instanceId);
 
+    /// <summary>Получает координаты сеточной ячейки по локальному legacy InstanceId.</summary>
+    public bool TryGetLegacyCell(long instanceId, out (int X, int Y, int Z) cell)
+    {
+        cell = default;
+        if (!_legacyCellBySpatialId.TryGetValue(instanceId, out int index)
+            || !_spatialWorld.TryGet(instanceId, out _))
+            return false;
+
+        int x = index % Grid.SizeX;
+        int y = index / Grid.SizeX % Grid.SizeY;
+        int z = index / (Grid.SizeX * Grid.SizeY);
+        if (_legacySpatialIdsByCell[index] != instanceId || Grid.GetBlock(x, y, z).IsAir)
+            return false;
+
+        cell = (x, y, z);
+        return true;
+    }
+
     /// <summary>Получает пространственную геометрию legacy-блока по координатам его ячейки.</summary>
     public bool TryGetLegacySpatialBlock(int x, int y, int z, out SpatialBlock block)
     {
@@ -1183,6 +1201,78 @@ public partial class BlockStructure : SceneObject
             removed += RemoveDisconnectedSpatialBlocks();
         }
 
+        return removed;
+    }
+
+    /// <summary>
+    /// Атомарно удаляет смешанную группу legacy-ячеек и свободных OBB-блоков.
+    /// Ячейки передаются координатами, а freeform-экземпляры — стабильными InstanceId.
+    /// После удаления очищаются все части, потерявшие контакт с ядром.
+    /// </summary>
+    public int RemoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds)
+    {
+        ArgumentNullException.ThrowIfNull(legacyCells);
+        ArgumentNullException.ThrowIfNull(spatialInstanceIds);
+
+        int requestedCount = legacyCells.Count + spatialInstanceIds.Count;
+        if (requestedCount is <= 0 or > MaximumBatchPlacementCount)
+            return 0;
+
+        var uniqueCells = new HashSet<(int X, int Y, int Z)>();
+        foreach ((int x, int y, int z) in legacyCells)
+        {
+            if (!Grid.IsInside(x, y, z)
+                || (x, y, z) == Core
+                || !uniqueCells.Add((x, y, z)))
+                return 0;
+
+            Block block = Grid.GetBlock(x, y, z);
+            if (block.IsAir || Registry.Find(block.Id)?.IsCore == true)
+                return 0;
+        }
+
+        var uniqueSpatialIds = new HashSet<long>();
+        foreach (long id in spatialInstanceIds)
+        {
+            if (id <= 0 || id == _coreSpatialInstanceId
+                || !uniqueSpatialIds.Add(id)
+                || _legacyCellBySpatialId.ContainsKey(id)
+                || !_spatialWorld.TryGet(id, out SpatialBlock block))
+                return 0;
+
+            if (Registry.Find(block.Block.Id) is not { IsCore: false })
+                return 0;
+        }
+
+        int removed = 0;
+        foreach ((int x, int y, int z) in uniqueCells)
+        {
+            if (!Grid.RemoveBlock(x, y, z))
+                continue;
+
+            int index = Index(x, y, z);
+            _blockParameters.Remove(index);
+            _adaptiveBlocks.Remove(index);
+            removed++;
+        }
+
+        foreach (long id in uniqueSpatialIds)
+        {
+            if (!_spatialWorld.TryRemove(id, out SpatialBlock block))
+                continue;
+
+            removed++;
+            SpatialBlockDestroyed?.Invoke(new SpatialBlockDestroyedInfo(
+                block.InstanceId, block.Block, block.Geometry, WasCore: false));
+        }
+
+        if (removed == 0)
+            return 0;
+
+        Recalculate();
+        removed += RemoveDisconnectedSpatialBlocks();
         return removed;
     }
 

@@ -494,6 +494,23 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>Отправляет атомарное удаление смешанной группы legacy-ячеек и OBB-блоков.</summary>
+    public bool SendRemoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds)
+    {
+        if (_shutdown.IsCancellationRequested || legacyCells is null || spatialInstanceIds is null
+            || legacyCells.Count + spatialInstanceIds.Count is <= 0 or > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientMixedBlockRemoveCommand(
+            NetworkMessageTypes.RemoveMixedBlocks,
+            Interlocked.Increment(ref _nextRequestId),
+            legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray());
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Отправляет серверу перенос выбранной группы свободных OBB-блоков.</summary>
     public bool SendMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
         SendSpatialTransform(

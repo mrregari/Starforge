@@ -740,6 +740,35 @@ public sealed class MultiplayerNetworkIntegrationTests
             block.X == 4 && block.Y == 5 && block.Z == 4 && block.BlockId == hullId);
         Assert.Equal(2, mixedRedoDelta.SpatialBlocks!.Length);
 
+        // Удаление смешанной группы использует grid-координаты для legacy и InstanceId для OBB.
+        await first.SendAsync(new ClientMixedBlockRemoveCommand(
+            NetworkMessageTypes.RemoveMixedBlocks,
+            RequestId: 114,
+            LegacyCells: [new BlockCell(4, 5, 4)],
+            SpatialInstanceIds: [mixedSpatialBlock.InstanceId]));
+        ServerMessage mixedRemoveResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 114,
+            NetworkTimeout);
+        Assert.True(mixedRemoveResult.Accepted, mixedRemoveResult.Message);
+        ServerMessage mixedRemoveDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState removedByMixedCommand = Assert.Single(
+            mixedRemoveDelta.Blocks!, block => block.X == 4 && block.Y == 5 && block.Z == 4);
+        Assert.Equal((ushort)0, removedByMixedCommand.BlockId);
+        Assert.Single(mixedRemoveDelta.SpatialBlocks!, block => block.InstanceId == firstSpatialId);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 115));
+        ServerMessage mixedRemoveUndoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 115,
+            NetworkTimeout);
+        Assert.True(mixedRemoveUndoResult.Accepted, mixedRemoveUndoResult.Message);
+        ServerMessage mixedRemoveUndoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Contains(mixedRemoveUndoDelta.Blocks!, block =>
+            block.X == 4 && block.Y == 5 && block.Z == 4 && block.BlockId == hullId);
+        Assert.Equal(2, mixedRemoveUndoDelta.SpatialBlocks!.Length);
+        Assert.Contains(mixedRemoveUndoDelta.SpatialBlocks, block =>
+            block.InstanceId == mixedSpatialBlock.InstanceId);
+
         // Возвращаем Builder-комнату в исходное состояние до проверки публикации.
         await first.SendAsync(new ClientBuilderHistoryCommand(
             NetworkMessageTypes.UndoBuilderEdit, RequestId: 113));

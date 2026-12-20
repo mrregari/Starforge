@@ -61,6 +61,37 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void LegacySpatialInstanceMapsBackToItsGridCell()
+    {
+        var structure = CreateStructure();
+        var cell = (X: structure.Core.X + 1, Y: structure.Core.Y, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(cell.X, cell.Y, cell.Z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock legacy));
+
+        Assert.True(structure.TryGetLegacyCell(legacy.InstanceId, out var resolved));
+        Assert.Equal(cell, resolved);
+    }
+
+    [Fact]
+    public void MixedRemovalUsesGridCoordinatesAndFreeformIdsInOneTransaction()
+    {
+        var structure = CreateStructure();
+        var legacyCell = (X: structure.Core.X + 1, Y: structure.Core.Y, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [MakePlacement(structure, Vector3.UnitY)], out long[] placedIds));
+        long freeformId = Assert.Single(placedIds);
+
+        int removed = structure.RemoveMixedBlocks([legacyCell], [freeformId]);
+
+        Assert.Equal(2, removed);
+        Assert.True(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.TryGetSpatialBlock(freeformId, out _));
+        Assert.Equal(1, structure.SpatialBlockCount);
+        Assert.Equal(0, structure.Stats.DisconnectedCount);
+    }
+
+    [Fact]
     public void RejectedBuilderTransactionRollsBackPartialMutation()
     {
         var structure = CreateStructure();
