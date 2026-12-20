@@ -58,6 +58,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     public Vector3 LastImpactContactPoint { get; private set; }
     public Vector3 LastImpactContactNormal { get; private set; }
     public Vector3 LastImpactContactVelocity { get; private set; }
+    public Vector3 LastImpactDamageHitPoint { get; private set; }
+    public bool LastImpactTargetContainsHitPoint { get; private set; }
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -75,6 +77,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         LastImpactContactPoint = Vector3.Zero;
         LastImpactContactNormal = Vector3.Zero;
         LastImpactContactVelocity = Vector3.Zero;
+        LastImpactDamageHitPoint = Vector3.Zero;
+        LastImpactTargetContainsHitPoint = false;
 
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
@@ -439,12 +443,19 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
         LastImpactContactVelocity = physics.LinearVelocity
             + Vector3.Cross(physics.AngularVelocity, worldContactPoint - worldCenterOfMass);
+
+        Vector3 inwardHitPoint = shipSurfacePoint + Vector3.Normalize(contact.Normal) * 0.01f;
+        Vector3 localHitPoint = Vector3.Transform(
+            inwardHitPoint - transform.Position,
+            Quaternion.Inverse(transform.Rotation));
+        LastImpactDamageHitPoint = localHitPoint;
+        LastImpactTargetContainsHitPoint = contact.Definition.ShapeGeometry.ContainsPoint(
+            contact.Block.Geometry, localHitPoint, tolerance: 0.025f);
+
         LastImpactDamageOutcome = ApplyImpactDamage(
-            transform,
             structure,
             contact.Block,
-            shipSurfacePoint,
-            contact.Normal,
+            localHitPoint,
             closingSpeed,
             out int damage,
             out float energy);
@@ -454,11 +465,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     }
 
     private static DamageOutcome ApplyImpactDamage(
-        TransformComponent transform,
         BlockStructure structure,
         SpatialBlock targetBlock,
-        Vector3 worldSurfacePoint,
-        Vector3 worldNormal,
+        Vector3 localHitPoint,
         float closingSpeed,
         out int damage,
         out float impactEnergy)
@@ -477,11 +486,6 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             Math.Floor(impactEnergy / CollisionDamageEnergyPerPoint),
             1d,
             MaximumDamagePerImpact);
-
-        Vector3 inwardHitPoint = worldSurfacePoint + Vector3.Normalize(worldNormal) * 0.01f;
-        Vector3 localHitPoint = Vector3.Transform(
-            inwardHitPoint - transform.Position,
-            Quaternion.Inverse(transform.Rotation));
 
         return BlockConnectivitySystem.DamageSpatialBlock(
             structure, targetBlock.InstanceId, localHitPoint, damage);
