@@ -674,8 +674,8 @@ public sealed class ShipBuilderScene
                 _shipAimController.Reset(Ship.Transform.Rotation);
                 input.ResetCursorDelta();
 
-                // При входе в полёт камера один раз встаёт за текущим курсом.
-                // Дальше её ориентация независима от носа корабля и меняется только на ПКМ.
+                // При входе в полёт камера сразу занимает положение позади и выше корабля.
+                // В дальнейшем она плавно сопровождает курс, если игрок не осматривается на ПКМ.
                 Vector3 startingForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
                 _gameplayCamera.Yaw = MathF.Atan2(startingForward.X, -startingForward.Z);
                 _gameplayCamera.Pitch = MathF.Asin(Math.Clamp(startingForward.Y, -1f, 1f)) - 0.18f;
@@ -715,8 +715,8 @@ public sealed class ShipBuilderScene
             _lastSentShipInput = shipInput;
         }
 
-        // Камера верфи и игровая камера обе орбитальные. В полёте её точка привязана
-        // только к позиции корабля: вращение корпуса не разворачивает камеру вслед за ним.
+        // Камера верфи остаётся свободной. Игровая камера плавно следует за кораблём
+        // сзади и сверху; удержание ПКМ временно отключает слежение за ориентацией.
         if (Mode == ClientGameMode.Builder)
         {
             Camera = _builderCamera;
@@ -734,16 +734,22 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
-            Camera.SetOrbitTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f);
+            Camera.FollowTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f, deltaSeconds);
 
             if (input.IsRightMouseDown && !uiWantsMouse)
             {
+                // Свободный обзор не меняет курс корабля. После отпускания ПКМ
+                // FollowOrientation плавно возвращает камеру за корму корабля.
                 var (mouseX, mouseY) = input.ConsumeOrbitDelta();
                 Camera.Rotate(mouseX, mouseY);
             }
             else
             {
                 input.DiscardMouseDelta();
+                Vector3 shipForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
+                float targetYaw = MathF.Atan2(shipForward.X, -shipForward.Z);
+                float targetPitch = MathF.Asin(Math.Clamp(shipForward.Y, -1f, 1f)) - 0.18f;
+                Camera.FollowOrientation(targetYaw, targetPitch, deltaSeconds);
             }
 
             Camera.Zoom(input.ConsumeZoomDelta());

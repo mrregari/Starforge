@@ -53,6 +53,28 @@ public sealed class StarterShipFlightTests
     }
 
     [Fact]
+    public void StarterShip_AutomaticallyStopsAfterTranslationInputIsReleased()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        physics.LinearVelocity = new Vector3(3f, -2f, -8f);
+        ship.GetComponent<ShipControlComponent>().SetInput(ShipControlState.Neutral);
+
+        var systems = content.CreateSystemRunner();
+        for (int tick = 0; tick < 600; tick++)
+            systems.Update(entities, 1f / 60f);
+
+        Assert.True(
+            physics.LinearVelocity.Length() < 0.05f,
+            $"Starter ship did not automatically stop: velocity={physics.LinearVelocity}, " +
+            $"speed={physics.LinearVelocity.Length():F3}.");
+    }
+
+    [Fact]
     public void StarterShip_TranslationCommandsDoNotCauseNoticeableUnwantedRotation()
     {
         GameContent content = ContentLoader.Load();

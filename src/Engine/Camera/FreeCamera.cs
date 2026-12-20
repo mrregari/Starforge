@@ -45,6 +45,9 @@ public sealed class FreeCamera
     /// <summary>Скорость мягкого возврата к направлению корабля после свободного обзора, в 1/с.</summary>
     public float FollowResponsiveness { get; set; } = 11f;
 
+    /// <summary>Скорость сглаженного сопровождения позиции корабля, в 1/с.</summary>
+    public float TargetFollowResponsiveness { get; set; } = 10f;
+
     public float FieldOfViewRadians { get; set; } = MathF.PI / 3f;
     public float NearPlane { get; set; } = 0.05f;
     public float FarPlane { get; set; } = 1000f;
@@ -90,13 +93,26 @@ public sealed class FreeCamera
         RefreshOrbitPosition();
     }
 
-    /// <summary>Обновляет точку фокуса, не меняя дистанцию и углы камеры.</summary>
+    /// <summary>Обновляет точку фокуса без сглаживания; подходит для редактора и точного позиционирования.</summary>
     public void SetOrbitTarget(Vector3 target)
     {
         if (!IsFinite(target))
             throw new ArgumentOutOfRangeException(nameof(target));
 
         _orbitTarget = target;
+        RefreshOrbitPosition();
+    }
+
+    /// <summary>Плавно сопровождает движущуюся цель, сохраняя текущие углы и дистанцию камеры.</summary>
+    public void FollowTarget(Vector3 target, float deltaSeconds)
+    {
+        if (!IsOrbiting || !IsFinite(target)
+            || !float.IsFinite(deltaSeconds) || deltaSeconds <= 0f
+            || !float.IsFinite(TargetFollowResponsiveness) || TargetFollowResponsiveness <= 0f)
+            return;
+
+        float blend = 1f - MathF.Exp(-TargetFollowResponsiveness * deltaSeconds);
+        _orbitTarget = Vector3.Lerp(_orbitTarget, target, blend);
         RefreshOrbitPosition();
     }
 
