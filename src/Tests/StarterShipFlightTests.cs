@@ -66,6 +66,7 @@ public sealed class StarterShipFlightTests
             ("Ctrl / down", new ShipControlState(0f, 0f, 0f, 0f, Vertical: -1f))
         ];
 
+        var failures = new List<string>();
         foreach ((string name, ShipControlState input) in commands)
         {
             EntityManager entities = content.CreateEntityManager();
@@ -83,11 +84,15 @@ public sealed class StarterShipFlightTests
             float angularSpeed = physics.AngularVelocity.Length();
             float rotationAngle = 2f * MathF.Acos(Math.Clamp(MathF.Abs(transform.Rotation.W), 0f, 1f));
 
-            Assert.True(
-                angularSpeed < 0.05f && rotationAngle < 0.1f,
-                $"{name} caused unwanted rotation: angularSpeed={angularSpeed:F3} rad/s, " +
-                $"rotationAngle={rotationAngle:F3} rad, angularVelocity={physics.AngularVelocity}.");
+            if (angularSpeed >= 0.05f || rotationAngle >= 0.1f)
+            {
+                failures.Add(
+                    $"{name}: angularSpeed={angularSpeed:F3} rad/s, " +
+                    $"rotationAngle={rotationAngle:F3} rad, angularVelocity={physics.AngularVelocity}");
+            }
         }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
 }
