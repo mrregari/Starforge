@@ -2568,7 +2568,7 @@ public sealed class TcpGameServer(
         if (bestTargetOwner is not null)
         {
             ServerMessage ownerDelta = CreateWorldDelta(bestTargetOwner);
-            if (!targetOwner.TryQueueSend(ownerDelta))
+            if (!bestTargetOwner.TryQueueSend(ownerDelta))
             {
                 Console.WriteLine($"Не удалось передать урон владельцу корабля #{bestTarget.Id}: очередь переполнена.");
                 bestTargetOwner.Dispose();
