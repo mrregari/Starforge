@@ -15,8 +15,8 @@ public sealed class DynamicShipCollisionTests
     {
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
-        Entity first = CreateShip(entities, content, new Vector3(-3.4f, 0f, 0f));
-        Entity second = CreateShip(entities, content, new Vector3(3.4f, 0f, 0f));
+        Entity first = CreateShip(entities, content, new Vector3(-4.3f, 0f, 0f));
+        Entity second = CreateShip(entities, content, new Vector3(4.4f, 0f, 0f));
 
         PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
         PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
@@ -58,8 +58,8 @@ public sealed class DynamicShipCollisionTests
 
         TransformComponent firstTransform = first.GetComponent<TransformComponent>();
         TransformComponent secondTransform = second.GetComponent<TransformComponent>();
-        Assert.True(firstTransform.Position.X < -3.4f);
-        Assert.True(secondTransform.Position.X > 3.4f);
+        Assert.True(firstTransform.Position.X < -4.3f);
+        Assert.True(secondTransform.Position.X > 4.4f);
     }
 
     [Fact]
