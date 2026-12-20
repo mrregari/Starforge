@@ -51,4 +51,48 @@ public sealed class StarterShipFlightTests
                 $"expected={expectedDirection}, alignment={alignment:F3}.");
         }
     }
+
+    [Fact]
+    public void StarterShip_TranslationCommandsDoNotCauseNoticeableUnwantedRotation()
+    {
+        GameContent content = ContentLoader.Load();
+        (string Name, ShipControlState Input)[] commands =
+        [
+            ("W / forward", new ShipControlState(1f, 0f, 0f, 0f)),
+            ("S / reverse", new ShipControlState(-1f, 0f, 0f, 0f)),
+            ("D / right", new ShipControlState(0f, 0f, 0f, 0f, Strafe: 1f)),
+            ("A / left", new ShipControlState(0f, 0f, 0f, 0f, Strafe: -1f)),
+            ("Space / up", new ShipControlState(0f, 0f, 0f, 0f, Vertical: 1f)),
+            ("Ctrl / down", new ShipControlState(0f, 0f, 0f, 0f, Vertical: -1f))
+        ];
+
+        var failures = new List<string>();
+        foreach ((string name, ShipControlState input) in commands)
+        {
+            EntityManager entities = content.CreateEntityManager();
+            Entity ship = entities.Spawn("ship_scout");
+            ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+            TransformComponent transform = ship.GetComponent<TransformComponent>();
+            transform.Position = new Vector3(0f, 100f, 0f);
+            ship.GetComponent<ShipControlComponent>().SetInput(input);
+
+            var systems = content.CreateSystemRunner();
+            for (int tick = 0; tick < 120; tick++)
+                systems.Update(entities, 1f / 60f);
+
+            PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+            float angularSpeed = physics.AngularVelocity.Length();
+            float rotationAngle = 2f * MathF.Acos(Math.Clamp(MathF.Abs(transform.Rotation.W), 0f, 1f));
+
+            if (angularSpeed >= 0.05f || rotationAngle >= 0.1f)
+            {
+                failures.Add(
+                    $"{name}: angularSpeed={angularSpeed:F3} rad/s, " +
+                    $"rotationAngle={rotationAngle:F3} rad, angularVelocity={physics.AngularVelocity}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
 }
