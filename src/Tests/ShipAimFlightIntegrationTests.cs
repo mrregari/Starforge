@@ -1,3 +1,4 @@
+using Starforge.Client;
 using System.Numerics;
 using Engine.Entities;
 using GameShared.Components;
