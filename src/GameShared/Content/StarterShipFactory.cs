@@ -1,3 +1,4 @@
+using System.Numerics;
 using Engine.Structures;
 
 namespace GameShared.Content;
@@ -45,5 +46,46 @@ public static class StarterShipFactory
             ship.PlaceBlockAt(x, cy, cz + 4, "block_engine");
         ship.PlaceBlockAt(cx - 1, cy, cz - 4, "block_weapon");
         ship.PlaceBlockAt(cx + 1, cy, cz - 4, "block_weapon");
+
+        // Стартовый корабль должен уметь не только разгоняться вперёд:
+        // S, A/D и Space/Ctrl тоже требуют физических сопел нужного направления.
+        // Ставим по одному маневровому соплу на каждую дополнительную ось.
+        ushort thrusterId = ship.Registry.Get("block_maneuvering_thruster").Id;
+        SpatialBlockPlacement[] maneuveringThrusters =
+        [
+            // S — реверс (+Z), сопло находится в носу.
+            CreateThruster(cx, cy, cz - 4, Vector3.UnitY, MathF.PI),
+            // D/A — боковая тяга (+X/-X), сопла стоят с противоположных сторон корпуса.
+            CreateThruster(cx - 4, cy, cz, Vector3.UnitY, -MathF.PI / 2f),
+            CreateThruster(cx + 4, cy, cz, Vector3.UnitY, MathF.PI / 2f),
+            // Space/Ctrl — вертикальная тяга (+Y/-Y), сопла стоят под корпусом и над ним.
+            CreateThruster(cx, cy - 1, cz, Vector3.UnitX, MathF.PI / 2f),
+            CreateThruster(cx, cy + 1, cz, Vector3.UnitX, -MathF.PI / 2f)
+        ];
+
+        for (int i = 0; i < maneuveringThrusters.Length; i++)
+            maneuveringThrusters[i] = maneuveringThrusters[i] with { BlockId = thrusterId };
+
+        if (!ship.TryPlaceSpatialBlocks(maneuveringThrusters, out _))
+        {
+            throw new InvalidOperationException(
+                "Не удалось установить штатные маневровые двигатели стартового корабля.");
+        }
+
+        SpatialBlockPlacement CreateThruster(
+            int x,
+            int y,
+            int z,
+            Vector3 rotationAxis,
+            float rotationRadians)
+        {
+            Quaternion orientation = Quaternion.CreateFromAxisAngle(rotationAxis, rotationRadians);
+            return new SpatialBlockPlacement(
+                BlockId: thrusterId,
+                Geometry: new BlockInstanceGeometry(
+                    ship.CellToLocal(x, y, z),
+                    BlockDimensions.Unit,
+                    orientation));
+        }
     }
 }
