@@ -1,0 +1,19 @@
+id: base_dynamic_object
+abstract: true
+name: Базовый динамический объект
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: physics
+    properties:
+      mass: "300"
+      linearVelocity: "0,0,0"
+      angularVelocity: "0,0,0"
+  - type: dynamicCollider
+    properties:
+      mass: "300"
+      dimensions: "2,2,2"
+      shape: "Box"

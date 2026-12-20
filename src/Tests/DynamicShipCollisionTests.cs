@@ -1,5 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
+using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Physics;
@@ -261,6 +263,125 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(0f, collision.LastNormalImpulse);
         Assert.Equal(-Vector3.UnitX, firstPhysics.LinearVelocity);
         Assert.Equal(Vector3.UnitX, secondPhysics.LinearVelocity);
+    }
+
+    [Fact]
+    public void DynamicCollision_ResolvesContactBetweenMovingNonShipBodies()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = entities.Spawn("asteroid_small");
+        Entity second = entities.Spawn("asteroid_small");
+        first.GetComponent<TransformComponent>().Position = new Vector3(-0.75f, 0f, 0f);
+        second.GetComponent<TransformComponent>().Position = new Vector3(0.75f, 0f, 0f);
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
+        firstPhysics.LinearVelocity = new Vector3(3f, 0f, 0f);
+        secondPhysics.LinearVelocity = new Vector3(-3f, 0f, 0f);
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(1, collision.LastBroadphasePairCount);
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.True(firstPhysics.LinearVelocity.X < 3f);
+        Assert.True(secondPhysics.LinearVelocity.X > -3f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.02f);
+    }
+
+    [Fact]
+    public void DynamicCollision_ResolvesShipAgainstMovingAsteroid()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = CreateShip(entities, content, Vector3.Zero);
+        BlockStructure structure = ship.GetComponent<ShipStructureComponent>().Structure;
+        SpatialBlock hullBlock = structure.EnumerateSpatialBlocks()
+            .First(block =>
+                block.Block.Id == content.Blocks.Get("block_hull").Id
+                && structure.IsSpatialBlockConnected(block.InstanceId));
+
+        Entity asteroid = entities.Spawn("asteroid_small");
+        asteroid.GetComponent<TransformComponent>().Position =
+            hullBlock.Geometry.Center + Vector3.UnitX * 1.25f;
+
+        PhysicsComponent shipPhysics = ship.GetComponent<PhysicsComponent>();
+        PhysicsComponent asteroidPhysics = asteroid.GetComponent<PhysicsComponent>();
+        shipPhysics.SetMass(structure.Stats.TotalMass);
+        shipPhysics.LinearVelocity = Vector3.UnitX;
+        asteroidPhysics.LinearVelocity = -Vector3.UnitX;
+
+        Vector3 initialMomentum =
+            shipPhysics.LinearVelocity * shipPhysics.Mass
+            + asteroidPhysics.LinearVelocity * asteroidPhysics.Mass;
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum =
+            shipPhysics.LinearVelocity * shipPhysics.Mass
+            + asteroidPhysics.LinearVelocity * asteroidPhysics.Mass;
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(1, collision.LastBroadphasePairCount);
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.True(shipPhysics.LinearVelocity.X < 1f);
+        Assert.True(asteroidPhysics.LinearVelocity.X > -1f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.05f);
+    }
+
+    [Fact]
+    public void DynamicCollision_GenericBodyUsesContinuousCollisionDetection()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = entities.Spawn("asteroid_small");
+        Entity second = entities.Spawn("asteroid_small");
+        first.GetComponent<TransformComponent>().Position = new Vector3(-10f, 0f, 0f);
+        second.GetComponent<TransformComponent>().Position = new Vector3(10f, 0f, 0f);
+
+        PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
+        PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
+        firstPhysics.LinearVelocity = new Vector3(1_000f, 0f, 0f);
+        secondPhysics.LinearVelocity = new Vector3(-1_000f, 0f, 0f);
+        Vector3 initialMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        var stepContext = new PhysicsStepContext();
+        var collision = new DynamicShipCollisionSystem(stepContext);
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem(stepContext));
+        systems.Add(collision);
+        systems.Update(entities, 0.02f);
+
+        Vector3 finalMomentum =
+            firstPhysics.LinearVelocity * firstPhysics.Mass
+            + secondPhysics.LinearVelocity * secondPhysics.Mass;
+
+        Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(1, collision.LastBroadphasePairCount);
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.Equal(1, collision.LastSweptContactCount);
+        Assert.True(collision.LastNormalImpulse > 0f);
+        Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.2f);
     }
 
     [Fact]

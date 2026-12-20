@@ -21,6 +21,7 @@ public static class GameComponentFactories
         registry.Register("shipBlock", CreateShipBlock);
         registry.Register("shipActuator", CreateShipActuator);
         registry.Register("physics", CreatePhysics);
+        registry.Register("dynamicCollider", CreateDynamicCollider);
         registry.Register("shipControl", CreateShipControl);
         configure?.Invoke(registry);
         return registry;
@@ -98,6 +99,19 @@ public static class GameComponentFactories
             maxGimbalAngleDegrees,
             maxAngularMomentum,
             priority);
+    }
+
+    private static DynamicColliderComponent CreateDynamicCollider(
+        IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("dynamicCollider", properties);
+        float mass = reader.Single("mass", 100f);
+        Vector3 dimensions = reader.ReadVector3("dimensions", new Vector3(2f));
+        BlockShapeKind shape = reader.EnumValue("shape", BlockShapeKind.Box);
+        reader.ThrowIfUnknown();
+
+        return DynamicColliderComponent.CreateSingleShape(
+            mass, shape, new BlockDimensions(dimensions));
     }
 
     private static PhysicsComponent CreatePhysics(IReadOnlyDictionary<string, string> properties)
