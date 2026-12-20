@@ -209,17 +209,21 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 continue;
             }
 
-            // SAT выбирает направление минимального переноса A, но при симметричном
-            // перекрытии равные варианты могут вернуть противоположные знаки для соседних
-            // пар блоков. Для контактов одной пары кораблей нормаль должна быть согласована:
-            // она направлена от второго блока к первому.
-            Vector3 blockCenterDirection = firstBlock.Geometry.Center - secondBlock.Geometry.Center;
-            float normalAlignment = Vector3.Dot(normal, blockCenterDirection);
+            // SAT возвращает нормаль от B к A, но у составного корабля отдельные блоки
+            // могут уже оказаться по разные стороны друг друга из-за глубокого перекрытия.
+            // Для одной пары rigid bodies фиксируем полусферу по центрам масс кораблей,
+            // чтобы локальные пары блоков не создавали встречные импульсы при расхождении.
+            Vector3 bodyCenterDirection =
+                GetWorldCenterOfMass(first) - GetWorldCenterOfMass(second);
+            float normalAlignment = Vector3.Dot(normal, bodyCenterDirection);
+
+            // Если центры масс не задают направление для этой плоскости (боковой контакт),
+            // используем локальный вектор между центрами конкретных блоков.
             if (MathF.Abs(normalAlignment) <= 1e-5f)
             {
-                Vector3 bodyCenterDirection =
-                    GetWorldCenterOfMass(first) - GetWorldCenterOfMass(second);
-                normalAlignment = Vector3.Dot(normal, bodyCenterDirection);
+                Vector3 blockCenterDirection =
+                    firstBlock.Geometry.Center - secondBlock.Geometry.Center;
+                normalAlignment = Vector3.Dot(normal, blockCenterDirection);
             }
 
             if (normalAlignment < 0f)
