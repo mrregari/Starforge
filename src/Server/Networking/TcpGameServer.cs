@@ -2770,20 +2770,12 @@ public sealed class TcpGameServer(
     {
         RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
         if (snapshot is null)
-        {
-            Console.WriteLine($"Не удалось создать боевой snapshot корабля #{ship.Id}: пустая или слишком большая конструкция.");
             return;
-        }
 
-        int queuedRecipients = 0;
-        int skippedRecipients = 0;
         lock (_simulationLock)
         {
             if (!runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
-            {
-                Console.WriteLine($"Боевой snapshot корабля #{ship.Id} не отправлен: сущность отсутствует в SectorManager.");
                 return;
-            }
 
             foreach (ClientConnection recipient in _clients.Values)
             {
@@ -2792,7 +2784,6 @@ public sealed class TcpGameServer(
                     || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
                     || recipientSector != shipSector)
                 {
-                    skippedRecipients++;
                     continue;
                 }
 
@@ -2857,12 +2848,21 @@ public sealed class TcpGameServer(
     {
         RemoteShipState? snapshot = TryCreateRemoteShipSnapshot(ship);
         if (snapshot is null)
+        {
+            Console.WriteLine($"Не удалось создать боевой snapshot корабля #{ship.Id}: пустая или слишком большая конструкция.");
             return;
+        }
 
+        int queuedRecipients = 0;
+        int skippedRecipients = 0;
+        SectorId shipSector;
         lock (_simulationLock)
         {
-            if (!runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+            if (!runtime.Sectors.TryGetSector(ship.Id, out shipSector))
+            {
+                Console.WriteLine($"Боевой snapshot корабля #{ship.Id} не отправлен: сущность отсутствует в SectorManager.");
                 return;
+            }
 
             foreach (ClientConnection recipient in _clients.Values)
             {
@@ -2871,6 +2871,7 @@ public sealed class TcpGameServer(
                     || !recipient.Runtime.Sectors.TryGetSector(recipient.ControlledEntityId, out SectorId recipientSector)
                     || recipientSector != shipSector)
                 {
+                    skippedRecipients++;
                     continue;
                 }
 
