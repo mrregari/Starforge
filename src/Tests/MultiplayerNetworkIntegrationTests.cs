@@ -1658,13 +1658,15 @@ public sealed class MultiplayerNetworkIntegrationTests
                         " | ",
                         _pendingMessages.Select(message =>
                         {
-                            string remoteIds = string.Join(
-                                ",",
-                                (message.RemoteShips ?? Array.Empty<RemoteShipState>()).Select(ship => ship.EntityId));
-                            string deltaIds = string.Join(
-                                ",",
-                                (message.RemoteShipDeltas ?? Array.Empty<RemoteShipGeometryDelta>()).Select(delta => delta.EntityId));
-                            return $"{message.Type}(req={message.RequestId}, rev={message.EntityRevision}, remote=[{remoteIds}], deltas=[{deltaIds}])";
+                            string remoteStates = string.Join(
+                                "; ",
+                                (message.RemoteShips ?? Array.Empty<RemoteShipState>()).Select(ship =>
+                                    $"#{ship.EntityId}/g{ship.GeometryRevision}/legacy=[{string.Join(",", ship.Blocks.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", (ship.SpatialBlocks ?? []).Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]"));
+                            string deltaStates = string.Join(
+                                "; ",
+                                (message.RemoteShipDeltas ?? Array.Empty<RemoteShipGeometryDelta>()).Select(delta =>
+                                    $"#{delta.EntityId}/g{delta.BaseRevision}->{delta.GeometryRevision}/blocks=[{string.Join(",", delta.BlockChanges.Select(block => $"{block.X}:{block.Y}:{block.Z}:{block.BlockId}:{block.Health}"))}]/spatial=[{string.Join(",", delta.SpatialBlockChanges.Select(block => $"{block.InstanceId}:{block.BlockId}:{block.Health}"))}]/removed=[{string.Join(",", delta.RemovedSpatialBlockIds)}]"));
+                            return $"{message.Type}(req={message.RequestId}, rev={message.EntityRevision}, remote=[{remoteStates}], deltas=[{deltaStates}])";
                         }));
                     throw new TimeoutException(
                         $"Timeout waiting for server message. Buffered messages: {buffered}",
