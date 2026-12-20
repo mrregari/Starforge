@@ -56,6 +56,187 @@ public static class ConvexBlockCollision
         return true;
     }
 
+
+    /// <summary>
+    /// Возвращает минимальную глубину проникновения двух выпуклых форм.
+    /// Normal направлена от B к A и задаёт направление перемещения A для разделения форм.
+    /// </summary>
+    public static bool TryGetOverlap(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        out Vector3 normal,
+        out float penetration,
+        float tolerance = 1e-5f)
+    {
+        normal = Vector3.Zero;
+        penetration = 0f;
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !float.IsFinite(tolerance) || tolerance < 0f
+            || !geometryA.Overlaps(geometryB, tolerance))
+            return false;
+
+        List<Vector3> axes = BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB);
+        float minimumTranslation = float.PositiveInfinity;
+        Vector3 minimumNormal = Vector3.Zero;
+
+        foreach (Vector3 axis in axes)
+        {
+            GetProjectionRange(shapeA, geometryA, axis, out float minA, out float maxA);
+            GetProjectionRange(shapeB, geometryB, axis, out float minB, out float maxB);
+
+            float overlap = MathF.Min(maxA, maxB) - MathF.Max(minA, minB);
+            if (!float.IsFinite(overlap) || overlap <= tolerance)
+                return false;
+
+            // Выбираем минимальный направленный перенос. Это важно при полном вложении A в B:
+            // обычная длина пересечения в таком случае не равна расстоянию выхода из объёма.
+            float moveNegative = maxA - minB;
+            float movePositive = maxB - minA;
+            float axisTranslation;
+            Vector3 axisNormal;
+            if (moveNegative < movePositive)
+            {
+                axisTranslation = moveNegative;
+                axisNormal = -axis;
+            }
+            else
+            {
+                axisTranslation = movePositive;
+                axisNormal = axis;
+            }
+
+            if (axisTranslation < minimumTranslation)
+            {
+                minimumTranslation = axisTranslation;
+                minimumNormal = axisNormal;
+            }
+        }
+
+        if (!float.IsFinite(minimumTranslation) || minimumNormal == Vector3.Zero)
+            return false;
+
+        normal = minimumNormal;
+        penetration = minimumTranslation;
+        return true;
+    }
+
+    /// <summary>
+    /// Непрерывная проверка выпуклых форм при линейном перемещении A.
+    /// Ориентации обоих экземпляров считаются постоянными в течение sweep.
+    /// </summary>
+    public static bool TrySweep(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        Vector3 displacement,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        out float timeOfImpact,
+        out Vector3 normal,
+        float tolerance = 1e-5f)
+    {
+        timeOfImpact = 0f;
+        normal = Vector3.Zero;
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        float displacementLength = displacement.LengthSquared();
+        if (!geometryA.IsValid || !geometryB.IsValid
+            || !IsFinite(displacement) || !float.IsFinite(displacementLength)
+            || displacementLength <= 1e-12f
+            || !float.IsFinite(tolerance) || tolerance < 0f)
+            return false;
+
+        if (TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
+                out normal, out _, tolerance))
+            return true;
+
+        List<Vector3> axes = BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB);
+        float globalEntry = float.NegativeInfinity;
+        float globalExit = float.PositiveInfinity;
+        Vector3 entryNormal = Vector3.Zero;
+
+        foreach (Vector3 axis in axes)
+        {
+            GetProjectionRange(shapeA, geometryA, axis, out float minA, out float maxA);
+            GetProjectionRange(shapeB, geometryB, axis, out float minB, out float maxB);
+            float velocity = Vector3.Dot(displacement, axis);
+
+            if (MathF.Abs(velocity) <= 1e-8f)
+            {
+                if (maxA < minB - tolerance || minA > maxB + tolerance)
+                    return false;
+                continue;
+            }
+
+            float firstTime = (minB - maxA) / velocity;
+            float secondTime = (maxB - minA) / velocity;
+            float axisEntry = MathF.Min(firstTime, secondTime);
+            float axisExit = MathF.Max(firstTime, secondTime);
+
+            if (axisEntry > globalEntry)
+            {
+                globalEntry = axisEntry;
+                float centerDeltaAtEntry = (minA + maxA - minB - maxB) * 0.5f
+                    + velocity * axisEntry;
+                if (MathF.Abs(centerDeltaAtEntry) <= tolerance)
+                    entryNormal = velocity > 0f ? -axis : axis;
+                else
+                    entryNormal = centerDeltaAtEntry > 0f ? axis : -axis;
+            }
+
+            globalExit = MathF.Min(globalExit, axisExit);
+            if (globalEntry > globalExit + tolerance)
+                return false;
+        }
+
+        if (!float.IsFinite(globalEntry)
+            || globalEntry < -tolerance
+            || globalEntry > 1f + tolerance
+            || globalExit < 0f
+            || entryNormal == Vector3.Zero)
+            return false;
+
+        timeOfImpact = Math.Clamp(globalEntry, 0f, 1f);
+        normal = entryNormal;
+        return true;
+    }
+
+    private static List<Vector3> BuildCollisionAxes(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB)
+    {
+        var axes = new List<Vector3>(shapeA.Faces.Count + shapeB.Faces.Count + 64);
+        AddFaceNormals(shapeA, geometryA, axes);
+        AddFaceNormals(shapeB, geometryB, axes);
+
+        List<Vector3> edgesA = CollectEdgeDirections(shapeA, geometryA);
+        List<Vector3> edgesB = CollectEdgeDirections(shapeB, geometryB);
+        foreach (Vector3 edgeA in edgesA)
+        foreach (Vector3 edgeB in edgesB)
+            AddUniqueAxis(Vector3.Cross(edgeA, edgeB), axes);
+
+        return axes;
+    }
+
+    private static void GetProjectionRange(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        Vector3 axis,
+        out float minimum,
+        out float maximum)
+    {
+        maximum = Vector3.Dot(shape.GetSupportPoint(geometry, axis), axis);
+        minimum = Vector3.Dot(shape.GetSupportPoint(geometry, -axis), axis);
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
     /// <summary>
     /// Проверяет реальный контакт противоположных плоских граней с положительной площадью пересечения.
     /// Касание рёбрами/вершинами не создаёт физическую связь с кораблём.
