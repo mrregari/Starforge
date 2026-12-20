@@ -55,6 +55,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     public int LastImpactDamage { get; private set; }
     public long LastImpactTargetBlockId { get; private set; }
     public DamageOutcome LastImpactDamageOutcome { get; private set; }
+    public Vector3 LastImpactContactPoint { get; private set; }
+    public Vector3 LastImpactContactNormal { get; private set; }
+    public Vector3 LastImpactContactVelocity { get; private set; }
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -69,6 +72,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         LastImpactDamage = 0;
         LastImpactTargetBlockId = 0;
         LastImpactDamageOutcome = DamageOutcome.None;
+        LastImpactContactPoint = Vector3.Zero;
+        LastImpactContactNormal = Vector3.Zero;
+        LastImpactContactVelocity = Vector3.Zero;
 
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
@@ -109,7 +115,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                         transform, physics, structure, contactPoint, overlap.Normal);
 
                     RecordImpactDamage(
-                        transform, structure, shipSurfacePoint, closingSpeed, overlap);
+                        transform, physics, structure, contactPoint, shipSurfacePoint, closingSpeed, overlap);
                     transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
                     continue;
                 }
@@ -135,7 +141,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     transform, physics, structure, impactPoint, impact.Normal);
 
                 RecordImpactDamage(
-                    transform, structure, impactShipSurfacePoint, impactClosingSpeed, impact);
+                    transform, physics, structure, impactPoint, impactShipSurfacePoint, impactClosingSpeed, impact);
                 transform.Position += impact.Normal * SkinWidth;
 
                 remainingTime *= 1f - timeOfImpact;
@@ -419,12 +425,20 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private void RecordImpactDamage(
         TransformComponent transform,
+        PhysicsComponent physics,
         BlockStructure structure,
+        Vector3 worldContactPoint,
         Vector3 shipSurfacePoint,
         float closingSpeed,
         CollisionCandidate contact)
     {
         LastImpactClosingSpeed = closingSpeed;
+        LastImpactContactPoint = worldContactPoint;
+        LastImpactContactNormal = contact.Normal;
+        Vector3 worldCenterOfMass = transform.Position
+            + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
+        LastImpactContactVelocity = physics.LinearVelocity
+            + Vector3.Cross(physics.AngularVelocity, worldContactPoint - worldCenterOfMass);
         LastImpactDamageOutcome = ApplyImpactDamage(
             transform,
             structure,
