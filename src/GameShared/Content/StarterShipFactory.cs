@@ -36,8 +36,15 @@ public static class StarterShipFactory
                 ship.PlaceBlockAt(x, cy, z, "block_hull");
         }
 
-        // Пространство крыльев целиком отводится под боковые и вертикальные RCS.
-        // Это сохраняет прежний внешний контур по X и не создаёт пересечений с legacy-сеткой.
+        // Внутренние секции крыльев соединяют боковые маневровые двигатели с корпусом.
+        // Внешние ячейки остаются под RCS.
+        // Внутренние секции крыльев соединяют боковые маневровые двигатели с корпусом.
+        for (int z = cz; z <= cz + 1; z++)
+        {
+            ship.PlaceBlockAt(cx - 2, cy, z, "block_hull");
+            ship.PlaceBlockAt(cx + 2, cy, z, "block_hull");
+        }
+
         ship.PlaceBlockAt(cx, cy + 1, cz + 1, "block_reactor");
         ship.PlaceBlockAt(cx - 1, cy, cz - 4, "block_weapon");
         ship.PlaceBlockAt(cx + 1, cy, cz - 4, "block_weapon");
