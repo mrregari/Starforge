@@ -99,6 +99,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<int, Mesh> _convexMeshCache = [];
     private ShipControlState? _lastSentShipInput;
     private ClientGameMode? _pendingModeChange;
+    private bool _pendingHomeReturn;
 
     private float _droneAngle;
     private float _inspectAngle;
@@ -210,7 +211,8 @@ public sealed class ShipBuilderScene
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
         Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
-        Console.WriteLine("Перемещение между секторами временно отключено; тестовая арена остаётся в домашнем секторе.");
+        Console.WriteLine("F3 открывает тестовую арену; из другого сектора F3 сначала вернёт корабль домой.");
+        Console.WriteLine("Обычные переходы между секторами временно отключены.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
         Console.WriteLine("Shift + СКМ — связанная группа; Ctrl + СКМ — добавить/снять; Delete — удалить; Ctrl+C — копировать; Ctrl+V — предпросмотр вставки, ЛКМ — подтвердить.");
         Console.WriteLine("Transform: выбери режим Move или Rotate; перетаскивай X/Y/Z gizmo для legacy-grid и OBB-групп.");
@@ -587,10 +589,19 @@ public sealed class ShipBuilderScene
             Console.WriteLine($"Управление кораблём: {SteeringMode}.");
         }
 
-        if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay && DebugArenaAvailable)
+        if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
         {
-            DebugArenaVisible = !DebugArenaVisible;
-            Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
+            if (DebugArenaAvailable)
+            {
+                DebugArenaVisible = !DebugArenaVisible;
+                Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
+            }
+            else if (_networkClient is not null && !_pendingHomeReturn
+                && _networkClient.SendSectorTransition(0, 0, 0))
+            {
+                _pendingHomeReturn = true;
+                Console.WriteLine("Запрошен возврат в Home Sector для открытия тестовой арены.");
+            }
         }
 
         if (input.ConsumeToggleDebugTelemetry() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
@@ -937,6 +948,9 @@ public sealed class ShipBuilderScene
                     _pendingRotations.Remove(message.RequestId);
                 }
 
+                if (_pendingHomeReturn && !message.Accepted)
+                    _pendingHomeReturn = false;
+
                 if (!message.Accepted && message.RequestId == 0 && _pendingModeChange.HasValue)
                 {
                     _pendingModeChange = null;
@@ -1002,6 +1016,13 @@ public sealed class ShipBuilderScene
                 ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
                 _controlledSectorId = controlledSectorId;
+                if (_pendingHomeReturn && controlledSectorId == GalaxyRegistry.HomeSectorId)
+                {
+                    _pendingHomeReturn = false;
+                    DebugArenaVisible = true;
+                    Console.WriteLine("Домашний сектор открыт. Тестовый полигон включён.");
+                }
+
                 _entityRevision = message.EntityRevision;
                 Console.WriteLine($"Получен ECS snapshot: {_networkEntities.Count} сущн., revision {_entityRevision}.");
                 continue;
