@@ -184,15 +184,21 @@ public sealed class StaticArenaCollisionTests
             $"Фактическая точка контакта должна отскакивать по нормали; " +
             $"point={collisionSystem.LastImpactContactPoint}, normal={collisionSystem.LastImpactContactNormal}, " +
             $"velocity={collisionSystem.LastImpactContactVelocity}.");
-        Assert.Equal(
-            DamageOutcome.Damaged,
-            collisionSystem.LastImpactDamageOutcome);
         Assert.True(
             collisionSystem.LastImpactTargetContainsHitPoint,
             $"Impact point not inside target: block={collisionSystem.LastImpactTargetBlockId}, " +
             $"hit={collisionSystem.LastImpactDamageHitPoint}, point={collisionSystem.LastImpactContactPoint}, " +
             $"normal={collisionSystem.LastImpactContactNormal}, damage={collisionSystem.LastImpactDamage}, " +
             $"closing={collisionSystem.LastImpactClosingSpeed}.");
+        Assert.True(
+            collisionSystem.LastImpactClosingSpeed >= 2f,
+            $"Impact closing speed below damage threshold: {collisionSystem.LastImpactClosingSpeed}.");
+        Assert.True(
+            collisionSystem.LastImpactDamage > 0,
+            $"No impact damage calculated; target={collisionSystem.LastImpactTargetBlockId}.");
+        Assert.Equal(
+            DamageOutcome.Damaged,
+            collisionSystem.LastImpactDamageOutcome);
         Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
         Assert.True(collisionSystem.LastImpactClosingSpeed >= 2f);
         Assert.True(collisionSystem.LastImpactDamage > 0);
