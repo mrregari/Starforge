@@ -34,13 +34,13 @@ public sealed class ShipCursorSteeringTests
     [Fact]
     public void CursorAtHorizontalEdgesRequestsMaximumOppositeTurnRates()
     {
-        (_, float rightEdgeYaw) = ShipCursorSteering.FromCursorPosition(
+        var rightEdge = ShipCursorSteering.FromCursorPosition(
             Width, CenterY, Width, Height);
-        (_, float leftEdgeYaw) = ShipCursorSteering.FromCursorPosition(
+        var leftEdge = ShipCursorSteering.FromCursorPosition(
             0f, CenterY, Width, Height);
 
-        Assert.Equal(-1f, rightEdgeYaw);
-        Assert.Equal(1f, leftEdgeYaw);
+        Assert.Equal(-1f, rightEdge.Yaw);
+        Assert.Equal(1f, leftEdge.Yaw);
     }
 
     [Fact]
