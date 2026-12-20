@@ -1,6 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Debugging;
@@ -53,6 +54,62 @@ public sealed class StaticArenaCollisionTests
         Assert.True(overlap);
         Assert.Equal(Vector3.UnitX, normal);
         Assert.Equal(0.5f, penetration, 4);
+    }
+
+
+    [Fact]
+    public void ConvexBlockOverlap_RejectsEmptyCornerInsideWedgeBounds()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var wedgeGeometry = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var obstacleGeometry = new BlockInstanceGeometry(
+            new Vector3(0.25f, 0.25f, 0f),
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            Quaternion.Identity);
+
+        // AABB/OBB envelope overlaps, but the obstacle is in the missing upper-right wedge corner.
+        Assert.True(wedgeGeometry.Overlaps(obstacleGeometry));
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            wedge, wedgeGeometry, box, obstacleGeometry,
+            out _, out _));
+    }
+
+    [Fact]
+    public void ConvexBlockSweep_RejectsEmptyCornerButDetectsRealWedgeImpact()
+    {
+        ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingGeometry = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var emptyCornerObstacle = new BlockInstanceGeometry(
+            new Vector3(0.25f, 0.25f, 0f),
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            Quaternion.Identity);
+
+        Assert.False(ConvexBlockCollision.TrySweep(
+            wedge, movingGeometry, new Vector3(0.3f, 0f, 0f),
+            box, emptyCornerObstacle, out _, out _));
+
+        var incomingWedge = new BlockInstanceGeometry(
+            new Vector3(-3f, 0f, 0f),
+            new BlockDimensions(new Vector3(2f, 2f, 2f)),
+            Quaternion.Identity);
+        var solidObstacle = new BlockInstanceGeometry(
+            new Vector3(-1f, -0.5f, 0f),
+            new BlockDimensions(new Vector3(0.2f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+
+        Assert.True(ConvexBlockCollision.TrySweep(
+            wedge, incomingWedge, new Vector3(2.2f, 0f, 0f),
+            box, solidObstacle, out float timeOfImpact, out Vector3 normal));
+        Assert.InRange(timeOfImpact, 0.5f, 0.8f);
+        Assert.True(Vector3.Dot(normal, Vector3.UnitX) < 0f);
     }
 
     [Fact]
