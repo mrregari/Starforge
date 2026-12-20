@@ -29,6 +29,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     public int LastNarrowphaseTestCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
     public int LastSweptContactCount { get; private set; }
+    public int LastResolvedManifoldCount { get; private set; }
     public int LastResolvedManifoldPointCount { get; private set; }
     public long LastFirstEntityId { get; private set; }
     public long LastSecondEntityId { get; private set; }
@@ -63,18 +64,36 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     continue;
 
                 LastBroadphasePairCount++;
-                if (!TryFindContact(first, second, out CollisionContact contact))
+                if (!TryFindContacts(first, second, out CollisionContact[] contacts))
                     continue;
 
-                if (contact.IsSwept)
+                // Все независимые плоскости контакта пары решаются в одном fixed step.
+                // Обновляем геометрию тел после всей группы, а не между manifold'ами.
+                foreach (CollisionContact contact in contacts)
                 {
-                    ResolveSweptContact(first, second, contact, deltaSeconds);
-                    LastSweptContactCount++;
+                    if (contact.IsSwept)
+                    {
+                        ResolveSweptContact(first, second, contact, deltaSeconds);
+                        LastSweptContactCount++;
+                    }
+                    else
+                    {
+                        ResolveContact(first, second, contact);
+                    }
+
+                    LastResolvedManifoldCount++;
+                    LastResolvedManifoldPointCount += contact.Points.Length;
+                    LastFirstEntityId = first.Entity.Id;
+                    LastSecondEntityId = second.Entity.Id;
+                    LastContactPoint = contact.Point;
+                    LastContactNormal = contact.Normal;
+                    LastPenetration = MathF.Max(LastPenetration, contact.Penetration);
                 }
-                else
-                {
-                    ResolveContact(first, second, contact);
-                }
+
+                // Счётчик контактов сохраняет прежнюю семантику: одна пара тел,
+                // независимо от числа независимых manifold-групп.
+                LastResolvedContactCount++;
+
                 // Контакт меняет траекторию тел внутри текущего шага. Старую линейную
                 // траекторию больше нельзя использовать для CCD с третьим кораблём.
                 first.InvalidateMotionHistory();
@@ -82,13 +101,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 // Обновляем broadphase перед следующей парой.
                 first.Refresh();
                 second.Refresh();
-                LastResolvedContactCount++;
-                LastFirstEntityId = first.Entity.Id;
-                LastSecondEntityId = second.Entity.Id;
-                LastContactPoint = contact.Point;
-                LastContactNormal = contact.Normal;
-                LastResolvedManifoldPointCount = contact.Points.Length;
-                LastPenetration = contact.Penetration;
             }
         }
     }
@@ -163,12 +175,12 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         return result;
     }
 
-    private bool TryFindContact(
+    private bool TryFindContacts(
         CollisionBody first,
         CollisionBody second,
-        out CollisionContact contact)
+        out CollisionContact[] contacts)
     {
-        contact = default;
+        contacts = [];
         var candidates = new List<BlockContactCandidate>();
 
         foreach (BlockCollider firstBlock in first.Blocks)
@@ -201,43 +213,66 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         }
 
         if (candidates.Count == 0)
-            return TryFindSweptContact(first, second, out contact);
-
-        // A single ship-to-ship manifold must describe one dominant contact plane.
-        // Keep block-pair candidates with compatible normals and merge their points.
-        BlockContactCandidate deepest = candidates
-            .OrderByDescending(candidate => candidate.Penetration)
-            .First();
-        var mergedPoints = new List<Vector3>();
-        float maximumPenetration = deepest.Penetration;
-        foreach (BlockContactCandidate candidate in candidates)
         {
-            if (Vector3.Dot(candidate.Normal, deepest.Normal) < 0.94f)
-                continue;
+            if (!TryFindSweptContact(first, second, out CollisionContact sweptContact))
+                return false;
 
-            maximumPenetration = MathF.Max(maximumPenetration, candidate.Penetration);
-            foreach (Vector3 point in candidate.Points)
-            {
-                if (mergedPoints.Any(existing =>
-                        Vector3.DistanceSquared(existing, point) <= 1e-4f))
-                {
-                    continue;
-                }
-
-                mergedPoints.Add(point);
-            }
+            contacts = [sweptContact];
+            return true;
         }
 
-        Vector3[] contactPoints = SelectContactPoints(
-            mergedPoints, deepest.Normal, MaximumManifoldPoints);
-        if (contactPoints.Length == 0)
-            return false;
+        // Разные нормали означают разные физические плоскости контакта.
+        // Не отбрасываем боковые/угловые контакты только потому, что другая группа глубже.
+        var groups = new List<List<BlockContactCandidate>>();
+        foreach (BlockContactCandidate candidate in candidates)
+        {
+            List<BlockContactCandidate>? matchingGroup = groups.FirstOrDefault(group =>
+                Vector3.Dot(group[0].Normal, candidate.Normal) >= 0.94f);
 
-        contact = new CollisionContact(
-            contactPoints,
-            deepest.Normal,
-            maximumPenetration);
-        return true;
+            if (matchingGroup is null)
+                groups.Add([candidate]);
+            else
+                matchingGroup.Add(candidate);
+        }
+
+        var manifolds = new List<CollisionContact>(groups.Count);
+        foreach (List<BlockContactCandidate> group in groups
+                     .OrderByDescending(group => group.Max(candidate => candidate.Penetration)))
+        {
+            BlockContactCandidate deepest = group
+                .OrderByDescending(candidate => candidate.Penetration)
+                .First();
+            var mergedPoints = new List<Vector3>();
+            float maximumPenetration = deepest.Penetration;
+
+            foreach (BlockContactCandidate candidate in group)
+            {
+                maximumPenetration = MathF.Max(maximumPenetration, candidate.Penetration);
+                foreach (Vector3 point in candidate.Points)
+                {
+                    if (mergedPoints.Any(existing =>
+                            Vector3.DistanceSquared(existing, point) <= 1e-4f))
+                    {
+                        continue;
+                    }
+
+                    mergedPoints.Add(point);
+                }
+            }
+
+            Vector3[] contactPoints = SelectContactPoints(
+                mergedPoints, deepest.Normal, MaximumManifoldPoints);
+            if (contactPoints.Length == 0)
+                continue;
+
+            manifolds.Add(new CollisionContact(
+                contactPoints,
+                deepest.Normal,
+                maximumPenetration));
+        }
+
+        contacts = manifolds.ToArray();
+        return contacts.Length > 0;
     }
 
     private bool TryFindSweptContact(
@@ -586,7 +621,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             }
         }
 
-        LastNormalImpulse = normalImpulses.Sum();
+        LastNormalImpulse += normalImpulses.Sum();
 
         // Correct penetration once per manifold, not once per point, so a four-point
         // face contact does not multiply the positional correction by four.
@@ -702,6 +737,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastNarrowphaseTestCount = 0;
         LastResolvedContactCount = 0;
         LastSweptContactCount = 0;
+        LastResolvedManifoldCount = 0;
         LastResolvedManifoldPointCount = 0;
         LastFirstEntityId = 0;
         LastSecondEntityId = 0;

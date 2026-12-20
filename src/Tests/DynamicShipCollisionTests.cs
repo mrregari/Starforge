@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Entities;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Physics;
@@ -108,8 +109,9 @@ public sealed class DynamicShipCollisionTests
     {
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
-        Entity first = CreateShip(entities, content, new Vector3(-2.5f, 0f, 0f));
-        Entity second = CreateShip(entities, content, new Vector3(2.5f, 0f, 0f));
+        // Один блок ядра исключает перекрёстное зацепление крыльев стартовых кораблей.
+        Entity first = CreateCoreShip(entities, content, new Vector3(-0.4f, 0f, 0f));
+        Entity second = CreateCoreShip(entities, content, new Vector3(0.4f, 0f, 0f));
 
         PhysicsComponent firstPhysics = first.GetComponent<PhysicsComponent>();
         PhysicsComponent secondPhysics = second.GetComponent<PhysicsComponent>();
@@ -124,6 +126,7 @@ public sealed class DynamicShipCollisionTests
         systems.Update(entities, 1f / 60f);
 
         Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.Equal(1, collision.LastResolvedManifoldCount);
         Assert.Equal(0f, collision.LastNormalImpulse);
         Assert.Equal(-Vector3.UnitX, firstPhysics.LinearVelocity);
         Assert.Equal(Vector3.UnitX, secondPhysics.LinearVelocity);
@@ -195,6 +198,18 @@ public sealed class DynamicShipCollisionTests
         Assert.InRange(Vector3.Distance(initialMomentum, finalMomentum), 0f, 0.03f);
         Assert.True(firstPhysics.LinearVelocity.X < 3f);
         Assert.True(thirdPhysics.LinearVelocity.X > -3f);
+    }
+
+    private static Entity CreateCoreShip(
+        EntityManager entities,
+        GameContent content,
+        Vector3 position)
+    {
+        Entity ship = entities.Spawn("ship_scout");
+        var structure = new BlockStructure("Collision test ship", 3, 3, 3, content.Blocks);
+        ship.SetComponent(new ShipStructureComponent(structure));
+        ship.GetComponent<TransformComponent>().Position = position;
+        return ship;
     }
 
     private static Entity CreateShip(
