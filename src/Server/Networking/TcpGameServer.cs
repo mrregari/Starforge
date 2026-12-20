@@ -2575,12 +2575,16 @@ public sealed class TcpGameServer(
             }
         }
 
-        BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, bestTargetOwner);
+        int replicatedClients = BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, bestTargetOwner);
+        Block afterDamage = bestStructure.Structure.Grid.GetBlock(damagedHit.X, damagedHit.Y, damagedHit.Z);
+        ushort previousHealth = damagedHit.Block.Health;
+        ushort currentHealth = afterDamage.IsAir ? (ushort)0 : afterDamage.Health;
 
         BlockDefinition? definition = bestStructure.Structure.Registry.Find(damagedHit.Block.Id);
-        message = outcome == DamageOutcome.Destroyed
+        string hitMessage = outcome == DamageOutcome.Destroyed
             ? $"Попадание в корабль #{bestTarget.Id}: уничтожен блок «{definition?.Name ?? "неизвестный блок"}»."
             : $"Попадание в корабль #{bestTarget.Id}: повреждён блок «{definition?.Name ?? "неизвестный блок"}».";
+        message = $"{hitMessage} Прочность {previousHealth} → {currentHealth}; обновление поставлено в очередь {replicatedClients} клиентам.";
         return true;
     }
 
@@ -2824,7 +2828,7 @@ public sealed class TcpGameServer(
     /// кроме владельца: владелец получает свой WorldDelta. Это намеренно надёжный путь для
     /// боевого урона в первой альфе; компактные геометрические deltas остаются для обычной синхронизации.
     /// </summary>
-    private void BroadcastDamagedShipSnapshot(
+    private int BroadcastDamagedShipSnapshot(
         SectorRuntime runtime,
         Entity ship,
         ClientConnection? excludedRecipient)
@@ -2833,7 +2837,7 @@ public sealed class TcpGameServer(
         if (snapshot is null)
         {
             Console.WriteLine($"Не удалось создать боевой snapshot корабля #{ship.Id}: пустая или слишком большая конструкция.");
-            return;
+            return 0;
         }
 
         int queuedRecipients = 0;
@@ -2844,7 +2848,7 @@ public sealed class TcpGameServer(
             if (!runtime.Sectors.TryGetSector(ship.Id, out shipSector))
             {
                 Console.WriteLine($"Боевой snapshot корабля #{ship.Id} не отправлен: сущность отсутствует в SectorManager.");
-                return;
+                return 0;
             }
 
             foreach (ClientConnection recipient in _clients.Values)
@@ -2889,6 +2893,7 @@ public sealed class TcpGameServer(
         Console.WriteLine(
             $"Боевой snapshot корабля #{ship.Id}: сектор={shipSector}, " +
             $"получателей поставлено в очередь={queuedRecipients}, пропущено={skippedRecipients}.");
+        return queuedRecipients;
     }
 
     /// <summary>
