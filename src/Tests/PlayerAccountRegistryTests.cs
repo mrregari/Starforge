@@ -15,7 +15,7 @@ public sealed class PlayerAccountRegistryTests
         try
         {
             PlayerAccount account;
-            using (var registry = new PlayerAccountRegistry(path))
+            var registry = new PlayerAccountRegistry(path);
             {
                 account = registry.Register("Pilot_One", password, playerId);
                 Assert.True(registry.ContainsUserName("pilot_one"));
@@ -28,7 +28,7 @@ public sealed class PlayerAccountRegistryTests
 
             string saved = File.ReadAllText(path);
             Assert.False(saved.Contains(password, StringComparison.Ordinal));
-            using var restarted = new PlayerAccountRegistry(path);
+            var restarted = new PlayerAccountRegistry(path);
             PlayerAccount restored = Assert.IsType<PlayerAccount>(restarted.Authenticate("Pilot_One", password));
             Assert.Equal(account.PlayerId, restored.PlayerId);
             Assert.Equal("Pilot_One", restored.UserName);
@@ -46,7 +46,7 @@ public sealed class PlayerAccountRegistryTests
         string directory = CreateTemporaryDirectory();
         try
         {
-            using var registry = new PlayerAccountRegistry(Path.Combine(directory, "accounts.json"));
+            var registry = new PlayerAccountRegistry(Path.Combine(directory, "accounts.json"));
             Assert.Throws<ArgumentException>(() => registry.Register("ab", "Correct-Horse-Battery!", Guid.NewGuid()));
             Assert.Throws<ArgumentException>(() => registry.Register("pilot", "short", Guid.NewGuid()));
             Assert.Throws<ArgumentException>(() => registry.Register("пилот", "Correct-Horse-Battery!", Guid.NewGuid()));
