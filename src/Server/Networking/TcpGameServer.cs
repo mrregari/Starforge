@@ -64,6 +64,7 @@ public sealed class TcpGameServer(
     private long _simulationUpdateCount;
     private long _entityReplicationPassCount;
     private long _entityDeltaMessageCount;
+    private long _appliedShipInputCount;
     private long _nextClientId;
     private Task? _acceptTask;
     private Task? _autosaveTask;
@@ -81,6 +82,7 @@ public sealed class TcpGameServer(
     public long SimulationUpdateCount => Interlocked.Read(ref _simulationUpdateCount);
     public long EntityReplicationPassCount => Interlocked.Read(ref _entityReplicationPassCount);
     public long EntityDeltaMessageCount => Interlocked.Read(ref _entityDeltaMessageCount);
+    public long AppliedShipInputCount => Interlocked.Read(ref _appliedShipInputCount);
 
     public int ConnectedIdentityCount
     {
@@ -943,6 +945,7 @@ public sealed class TcpGameServer(
                 else if (connection.TryTakeShipInput(out ShipControlState shipInput))
                 {
                     control.SetInput(shipInput);
+                    Interlocked.Increment(ref _appliedShipInputCount);
                 }
             }
 

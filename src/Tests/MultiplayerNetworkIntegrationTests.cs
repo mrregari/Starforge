@@ -176,12 +176,27 @@ public sealed class MultiplayerNetworkIntegrationTests
             Sequence: 1,
             new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f)));
 
-        ServerMessage movement = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.Entities?.Any(entity =>
-                    entity.EntityId == secondEntityId
-                    && entity.Position.Z < initialSecondTransform.Position.Z - 0.001f) == true,
-            NetworkTimeout);
+        ServerMessage movement;
+        try
+        {
+            movement = await first.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.EntityDelta
+                    && message.Entities?.Any(entity =>
+                        entity.EntityId == secondEntityId
+                        && entity.Position.Z < initialSecondTransform.Position.Z - 0.001f) == true,
+                NetworkTimeout);
+        }
+        catch (OperationCanceledException exception)
+        {
+            throw new TimeoutException(
+                "Timed out waiting for the ship to move forward after throttle input. " +
+                $"initialPosition={initialSecondTransform.Position}, clients={server.ConnectedClientCount}, " +
+                $"activeSectors={server.ActiveSectorRuntimeCount}, simulationTicks={server.SimulationUpdateCount}, " +
+                $"replicationPasses={server.EntityReplicationPassCount}, deltas={server.EntityDeltaMessageCount}, " +
+                $"appliedShipInputs={server.AppliedShipInputCount}, " +
+                $"lastSimulationException={server.LastSimulationException}",
+                exception);
+        }
         EntityTransformState movedSecondTransform =
             movement.Entities!.Single(entity => entity.EntityId == secondEntityId);
         Assert.True(movedSecondTransform.Position.Z < initialSecondTransform.Position.Z);
@@ -1131,6 +1146,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         public long SimulationUpdateCount => _server.SimulationUpdateCount;
         public long EntityReplicationPassCount => _server.EntityReplicationPassCount;
         public long EntityDeltaMessageCount => _server.EntityDeltaMessageCount;
+        public long AppliedShipInputCount => _server.AppliedShipInputCount;
 
         public static RunningServer Start(
             string? persistenceDirectory = null,
