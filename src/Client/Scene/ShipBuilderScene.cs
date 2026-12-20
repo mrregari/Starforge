@@ -98,6 +98,8 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<int, (BlockStructure Structure, long Revision, Mesh? Mesh)> _adaptiveMeshCache = [];
     private readonly Dictionary<int, Mesh> _convexMeshCache = [];
     private ShipControlState? _lastSentShipInput;
+    private readonly ShipAimController _shipAimController = new();
+    private bool _wasGameplayActive;
     private ClientGameMode? _pendingModeChange;
     private bool _pendingHomeReturn;
 
@@ -193,8 +195,9 @@ public sealed class ShipBuilderScene
         Drone = new BlockStructure("Дрон", 9, 3, 5, registry);
         _builderCamera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
         _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
-        _gameplayCamera = new FreeCamera { Pitch = -0.12f, MouseSensitivity = 0.0025f };
-        _gameplayCamera.BeginOrbit(Ship.Transform.Position, 18f);
+        // Игровая камера находится выше и позади корабля, а смотрит немного вперёд и выше корпуса.
+        _gameplayCamera = new FreeCamera { Pitch = -0.22f, MouseSensitivity = 0.0025f, FollowResponsiveness = 7f };
+        _gameplayCamera.BeginOrbit(Ship.Transform.Position, 27f);
         Camera = _builderCamera;
         Mode = ClientGameMode.Builder;
         SelectedBlock = registry.Buildable[0];
@@ -210,7 +213,8 @@ public sealed class ShipBuilderScene
         PrintStats();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
-        Console.WriteLine("F2 — переключить управление кораблём: Mouse Steering / Keyboard Steering.");
+        Console.WriteLine("Полёт: мышь — направление носа; WASD — движение; X/Z — крен.");
+        Console.WriteLine("Маневровые двигатели и тяга распределяются автоматически.");
         Console.WriteLine("F3 открывает тестовую арену; из другого сектора F3 сначала вернёт корабль домой.");
         Console.WriteLine("Обычные переходы между секторами временно отключены.");
         Console.WriteLine("Строительство: курсор свободен; ПКМ + мышь — вращение камеры, колесо — приближение, СКМ — выбор блока.");
@@ -219,7 +223,7 @@ public sealed class ShipBuilderScene
         Console.WriteLine("Legacy-grid использует шаг перемещения 1 ячейка и поворот 90°; OBB — метрический и угловой snap.");
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
-            Console.WriteLine("Полёт: Mouse Steering — мышь вращает корабль, ПКМ — свободный обзор; W/S — тяга, A/D — боковое движение, Q/E — крен. F2 переключает Keyboard Steering.");
+            Console.WriteLine("Схема полёта: мышь задаёт курс, WASD перемещает корабль, X/Z вращает корпус. Двигатели работают автоматически.");
     }
 
     public BlockStructure Ship { get; private set; }
@@ -229,8 +233,6 @@ public sealed class ShipBuilderScene
 
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
-
-    public ShipSteeringMode SteeringMode { get; private set; } = ShipSteeringMode.Mouse;
 
     public FreeCamera Camera { get; private set; }
 
@@ -579,16 +581,6 @@ public sealed class ShipBuilderScene
         if (toggleMode && !uiWantsKeyboard)
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
 
-        bool toggleSteeringMode = input.ConsumeToggleSteeringMode();
-        if (toggleSteeringMode && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
-        {
-            SteeringMode = SteeringMode == ShipSteeringMode.Mouse
-                ? ShipSteeringMode.Keyboard
-                : ShipSteeringMode.Mouse;
-            input.ResetCursorDelta();
-            Console.WriteLine($"Управление кораблём: {SteeringMode}.");
-        }
-
         if (input.ConsumeToggleDebugArena() && !uiWantsKeyboard && Mode == ClientGameMode.Gameplay)
         {
             if (DebugArenaAvailable)
@@ -633,9 +625,28 @@ public sealed class ShipBuilderScene
 
         UpdateDebugTelemetry(deltaSeconds);
 
-        ShipControlState shipInput = Mode == ClientGameMode.Gameplay
-            ? input.GetShipControlState(SteeringMode, deltaSeconds)
-            : ShipControlState.Neutral;
+        ShipControlState shipInput = ShipControlState.Neutral;
+        if (Mode == ClientGameMode.Gameplay)
+        {
+            // При входе в полёт начинаем с текущего курса, чтобы корабль не пытался
+            // развернуться к старому направлению мыши из предыдущего сеанса.
+            if (!_wasGameplayActive)
+            {
+                _shipAimController.Reset(Ship.Transform.Rotation);
+                input.ResetCursorDelta();
+            }
+
+            var (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+            (float aimPitch, float aimYaw) = _shipAimController.Update(
+                Ship.Transform.Rotation,
+                mouseDeltaX,
+                mouseDeltaY,
+                deltaSeconds);
+
+            ShipControlState movementInput = input.GetShipControlState();
+            shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
+        }
+        _wasGameplayActive = Mode == ClientGameMode.Gameplay;
         if (_networkClient is not null && _lastSentShipInput != shipInput
             && _networkClient.SendShipInput(shipInput))
         {
@@ -659,32 +670,19 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
-            Camera.SetOrbitTarget(Ship.Transform.Position);
 
-            if (SteeringMode == ShipSteeringMode.Mouse)
-            {
-                if (input.IsRightMouseDown)
-                {
-                    // ПКМ временно переводит мышь в режим свободного обзора.
-                    var (mouseX, mouseY) = input.ConsumeOrbitDelta();
-                    Camera.Rotate(mouseX, mouseY);
-                }
-                else
-                {
-                    // Мягкое следование: поворот корабля не перетягивает камеру мгновенно.
-                    // После отпускания ПКМ камера плавно возвращается к направлению носа.
-                    Vector3 forward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
-                    float targetYaw = MathF.Atan2(forward.X, -forward.Z);
-                    float targetPitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
-                    Camera.FollowOrientation(targetYaw, targetPitch, deltaSeconds);
-                }
-            }
-            else
-            {
-                var (mouseX, mouseY) = input.ConsumeLookDelta();
-                Camera.Rotate(mouseX, mouseY);
-            }
+            // Точка фокуса вынесена вперёд и немного вверх: корабль остаётся
+            // в нижней части кадра, а игрок лучше видит пространство перед носом.
+            Vector3 forward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
+            float targetYaw = MathF.Atan2(forward.X, -forward.Z);
+            float shipPitch = MathF.Asin(Math.Clamp(forward.Y, -1f, 1f));
+            Camera.FollowOrientation(targetYaw, shipPitch - 0.18f, deltaSeconds);
+            Vector3 cameraLookTarget = Ship.Transform.Position
+                + forward * 13f
+                + Vector3.UnitY * 2.5f;
+            Camera.SetOrbitTarget(cameraLookTarget);
 
+            // ПКМ больше не переключает управление: все движения мыши меняют курс.
             Camera.Zoom(input.ConsumeZoomDelta());
         }
 
