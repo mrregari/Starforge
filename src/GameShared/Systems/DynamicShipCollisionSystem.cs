@@ -12,8 +12,10 @@ namespace GameShared.Systems;
 /// Broadphase использует границы конструкций и OBB отдельных блоков, narrowphase —
 /// фактические convex hull блоков. Реакция учитывает массу, COM и полный тензор инерции.
 /// </summary>
-public sealed class DynamicShipCollisionSystem : IEntitySystem
+public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext = null) : IEntitySystem
 {
+    private readonly PhysicsStepContext? _stepContext = stepContext;
+
     private const float Restitution = 0.08f;
     private const float Friction = 0.24f;
     private const float PositionSlop = 0.005f;
@@ -24,6 +26,7 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
     public int LastBroadphasePairCount { get; private set; }
     public int LastNarrowphaseTestCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
+    public int LastSweptContactCount { get; private set; }
     public long LastFirstEntityId { get; private set; }
     public long LastSecondEntityId { get; private set; }
     public Vector3 LastContactPoint { get; private set; }
@@ -53,14 +56,22 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
             for (int secondIndex = firstIndex + 1; secondIndex < bodies.Count; secondIndex++)
             {
                 CollisionBody second = bodies[secondIndex];
-                if (!first.Bounds.Overlaps(second.Bounds))
+                if (!first.SweptBounds.Overlaps(second.SweptBounds))
                     continue;
 
                 LastBroadphasePairCount++;
                 if (!TryFindContact(first, second, out CollisionContact contact))
                     continue;
 
-                ResolveContact(first, second, contact);
+                if (contact.IsSwept)
+                {
+                    ResolveSweptContact(first, second, contact, deltaSeconds);
+                    LastSweptContactCount++;
+                }
+                else
+                {
+                    ResolveContact(first, second, contact);
+                }
                 // Контакт мог сдвинуть оба корабля. Обновляем их broadphase перед
                 // следующей парой, иначе третье тело увидело бы старые границы.
                 first.Refresh();
@@ -97,6 +108,11 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
                 continue;
 
             physics.SetMass(actualMass);
+            PhysicsStepPose startPose = default;
+            bool hasStepHistory = _stepContext is not null
+                && _stepContext.TryGetStartPose(entity.Id, out startPose);
+            Vector3 startPosition = hasStepHistory ? startPose.Position : transform.Position;
+            Quaternion startRotation = hasStepHistory ? startPose.Rotation : transform.Rotation;
             var localColliders = new List<LocalBlockCollider>();
 
             foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
@@ -125,7 +141,10 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
                 structure,
                 actualMass,
                 structure.Stats.InertiaTensor,
-                localColliders.ToArray());
+                localColliders.ToArray(),
+                hasStepHistory,
+                startPosition,
+                startRotation);
             body.Refresh();
             result.Add(body);
         }
@@ -182,7 +201,151 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
             found = true;
         }
 
+        return found || TryFindSweptContact(first, second, out contact);
+    }
+
+    private bool TryFindSweptContact(
+        CollisionBody first,
+        CollisionBody second,
+        out CollisionContact contact)
+    {
+        contact = default;
+        if (!first.HasStepHistory || !second.HasStepHistory
+            || HasRotated(first.StartRotation, first.Transform.Rotation)
+            || HasRotated(second.StartRotation, second.Transform.Rotation))
+        {
+            return false;
+        }
+
+        Vector3 firstDisplacement = first.Transform.Position - first.StartPosition;
+        Vector3 secondDisplacement = second.Transform.Position - second.StartPosition;
+        Vector3 relativeDisplacement = firstDisplacement - secondDisplacement;
+        float relativeLengthSquared = relativeDisplacement.LengthSquared();
+        if (!float.IsFinite(relativeLengthSquared) || relativeLengthSquared <= 1e-10f)
+            return false;
+
+        float earliestTime = float.PositiveInfinity;
+        bool found = false;
+        foreach (LocalBlockCollider firstBlock in first.LocalBlocks)
+        foreach (LocalBlockCollider secondBlock in second.LocalBlocks)
+        {
+            BlockInstanceGeometry firstStartGeometry = ToWorldGeometry(
+                first.StartPosition, first.StartRotation, firstBlock.Geometry);
+            BlockInstanceGeometry secondStartGeometry = ToWorldGeometry(
+                second.StartPosition, second.StartRotation, secondBlock.Geometry);
+            OrientedBox3 firstStartBounds = ToBroadphaseBox(firstStartGeometry);
+            OrientedBox3 secondStartBounds = ToBroadphaseBox(secondStartGeometry);
+
+            if (!StaticBoxCollisionSolver.TrySweep(
+                    firstStartBounds, relativeDisplacement, secondStartBounds,
+                    out _, out _))
+            {
+                continue;
+            }
+
+            LastNarrowphaseTestCount++;
+            // Начальное пересечение — задача дискретного solver предыдущего/текущего шага,
+            // а не новый swept impact при расхождении тел.
+            if (ConvexBlockCollision.TryGetOverlap(
+                    firstBlock.Shape, firstStartGeometry,
+                    secondBlock.Shape, secondStartGeometry,
+                    out _, out _))
+            {
+                continue;
+            }
+
+            if (!ConvexBlockCollision.TrySweep(
+                    firstBlock.Shape,
+                    firstStartGeometry,
+                    relativeDisplacement,
+                    secondBlock.Shape,
+                    secondStartGeometry,
+                    out float timeOfImpact,
+                    out Vector3 normal))
+            {
+                continue;
+            }
+
+            if (timeOfImpact >= earliestTime)
+                continue;
+
+            BlockInstanceGeometry firstImpactGeometry = TranslateGeometry(
+                firstStartGeometry, firstDisplacement * timeOfImpact);
+            BlockInstanceGeometry secondImpactGeometry = TranslateGeometry(
+                secondStartGeometry, secondDisplacement * timeOfImpact);
+            Vector3 firstSurface = GetSupportFeatureCenter(
+                firstBlock.Shape, firstImpactGeometry, -normal);
+            Vector3 secondSurface = GetSupportFeatureCenter(
+                secondBlock.Shape, secondImpactGeometry, normal);
+
+            earliestTime = timeOfImpact;
+            contact = new CollisionContact(
+                (firstSurface + secondSurface) * 0.5f,
+                normal,
+                0f,
+                IsSwept: true,
+                TimeOfImpact: timeOfImpact);
+            found = true;
+        }
+
         return found;
+    }
+
+    private static bool HasRotated(Quaternion start, Quaternion end)
+    {
+        float dot = Math.Clamp(MathF.Abs(Quaternion.Dot(start, end)), 0f, 1f);
+        float angle = 2f * MathF.Acos(dot);
+        return !float.IsFinite(angle) || angle > 1e-4f;
+    }
+
+    private static void ResolveSweptContact(
+        CollisionBody first,
+        CollisionBody second,
+        CollisionContact contact,
+        float deltaSeconds)
+    {
+        Vector3 firstDisplacement = first.Transform.Position - first.StartPosition;
+        Vector3 secondDisplacement = second.Transform.Position - second.StartPosition;
+        float timeOfImpact = Math.Clamp(contact.TimeOfImpact, 0f, 1f);
+
+        first.Transform.Position = first.StartPosition + firstDisplacement * timeOfImpact;
+        second.Transform.Position = second.StartPosition + secondDisplacement * timeOfImpact;
+        first.Transform.Rotation = first.StartRotation;
+        second.Transform.Rotation = second.StartRotation;
+
+        ResolveContact(first, second, contact with { Penetration = 0f });
+
+        float remainingSeconds = deltaSeconds * (1f - timeOfImpact);
+        if (remainingSeconds <= 1e-6f)
+            return;
+
+        first.Transform.Position += first.Physics.LinearVelocity * remainingSeconds;
+        second.Transform.Position += second.Physics.LinearVelocity * remainingSeconds;
+        first.Transform.Rotation = ApplyAngularDisplacement(
+            first.Transform.Rotation, first.Physics.AngularVelocity * remainingSeconds);
+        second.Transform.Rotation = ApplyAngularDisplacement(
+            second.Transform.Rotation, second.Physics.AngularVelocity * remainingSeconds);
+    }
+
+    private static BlockInstanceGeometry TranslateGeometry(
+        BlockInstanceGeometry geometry,
+        Vector3 displacement) =>
+        new(geometry.Center + displacement, geometry.Dimensions, geometry.Orientation);
+
+    private static OrientedBox3 ToBroadphaseBox(BlockInstanceGeometry geometry) =>
+        new(geometry.Center, geometry.Dimensions.Value * 0.5f, geometry.Orientation);
+
+    private static Quaternion ApplyAngularDisplacement(
+        Quaternion orientation,
+        Vector3 angularDisplacement)
+    {
+        float angle = angularDisplacement.Length();
+        if (!float.IsFinite(angle) || angle <= 1e-8f)
+            return orientation;
+
+        Quaternion delta = Quaternion.CreateFromAxisAngle(
+            angularDisplacement / angle, angle);
+        return Quaternion.Normalize(Quaternion.Concatenate(orientation, delta));
     }
 
     private void ResolveContact(
@@ -350,12 +513,18 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
 
     private static BlockInstanceGeometry ToWorldGeometry(
         TransformComponent transform,
+        BlockInstanceGeometry localGeometry) =>
+        ToWorldGeometry(transform.Position, transform.Rotation, localGeometry);
+
+    private static BlockInstanceGeometry ToWorldGeometry(
+        Vector3 position,
+        Quaternion rotation,
         BlockInstanceGeometry localGeometry)
     {
-        Vector3 center = transform.Position
-            + Vector3.Transform(localGeometry.Center, transform.Rotation);
+        Vector3 center = position
+            + Vector3.Transform(localGeometry.Center, rotation);
         Quaternion orientation = Quaternion.Normalize(
-            Quaternion.Multiply(transform.Rotation, localGeometry.Orientation));
+            Quaternion.Multiply(rotation, localGeometry.Orientation));
         return new BlockInstanceGeometry(center, localGeometry.Dimensions, orientation);
     }
 
@@ -365,6 +534,7 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
         LastBroadphasePairCount = 0;
         LastNarrowphaseTestCount = 0;
         LastResolvedContactCount = 0;
+        LastSweptContactCount = 0;
         LastFirstEntityId = 0;
         LastSecondEntityId = 0;
         LastContactPoint = Vector3.Zero;
@@ -373,36 +543,59 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
         LastNormalImpulse = 0f;
     }
 
-    private sealed class CollisionBody(
-        Entity entity,
-        TransformComponent transform,
-        PhysicsComponent physics,
-        BlockStructure structure,
-        float mass,
-        StructureInertiaTensor inertia,
-        LocalBlockCollider[] localBlocks)
+    private sealed class CollisionBody
     {
-        public Entity Entity { get; } = entity;
-        public TransformComponent Transform { get; } = transform;
-        public PhysicsComponent Physics { get; } = physics;
-        public BlockStructure Structure { get; } = structure;
-        public float Mass { get; } = mass;
-        public StructureInertiaTensor Inertia { get; } = inertia;
+        public CollisionBody(
+            Entity entity,
+            TransformComponent transform,
+            PhysicsComponent physics,
+            BlockStructure structure,
+            float mass,
+            StructureInertiaTensor inertia,
+            LocalBlockCollider[] localBlocks,
+            bool hasStepHistory,
+            Vector3 startPosition,
+            Quaternion startRotation)
+        {
+            Entity = entity;
+            Transform = transform;
+            Physics = physics;
+            Structure = structure;
+            Mass = mass;
+            Inertia = inertia;
+            LocalBlocks = localBlocks;
+            HasStepHistory = hasStepHistory;
+            StartPosition = startPosition;
+            StartRotation = startRotation;
+            StartBounds = hasStepHistory
+                ? BuildBounds(localBlocks, startPosition, startRotation)
+                : WorldBounds.Empty;
+        }
+
+        public Entity Entity { get; }
+        public TransformComponent Transform { get; }
+        public PhysicsComponent Physics { get; }
+        public BlockStructure Structure { get; }
+        public float Mass { get; }
+        public StructureInertiaTensor Inertia { get; }
+        public LocalBlockCollider[] LocalBlocks { get; }
+        public bool HasStepHistory { get; }
+        public Vector3 StartPosition { get; }
+        public Quaternion StartRotation { get; }
+        public WorldBounds StartBounds { get; }
         public BlockCollider[] Blocks { get; private set; } = [];
         public WorldBounds Bounds { get; private set; } = WorldBounds.Empty;
+        public WorldBounds SweptBounds => HasStepHistory ? Bounds.Union(StartBounds) : Bounds;
 
         public void Refresh()
         {
-            var worldBlocks = new BlockCollider[localBlocks.Length];
+            var worldBlocks = new BlockCollider[LocalBlocks.Length];
             WorldBounds bounds = WorldBounds.Empty;
-            for (int index = 0; index < localBlocks.Length; index++)
+            for (int index = 0; index < LocalBlocks.Length; index++)
             {
-                LocalBlockCollider local = localBlocks[index];
+                LocalBlockCollider local = LocalBlocks[index];
                 BlockInstanceGeometry worldGeometry = ToWorldGeometry(Transform, local.Geometry);
-                var broadphase = new OrientedBox3(
-                    worldGeometry.Center,
-                    worldGeometry.Dimensions.Value * 0.5f,
-                    worldGeometry.Orientation);
+                OrientedBox3 broadphase = ToBroadphaseBox(worldGeometry);
                 worldBlocks[index] = new BlockCollider(
                     local.Shape, worldGeometry, broadphase);
                 bounds = bounds.Include(broadphase);
@@ -410,6 +603,21 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
 
             Blocks = worldBlocks;
             Bounds = bounds;
+        }
+
+        private static WorldBounds BuildBounds(
+            LocalBlockCollider[] blocks,
+            Vector3 position,
+            Quaternion rotation)
+        {
+            WorldBounds bounds = WorldBounds.Empty;
+            foreach (LocalBlockCollider block in blocks)
+            {
+                BlockInstanceGeometry geometry = ToWorldGeometry(position, rotation, block.Geometry);
+                bounds = bounds.Include(ToBroadphaseBox(geometry));
+            }
+
+            return bounds;
         }
     }
 
@@ -425,7 +633,9 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
     private readonly record struct CollisionContact(
         Vector3 Point,
         Vector3 Normal,
-        float Penetration);
+        float Penetration,
+        bool IsSwept = false,
+        float TimeOfImpact = 0f);
 
     private readonly record struct WorldBounds(
         Vector3 Minimum,
@@ -450,6 +660,19 @@ public sealed class DynamicShipCollisionSystem : IEntitySystem
             return new WorldBounds(
                 Vector3.Min(Minimum, minimum),
                 Vector3.Max(Maximum, maximum),
+                true);
+        }
+
+        public WorldBounds Union(WorldBounds other)
+        {
+            if (!IsValid)
+                return other;
+            if (!other.IsValid)
+                return this;
+
+            return new WorldBounds(
+                Vector3.Min(Minimum, other.Minimum),
+                Vector3.Max(Maximum, other.Maximum),
                 true);
         }
 
