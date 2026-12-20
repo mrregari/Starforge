@@ -109,6 +109,22 @@ public sealed class ShipControlSystem : IEntitySystem
                     input.Roll * maneuveringStats.ControlAngularAcceleration.Z);
 
                 StructureInertiaTensor inertia = shipStructure.Structure.Stats.InertiaTensor;
+                Vector3 localAngularVelocity = Vector3.Transform(
+                    physics.AngularVelocity,
+                    Quaternion.Inverse(transform.Rotation));
+
+                // Размерный автопилот не отменяет физику свободного вращения:
+                // учитываем гироскопическую прецессию даже без внешнего момента.
+                if (inertia.TryMultiply(localAngularVelocity, out Vector3 angularMomentum))
+                {
+                    Vector3 gyroscopicTorque = Vector3.Cross(localAngularVelocity, angularMomentum);
+                    if (inertia.TrySolve(-gyroscopicTorque, out Vector3 gyroscopicAcceleration))
+                        localAngularAcceleration += gyroscopicAcceleration;
+                }
+
+                // Силы и моменты реальных двигателей сохраняются, но их влияние ограничено.
+                // Это не позволяет неудачному плечу сопла полностью лишить корабль управляемости
+                // или раскрутить его сильнее размерного контура.
                 if (inertia.TrySolve(thrustWrench.Torque, out Vector3 actuatorAngularAcceleration))
                 {
                     Vector3 actuatorLimit = maneuveringStats.ControlAngularAcceleration
