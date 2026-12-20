@@ -113,13 +113,12 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 if (TryFindPenetration(transform, structure,
                         out CollisionCandidate overlap))
                 {
-                    Vector3 contactPoint = GetContactPoint(
-                        transform, overlap, out Vector3 shipSurfacePoint);
+                    Vector3 contactPoint = GetContactPoint(transform, overlap);
                     float closingSpeed = ResolveImpact(
                         transform, physics, structure, contactPoint, overlap.Normal);
 
                     RecordImpactDamage(
-                        transform, physics, structure, contactPoint, shipSurfacePoint, closingSpeed, overlap);
+                        transform, physics, structure, contactPoint, closingSpeed, overlap);
                     transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
                     continue;
                 }
@@ -139,13 +138,12 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 float timeOfImpact = Math.Clamp(impact.TimeOfImpact, 0f, 1f);
                 transform.Position += displacement * timeOfImpact;
 
-                Vector3 impactPoint = GetContactPoint(
-                    transform, impact, out Vector3 impactShipSurfacePoint);
+                Vector3 impactPoint = GetContactPoint(transform, impact);
                 float impactClosingSpeed = ResolveImpact(
                     transform, physics, structure, impactPoint, impact.Normal);
 
                 RecordImpactDamage(
-                    transform, physics, structure, impactPoint, impactShipSurfacePoint, impactClosingSpeed, impact);
+                    transform, physics, structure, impactPoint, impactClosingSpeed, impact);
                 transform.Position += impact.Normal * SkinWidth;
 
                 remainingTime *= 1f - timeOfImpact;
@@ -313,12 +311,11 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private static Vector3 GetContactPoint(
         TransformComponent transform,
-        CollisionCandidate contact,
-        out Vector3 shipSurfacePoint)
+        CollisionCandidate contact)
     {
         BlockInstanceGeometry shipGeometry = ToWorldGeometry(
             transform, contact.Block.Geometry);
-        shipSurfacePoint = GetSupportFeatureCenter(
+        Vector3 shipSurfacePoint = GetSupportFeatureCenter(
             contact.Definition.ShapeGeometry, shipGeometry, -contact.Normal);
         Vector3 obstacleSurfacePoint = GetSupportFeatureCenter(
             contact.Obstacle.Shape, contact.Obstacle.Geometry, contact.Normal);
@@ -432,7 +429,6 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         PhysicsComponent physics,
         BlockStructure structure,
         Vector3 worldContactPoint,
-        Vector3 shipSurfacePoint,
         float closingSpeed,
         CollisionCandidate contact)
     {
@@ -444,10 +440,12 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         LastImpactContactVelocity = physics.LinearVelocity
             + Vector3.Cross(physics.AngularVelocity, worldContactPoint - worldCenterOfMass);
 
-        Vector3 inwardHitPoint = shipSurfacePoint + Vector3.Normalize(contact.Normal) * 0.01f;
-        Vector3 localHitPoint = Vector3.Transform(
-            inwardHitPoint - transform.Position,
-            Quaternion.Inverse(transform.Rotation));
+        // Hit point проходит через ту же локальную геометрию, что и BlockStructure.DamageSpatialBlock.
+        // Так мы не теряем точность на преобразовании world -> structure -> block для rotated instances.
+        Vector3 localNormal = Vector3.Normalize(Vector3.Transform(
+            contact.Normal, Quaternion.Inverse(transform.Rotation)));
+        Vector3 localHitPoint = contact.Definition.ShapeGeometry.GetSupportPoint(
+            contact.Block.Geometry, -localNormal) + localNormal * 0.005f;
         LastImpactDamageHitPoint = localHitPoint;
         LastImpactTargetContainsHitPoint = contact.Definition.ShapeGeometry.ContainsPoint(
             contact.Block.Geometry, localHitPoint, tolerance: 0.025f);
