@@ -111,6 +111,92 @@ public sealed class DynamicShipCollisionTests
     }
 
     [Fact]
+    public void DynamicCollision_FourShipContactIslandIsStableAcrossEntityCreationOrders()
+    {
+        FourShipSimulationResult forward = SimulateFourShipContactIsland(reverseCreationOrder: false);
+        FourShipSimulationResult reverse = SimulateFourShipContactIsland(reverseCreationOrder: true);
+
+        Assert.Equal(4, forward.BodyCount);
+        Assert.Equal(3, forward.BroadphasePairCount);
+        Assert.Equal(3, forward.ResolvedContactCount);
+        Assert.Equal(forward.BodyCount, reverse.BodyCount);
+        Assert.Equal(forward.BroadphasePairCount, reverse.BroadphasePairCount);
+        Assert.Equal(forward.ResolvedContactCount, reverse.ResolvedContactCount);
+        Assert.InRange(Vector3.Distance(forward.InitialMomentum, forward.FinalMomentum), 0f, 0.05f);
+        Assert.InRange(Vector3.Distance(reverse.InitialMomentum, reverse.FinalMomentum), 0f, 0.05f);
+
+        // Compare by physical position, not entity ID. Reversing spawn order must
+        // not change the result of the same four-body contact island.
+        for (int index = 0; index < forward.FinalVelocities.Length; index++)
+        {
+            Assert.InRange(
+                Vector3.Distance(forward.FinalVelocities[index], reverse.FinalVelocities[index]),
+                0f,
+                1e-4f);
+        }
+    }
+
+    private static FourShipSimulationResult SimulateFourShipContactIsland(bool reverseCreationOrder)
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Vector3[] positions =
+        [
+            new Vector3(-10.2f, 0f, 0f),
+            new Vector3(-3.4f, 0f, 0f),
+            new Vector3(3.4f, 0f, 0f),
+            new Vector3(10.2f, 0f, 0f)
+        ];
+        Vector3[] velocities =
+        [
+            new Vector3(4f, 0f, 0f),
+            new Vector3(1f, 0f, 0f),
+            new Vector3(-1f, 0f, 0f),
+            new Vector3(-2f, 0f, 0f)
+        ];
+        Entity[] ships = new Entity[positions.Length];
+
+        IEnumerable<int> creationOrder = Enumerable.Range(0, positions.Length);
+        if (reverseCreationOrder)
+            creationOrder = creationOrder.Reverse();
+
+        foreach (int index in creationOrder)
+            ships[index] = CreateShip(entities, content, positions[index]);
+
+        PhysicsComponent[] physics = ships
+            .Select(ship => ship.GetComponent<PhysicsComponent>())
+            .ToArray();
+        float[] masses = ships
+            .Select(ship => ship.GetComponent<ShipStructureComponent>().Structure.Stats.TotalMass)
+            .ToArray();
+
+        Vector3 initialMomentum = Vector3.Zero;
+        for (int index = 0; index < physics.Length; index++)
+        {
+            physics[index].LinearVelocity = velocities[index];
+            initialMomentum += velocities[index] * masses[index];
+        }
+
+        var collision = new DynamicShipCollisionSystem();
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collision);
+        systems.Update(entities, 1f / 60f);
+
+        Vector3 finalMomentum = Vector3.Zero;
+        for (int index = 0; index < physics.Length; index++)
+            finalMomentum += physics[index].LinearVelocity * physics[index].Mass;
+
+        return new FourShipSimulationResult(
+            collision.LastBodyCount,
+            collision.LastBroadphasePairCount,
+            collision.LastResolvedContactCount,
+            physics.Select(body => body.LinearVelocity).ToArray(),
+            initialMomentum,
+            finalMomentum);
+    }
+
+    [Fact]
     public void DynamicCollision_TranslationalCcdStopsShipsThatCrossWithinOneTick()
     {
         GameContent content = ContentLoader.Load();
@@ -193,6 +279,14 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(0, collision.LastNarrowphaseTestCount);
         Assert.Equal(0, collision.LastResolvedContactCount);
     }
+
+    private readonly record struct FourShipSimulationResult(
+        int BodyCount,
+        int BroadphasePairCount,
+        int ResolvedContactCount,
+        Vector3[] FinalVelocities,
+        Vector3 InitialMomentum,
+        Vector3 FinalMomentum);
 
     private static Entity CreateShip(
         EntityManager entities,
