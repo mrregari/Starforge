@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Starforge.Tests;
 
-public sealed class ShipAimControllerTests
+public sealed class ShipAimControllerBehaviorTests
 {
     [Fact]
     public void MouseMovementChangesCameraAimTarget()
