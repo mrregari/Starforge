@@ -124,6 +124,8 @@ public sealed class DynamicShipCollisionTests
         systems.Update(entities, 1f / 60f);
 
         Assert.Equal(1, collision.LastResolvedContactCount);
+        Assert.True(collision.LastResolvedManifoldCount >= 2,
+            $"Expected independent contact manifolds, got {collision.LastResolvedManifoldCount}.");
         Assert.Equal(0f, collision.LastNormalImpulse);
         Assert.Equal(-Vector3.UnitX, firstPhysics.LinearVelocity);
         Assert.Equal(Vector3.UnitX, secondPhysics.LinearVelocity);
