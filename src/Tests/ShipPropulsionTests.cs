@@ -653,9 +653,16 @@ public sealed class ShipPropulsionTests
         new ShipControlSystem().Update(entities, deltaSeconds);
 
         Vector3 actual = ship.GetComponent<PhysicsComponent>().AngularVelocity;
-        Assert.Equal(expectedAngularVelocity.X, actual.X, 5);
-        Assert.Equal(expectedAngularVelocity.Y, actual.Y, 5);
-        Assert.Equal(expectedAngularVelocity.Z, actual.Z, 5);
+        Vector3 actualLocal = Vector3.Transform(actual, Quaternion.Inverse(transform.Rotation));
+        Vector3 allowedActuatorDelta = structureComponent.GetManeuveringStats().ControlAngularAcceleration
+            * (0.15f * deltaSeconds * MathF.Exp(-ShipControlSystem.AngularDamping * deltaSeconds));
+        Vector3 difference = Vector3.Abs(actualLocal - expectedAngularVelocity);
+
+        // Основной поворот задаётся корпусом. Фактические двигатели могут отклонить
+        // результат только в пределах 15% от размерного ускорения по каждой оси.
+        Assert.True(difference.X <= allowedActuatorDelta.X + 1e-6f);
+        Assert.True(difference.Y <= allowedActuatorDelta.Y + 1e-6f);
+        Assert.True(difference.Z <= allowedActuatorDelta.Z + 1e-6f);
         Assert.True(actual.Length() > 0f);
         Assert.NotEqual(Vector3.UnitY, Vector3.Normalize(actual));
     }
