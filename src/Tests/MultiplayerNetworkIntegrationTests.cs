@@ -173,7 +173,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             OriginZ: 0f,
             DirectionX: -1f,
             DirectionY: 0f,
-            DirectionZ: 0.3f,
+            DirectionZ: 0f,
             BlockId: 0));
 
         ServerMessage shotResult = await first.ReadUntilAsync(
