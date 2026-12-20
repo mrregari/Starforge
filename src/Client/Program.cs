@@ -1,5 +1,5 @@
 using System.Text.Json;
-﻿// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
+// Клиент Starforge: Vulkan-рендер стройки корабля (блоки корабля, составной объект, свободная камера).
 // Инициализация Vulkan, swapchain, шейдеры и цикл кадра построены по BRUTAL/samples/Demo/DemoVulkan.cs.
 // Логика мира и камеры лежит в Engine и Scene/ShipBuilderScene.cs, ввод в Input/InputState.cs.
 // Окно можно менять по размеру; swapchain и зависимые ресурсы пересоздаются при изменении framebuffer.

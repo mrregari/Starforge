@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Authentication;
 using System.Text.Json;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
+using GameShared.Networking;
 
 namespace Starforge.Client;
 
@@ -18,6 +20,7 @@ public static class LoginMenuUi
     private static readonly ImInputString Host = new(256, "127.0.0.1"u8);
     private static readonly ImInputString AccountName = new(128, ""u8);
     private static readonly ImInputString AccountPassword = new(512, ""u8);
+    private static readonly ImInputString ServerFingerprint = new(192, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
     private static readonly Dictionary<Guid, Process> RunningInstances = [];
 
@@ -27,6 +30,8 @@ public static class LoginMenuUi
     private static readonly byte[] AccountNameHint = "Например, pilot_01\0"u8.ToArray();
     private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
+    private static readonly byte[] FingerprintLabel = "TLS SHA-256 ОТПЕЧАТОК (ПРИ ПЕРВОМ ВХОДЕ/СМЕНЕ)\0"u8.ToArray();
+    private static readonly byte[] FingerprintHint = "Вставьте отпечаток из консоли сервера\0"u8.ToArray();
     private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
@@ -64,8 +69,10 @@ public static class LoginMenuUi
             ImGui.Text("УЧЁТНАЯ ЗАПИСЬ СЕРВЕРА"u8);
             DrawInput(AccountNameLabel, AccountNameHint, AccountName);
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
+            DrawInput(FingerprintLabel, FingerprintHint, ServerFingerprint);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
             ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт.");
+            ImGui.TextWrapped("Для локального self-signed TLS при первом подключении или смене сертификата вставьте отпечаток SHA-256 из консоли сервера. Для публичного сертификата оставьте поле пустым.");
 
             ImGui.Separator();
             ImGui.Text($"ЛОКАЛЬНЫЕ ПРОФИЛИ ({Profiles.GetProfiles().Count})");
@@ -233,6 +240,20 @@ public static class LoginMenuUi
             throw new InvalidOperationException("Введите пароль учётной записи.");
         if (_registerAccount && (accountPassword.Length is < 10 or > 128))
             throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
+
+        string suppliedFingerprint = ServerFingerprint.ToString().Trim();
+        if (suppliedFingerprint.Length > 0)
+        {
+            try
+            {
+                _ = new ServerCertificatePinStore().TrustFromTrustedChannel(host, _port, suppliedFingerprint);
+                ServerFingerprint.SetValue(string.Empty.AsSpan());
+            }
+            catch (Exception exception) when (exception is AuthenticationException or ArgumentException or IOException)
+            {
+                throw new InvalidOperationException($"TLS-отпечаток не принят: {exception.Message}");
+            }
+        }
 
         if (_port is < 1 or > 65535)
             throw new InvalidOperationException("Порт должен быть от 1 до 65535.");
