@@ -372,11 +372,6 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             second.Transform.Rotation, second.Physics.AngularVelocity * remainingSeconds);
     }
 
-    private static BlockInstanceGeometry TranslateGeometry(
-        BlockInstanceGeometry geometry,
-        Vector3 displacement) =>
-        new(geometry.Center + displacement, geometry.Dimensions, geometry.Orientation);
-
     private static OrientedBox3 ToBroadphaseBox(BlockInstanceGeometry geometry) =>
         new(geometry.Center, geometry.Dimensions.Value * 0.5f, geometry.Orientation);
 
