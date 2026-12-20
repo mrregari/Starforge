@@ -13,6 +13,7 @@ using Xunit;
 
 namespace Starforge.Tests;
 
+[Collection("ServerIntegration")]
 public sealed class StaticArenaCollisionTests
 {
     [Fact]
@@ -111,6 +112,210 @@ public sealed class StaticArenaCollisionTests
         Assert.True(Vector3.Dot(normal, Vector3.UnitX) < 0f);
     }
 
+
+
+    [Fact]
+    public void ShipControl_OffCenterEngineStillMovesForwardWithRotationalCollisionEnabled()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+
+        var structure = new BlockStructure("Server propulsion CCD test", 9, 9, 9, content.Blocks);
+        int cx = structure.Core.X;
+        int cy = structure.Core.Y;
+        int cz = structure.Core.Z;
+        Assert.True(structure.PlaceBlockAt(cx + 1, cy, cz, "block_hull"));
+        Assert.True(structure.PlaceBlockAt(cx - 1, cy, cz, "block_engine"));
+        Assert.True(structure.PlaceBlockAt(cx, cy + 1, cz, "block_reactor"));
+
+        Quaternion sideRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2f);
+        Quaternion liftRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2f);
+        var sideThruster = new SpatialBlockPlacement(
+            content.Blocks.Get("block_engine").Id,
+            new BlockInstanceGeometry(
+                structure.CellToLocal(cx, cy, cz + 1),
+                BlockDimensions.Unit,
+                sideRotation));
+        var liftThruster = new SpatialBlockPlacement(
+            content.Blocks.Get("block_engine").Id,
+            new BlockInstanceGeometry(
+                structure.CellToLocal(cx, cy - 1, cz),
+                BlockDimensions.Unit,
+                liftRotation));
+        Assert.True(structure.TryPlaceSpatialBlocks([sideThruster, liftThruster], out _));
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        TransformComponent transform = ship.GetComponent<TransformComponent>();
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
+        // Keep the entire test ship above the home arena floor; this test targets
+        // thrust/rotational CCD rather than initial depenetration of an embedded hull.
+        transform.Position = new Vector3(0f, 2f, 0f);
+        control.SetInput(new ShipControlState(
+            Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f));
+
+        var systems = new EntitySystemRunner();
+        systems.Add(new ShipControlSystem());
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(new StaticBoxCollisionSystem());
+
+        for (int tick = 0; tick < 120; tick++)
+            systems.Update(entities, 1f / 60f);
+
+        Assert.True(
+            transform.Position.Z < -0.001f,
+            $"Forward thrust was blocked by static/rotational collision: position={transform.Position}, " +
+            $"linear={physics.LinearVelocity}, angular={physics.AngularVelocity}.");
+    }
+
+    [Fact]
+    public void RotationalSweep_DetectsMidArcHitWhenBothEndpointPosesAreClear()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.2f)),
+            Quaternion.Identity);
+        Quaternion endRotation = Quaternion.CreateFromAxisAngle(
+            Vector3.UnitZ, MathF.PI * 0.5f);
+        var endPose = new BlockInstanceGeometry(
+            Vector3.Zero, rotatingBar.Dimensions, endRotation);
+
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, rotatingBar, box, obstacle, out _, out _));
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, endPose, box, obstacle, out _, out _));
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            rotatingBar,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * (MathF.PI * 0.5f),
+            box,
+            obstacle,
+            out float timeOfImpact,
+            out Vector3 normal);
+
+        Assert.True(hit);
+        Assert.InRange(timeOfImpact, 0.2f, 0.8f);
+        Assert.True(normal.LengthSquared() > 0.9f);
+    }
+
+
+
+    [Fact]
+    public void RotationalSweep_DoesNotBlockMotionParallelToSeparatingPlane()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBar = new BlockInstanceGeometry(
+            new Vector3(0f, 0.2f, 0f),
+            new BlockDimensions(new Vector3(4f, 0.1f, 0.2f)),
+            Quaternion.Identity);
+        var floor = new BlockInstanceGeometry(
+            new Vector3(0f, -0.5f, 0f),
+            new BlockDimensions(new Vector3(20f, 1f, 20f)),
+            Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBar,
+            new Vector3(0f, 0.2f, 0f),
+            new Vector3(0f, 0f, -1f),
+            Vector3.UnitY * 1.2f,
+            box,
+            floor,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
+    [Fact]
+    public void RotationalSweep_UsesLinearPathWhenOmittedArcIsBelowCollisionSkin()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBox = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 0.01f, 0.01f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(0.5f, 0.0102f, 0f),
+            new BlockDimensions(new Vector3(0.01f)),
+            Quaternion.Identity);
+
+        Assert.False(ConvexBlockCollision.TryGetOverlap(
+            box, movingBox, box, obstacle, out _, out _));
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBox,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * 0.0005f,
+            box,
+            obstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
+    [Fact]
+    public void RotationalSweep_DoesNotHitWhenTouchingBodyMovesAway()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var movingBox = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+        var touchingObstacle = new BlockInstanceGeometry(
+            Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            movingBox,
+            Vector3.Zero,
+            -Vector3.UnitX,
+            Vector3.UnitZ * 0.2f,
+            box,
+            touchingObstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
+    [Fact]
+    public void RotationalSweep_RejectsObstacleOutsideTheAngularPath()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(-1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.2f)),
+            Quaternion.Identity);
+
+        bool hit = ConvexBlockCollision.TrySweepRotational(
+            box,
+            rotatingBar,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.UnitZ * (MathF.PI * 0.5f),
+            box,
+            obstacle,
+            out _,
+            out _);
+
+        Assert.False(hit);
+    }
+
     [Fact]
     public void SweptSat_DoesNotReportContactWhenShipMovesAwayFromTouchingWall()
     {
@@ -140,6 +345,59 @@ public sealed class StaticArenaCollisionTests
         Assert.Equal(3, home.Systems.Count);
         Assert.Equal(2, destination.Systems.Count);
         Assert.Equal(DebugArenaGeometry.ObstacleCount, new StaticBoxCollisionSystem().ColliderCount);
+    }
+
+
+    [Fact]
+    public void AuthoritativeSimulation_SweepsRotatingShipThroughStaticObstacle()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+
+        var structure = new BlockStructure("Rotational CCD test", 9, 9, 9, content.Blocks);
+        ushort hullId = content.Blocks.Get("block_hull").Id;
+        var leftPanel = new SpatialBlockPlacement(
+            hullId,
+            new BlockInstanceGeometry(
+                new Vector3(-1.5f, 0f, 0f),
+                new BlockDimensions(new Vector3(2f, 0.2f, 0.2f)),
+                Quaternion.Identity));
+        var rightPanel = new SpatialBlockPlacement(
+            hullId,
+            new BlockInstanceGeometry(
+                new Vector3(1.5f, 0f, 0f),
+                new BlockDimensions(new Vector3(2f, 0.2f, 0.2f)),
+                Quaternion.Identity));
+        Assert.True(
+            structure.TryPlaceSpatialBlocks([leftPanel, rightPanel], out _),
+            "The test ship must have a connected, symmetric long hull.");
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        var obstacle = new DebugArenaPrimitive(
+            "rotational_ccd_obstacle",
+            new Vector3(1.75f, 1.75f, 0f),
+            new Vector3(0.2f),
+            Quaternion.Identity,
+            new Vector4(0.9f, 0.2f, 0.2f, 1f),
+            IsObstacle: true);
+        var collisionSystem = new StaticBoxCollisionSystem([obstacle]);
+        var systems = new EntitySystemRunner();
+        systems.Add(new KinematicMovementSystem());
+        systems.Add(collisionSystem);
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        physics.LinearVelocity = Vector3.Zero;
+        physics.AngularVelocity = Vector3.UnitZ * (MathF.PI * 0.5f);
+
+        systems.Update(entities, 1f);
+
+        Assert.True(
+            collisionSystem.LastImpactClosingSpeed > 0f,
+            $"Rotation should create a closing contact; point={collisionSystem.LastImpactContactPoint}, " +
+            $"normal={collisionSystem.LastImpactContactNormal}, velocity={collisionSystem.LastImpactContactVelocity}.");
+        Assert.True(collisionSystem.LastImpactContactPoint.LengthSquared() > 0.1f);
+        Assert.True(collisionSystem.LastImpactContactNormal.LengthSquared() > 0.9f);
     }
 
     [Fact]

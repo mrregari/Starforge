@@ -24,6 +24,7 @@ namespace Starforge.Tests;
 /// Real TCP integration coverage for the server protocol. These tests run the server
 /// in-process and use sockets, not mocked connections or the Vulkan client window.
 /// </summary>
+[Collection("ServerIntegration")]
 public sealed class MultiplayerNetworkIntegrationTests
 {
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(5);
@@ -60,10 +61,25 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(2, secondEntities.RemoteShips!.Length);
 
         // The first player must learn about the second ship through a server delta.
-        ServerMessage joined = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
-            NetworkTimeout);
+        ServerMessage joined;
+        try
+        {
+            joined = await first.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.EntityDelta
+                    && message.Entities?.Any(entity => entity.EntityId == secondEntityId) == true,
+                NetworkTimeout);
+        }
+        catch (OperationCanceledException exception)
+        {
+            throw new TimeoutException(
+                "Timed out waiting for the join EntityDelta. " +
+                $"clients={server.ConnectedClientCount}, activeSectors={server.ActiveSectorRuntimeCount}, " +
+                $"simulationTicks={server.SimulationUpdateCount}, " +
+                $"replicationPasses={server.EntityReplicationPassCount}, " +
+                $"deltaMessages={server.EntityDeltaMessageCount}, " +
+                $"lastSimulationException={server.LastSimulationException}",
+                exception);
+        }
         Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondEntityId);
         RemoteShipState joinedSecondShip = joined.RemoteShips!.Single(ship => ship.EntityId == secondEntityId);
         Assert.Equal(4, joinedSecondShip.Blocks.Length);
@@ -160,12 +176,27 @@ public sealed class MultiplayerNetworkIntegrationTests
             Sequence: 1,
             new ShipControlState(Throttle: 1f, Pitch: 0f, Yaw: 0f, Roll: 0f)));
 
-        ServerMessage movement = await first.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.Entities?.Any(entity =>
-                    entity.EntityId == secondEntityId
-                    && entity.Position.Z < initialSecondTransform.Position.Z - 0.001f) == true,
-            NetworkTimeout);
+        ServerMessage movement;
+        try
+        {
+            movement = await first.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.EntityDelta
+                    && message.Entities?.Any(entity =>
+                        entity.EntityId == secondEntityId
+                        && entity.Position.Z < initialSecondTransform.Position.Z - 0.001f) == true,
+                NetworkTimeout);
+        }
+        catch (OperationCanceledException exception)
+        {
+            throw new TimeoutException(
+                "Timed out waiting for the ship to move forward after throttle input. " +
+                $"initialPosition={initialSecondTransform.Position}, clients={server.ConnectedClientCount}, " +
+                $"activeSectors={server.ActiveSectorRuntimeCount}, simulationTicks={server.SimulationUpdateCount}, " +
+                $"replicationPasses={server.EntityReplicationPassCount}, deltas={server.EntityDeltaMessageCount}, " +
+                $"appliedShipInputs={server.AppliedShipInputCount}, " +
+                $"lastSimulationException={server.LastSimulationException}",
+                exception);
+        }
         EntityTransformState movedSecondTransform =
             movement.Entities!.Single(entity => entity.EntityId == secondEntityId);
         Assert.True(movedSecondTransform.Position.Z < initialSecondTransform.Position.Z);
@@ -1111,6 +1142,11 @@ public sealed class MultiplayerNetworkIntegrationTests
         public int ActiveSectorRuntimeCount => _server.ActiveSectorRuntimeCount;
         public int ConnectedClientCount => _server.ConnectedClientCount;
         public int ConnectedIdentityCount => _server.ConnectedIdentityCount;
+        public Exception? LastSimulationException => _server.LastSimulationException;
+        public long SimulationUpdateCount => _server.SimulationUpdateCount;
+        public long EntityReplicationPassCount => _server.EntityReplicationPassCount;
+        public long EntityDeltaMessageCount => _server.EntityDeltaMessageCount;
+        public long AppliedShipInputCount => _server.AppliedShipInputCount;
 
         public static RunningServer Start(
             string? persistenceDirectory = null,

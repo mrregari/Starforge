@@ -99,15 +99,18 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             if (float.IsFinite(actualMass) && actualMass > 1e-3f)
                 physics.SetMass(actualMass);
 
-            // KinematicMovementSystem уже применил velocity * dt. Возвращаем позицию
-            // к началу шага и повторно проходим оставшееся время с учётом контактов.
-            // Поворот остаётся на конце шага: rotational sweep будет добавлен отдельно.
+            // KinematicMovementSystem already integrated the complete fixed step. Roll both
+            // translation and world-space angular rotation back to the beginning before CCD.
             Vector3 integratedPosition = transform.Position;
+            Quaternion integratedRotation = transform.Rotation;
             Vector3 intendedDisplacement = physics.LinearVelocity * deltaSeconds;
-            if (!IsFinite(intendedDisplacement))
+            Vector3 intendedAngularDisplacement = physics.AngularVelocity * deltaSeconds;
+            if (!IsFinite(intendedDisplacement) || !IsFinite(intendedAngularDisplacement))
                 continue;
 
             transform.Position = integratedPosition - intendedDisplacement;
+            transform.Rotation = ApplyAngularDisplacement(
+                integratedRotation, -intendedAngularDisplacement);
             float remainingTime = deltaSeconds;
 
             for (int contactIndex = 0; contactIndex < MaximumContactsPerStep; contactIndex++)
@@ -126,19 +129,27 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 }
 
                 Vector3 displacement = physics.LinearVelocity * remainingTime;
-                if (!IsFinite(displacement) || displacement.LengthSquared() <= 1e-10f)
+                Vector3 angularDisplacement = physics.AngularVelocity * remainingTime;
+                if (!IsFinite(displacement) || !IsFinite(angularDisplacement)
+                    || (displacement.LengthSquared() <= 1e-10f
+                        && angularDisplacement.LengthSquared() <= 1e-10f))
                     break;
 
-                if (!TryFindEarliestSweep(transform, structure, displacement,
+                if (!TryFindEarliestSweep(
+                        transform, structure, displacement, angularDisplacement,
                         out CollisionCandidate impact))
                 {
                     transform.Position += displacement;
+                    transform.Rotation = ApplyAngularDisplacement(
+                        transform.Rotation, angularDisplacement);
                     remainingTime = 0f;
                     break;
                 }
 
                 float timeOfImpact = Math.Clamp(impact.TimeOfImpact, 0f, 1f);
                 transform.Position += displacement * timeOfImpact;
+                transform.Rotation = ApplyAngularDisplacement(
+                    transform.Rotation, angularDisplacement * timeOfImpact);
 
                 Vector3 impactPoint = GetContactPoint(transform, impact);
                 float impactClosingSpeed = ResolveImpact(
@@ -218,6 +229,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         TransformComponent transform,
         BlockStructure structure,
         Vector3 displacement,
+        Vector3 angularDisplacement,
         out CollisionCandidate contact)
     {
         contact = default;
@@ -235,18 +247,24 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 continue;
 
             BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, block.Geometry);
-            OrientedBox3 broadphase = ToBroadphaseBox(worldGeometry);
+            float rotationalMargin = GetRotationalBroadphaseMargin(
+                definition.ShapeGeometry, worldGeometry, transform.Position, angularDisplacement);
+            OrientedBox3 broadphase = new(
+                worldGeometry.Center,
+                worldGeometry.Dimensions.Value * 0.5f + new Vector3(rotationalMargin),
+                worldGeometry.Orientation);
 
             foreach (StaticCollider obstacle in _obstacles)
             {
-                // Сначала дешёвый swept OBB envelope, затем непрерывный SAT по реальным hull.
+                // Conservative OBB envelope includes the maximum vertex travel caused by rotation.
                 if (!StaticBoxCollisionSolver.TrySweep(
                         broadphase, displacement, obstacle.Broadphase,
                         out _, out _))
                     continue;
 
-                if (!ConvexBlockCollision.TrySweep(
-                        definition.ShapeGeometry, worldGeometry, displacement,
+                if (!ConvexBlockCollision.TrySweepRotational(
+                        definition.ShapeGeometry, worldGeometry,
+                        transform.Position, displacement, angularDisplacement,
                         obstacle.Shape, obstacle.Geometry,
                         out float timeOfImpact, out Vector3 normal))
                     continue;
@@ -277,6 +295,44 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private static OrientedBox3 ToBroadphaseBox(BlockInstanceGeometry geometry) =>
         new(geometry.Center, geometry.Dimensions.Value * 0.5f, geometry.Orientation);
+
+    private static float GetRotationalBroadphaseMargin(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        Vector3 pivot,
+        Vector3 angularDisplacement)
+    {
+        float angle = angularDisplacement.Length();
+        if (!float.IsFinite(angle) || angle <= 1e-8f)
+            return 0f;
+
+        float radius = 0f;
+        for (int index = 0; index < shape.Vertices.Count; index++)
+        {
+            float candidate = Vector3.Distance(shape.GetStructurePoint(geometry, index), pivot);
+            radius = MathF.Max(radius, candidate);
+        }
+
+        float rotationalTravelBound = angle * radius;
+        if (rotationalTravelBound <= ConvexBlockCollision.MinimumRotationalSweepTravel)
+            return 0f;
+
+        // Any point can travel at most angle * radius, and never more than the diameter 2r.
+        return MathF.Min(angle, 2f) * radius;
+    }
+
+    private static Quaternion ApplyAngularDisplacement(
+        Quaternion orientation,
+        Vector3 angularDisplacement)
+    {
+        float angle = angularDisplacement.Length();
+        if (!float.IsFinite(angle) || angle <= 1e-8f)
+            return orientation;
+
+        Quaternion delta = Quaternion.CreateFromAxisAngle(
+            angularDisplacement / angle, angle);
+        return Quaternion.Normalize(Quaternion.Concatenate(orientation, delta));
+    }
 
     /// <summary>Центр опорной грани, ребра или вершины выпуклой формы.</summary>
     private static Vector3 GetSupportFeatureCenter(
