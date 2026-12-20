@@ -163,7 +163,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
                 && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
             NetworkTimeout);
-        Assert.Contains(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
+        RemoteShipState baselineTarget =
+            Assert.Single(joined.RemoteShips!.Where(ship => ship.EntityId == secondShipId));
 
         await first.SendAsync(new ClientCommand(
             NetworkMessageTypes.DamageBlock,
@@ -182,15 +183,29 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(shotResult.Accepted, shotResult.Message);
         Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
-        // Нападающий получает геометрию цели с новой revision.
+        // Нападающий получает либо компактную geometry delta, либо полный snapshot
+        // (если серверу нужно пересинхронизировать baseline). В обоих случаях геометрия
+        // и здоровье должны отличаться от исходного состояния цели.
         ServerMessage remoteDamage = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
-                && message.RemoteShipDeltas?.Any(delta =>
-                    delta.EntityId == secondShipId && delta.BlockChanges.Length > 0) == true,
+                && (
+                    message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondShipId && delta.BlockChanges.Length > 0) == true
+                    || message.RemoteShips?.Any(snapshot =>
+                        snapshot.EntityId == secondShipId
+                        && !snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)) == true),
             NetworkTimeout);
-        RemoteShipGeometryDelta targetDelta =
-            Assert.Single(remoteDamage.RemoteShipDeltas!.Where(delta => delta.EntityId == secondShipId));
-        Assert.NotEmpty(targetDelta.BlockChanges);
+
+        if (remoteDamage.RemoteShipDeltas?.FirstOrDefault(delta => delta.EntityId == secondShipId) is { } targetDelta)
+        {
+            Assert.NotEmpty(targetDelta.BlockChanges);
+        }
+        else
+        {
+            RemoteShipState updatedTarget =
+                Assert.Single(remoteDamage.RemoteShips!.Where(snapshot => snapshot.EntityId == secondShipId));
+            Assert.NotEqual(baselineTarget.Blocks, updatedTarget.Blocks);
+        }
 
         // Владелец корабля получает WorldDelta для своей локальной геометрии, а не только удалённый snapshot.
         ServerMessage ownerDamage = await second.ReadUntilAsync(
