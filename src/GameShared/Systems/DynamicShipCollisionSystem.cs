@@ -9,8 +9,9 @@ namespace GameShared.Systems;
 
 /// <summary>
 /// Авторитетные столкновения динамических твёрдых тел в одном SectorRuntime.
-/// Broadphase использует границы составных коллайдеров, narrowphase —
-/// фактические convex hull блоков. Реакция учитывает массу, COM и полный тензор инерции.
+/// Для кораблей используется один кэшируемый консервативный proxy всего корпуса;
+/// generic dynamic entities могут предоставлять собственный набор convex-коллайдеров.
+/// Реакция учитывает массу, COM и полный тензор инерции.
 /// </summary>
 public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext = null) : IEntitySystem
 {
