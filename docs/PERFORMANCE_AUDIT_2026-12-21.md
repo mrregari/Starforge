@@ -1,0 +1,61 @@
+# Performance audit and collision broadphase baseline — 2026-12-21
+
+## Scope and evidence
+
+- Audited master commit: `6d46c9e51fb9659207044116de223b1ddd69777d`.
+- Audited code: `DynamicShipCollisionSystem`, `StaticBoxCollisionSystem`, `ShipStructureComponent`, `KinematicMovementSystem`, `EntityManager`, `ShipActuatorAllocator`, server tick/replication loop, and relevant tests.
+- Current master CI: .NET build/test succeeded; **468/468 tests passed** (13 seconds in the recorded CI job).
+- Release workflow succeeded for `Game` and `Server` on `linux-x64` and `win-x64`.
+- No wall-clock benchmark or GPU/Vulkan runtime profile was executed in this audit. CI test duration is not a simulation-performance benchmark.
+
+## Findings
+
+### P0 — dynamic broadphase checked every possible body pair
+
+The old dynamic collision code gathered the active physics bodies and traversed every pair in both the swept/CCD discovery pass and the discrete-contact pass. The bodies were sorted by position, but the nested loops did not use that order to stop scanning distant bodies. This gives quadratic pair enumeration even when the sector is sparse and no collision occurs.
+
+The existing whole-ship collision proxy was already a single cached conservative hull envelope. `ShipStructureComponent.TryGetCollisionProxy` rebuilds it only when `GeometryRevision` changes. Therefore the main observed problem was not one collision test per ship block; it was the body-pair broadphase.
+
+### P1 — duplicate narrowphase work
+
+A pair with a discrete manifold could be evaluated once during initial contact discovery and again during the later discrete pass, although neither body had moved. The previous regression test recorded two narrowphase tests for a single face-to-face ship collision.
+
+### P1 — allocations and secondary hot paths
+
+The collision step creates transient lists, body/collider arrays, contact candidate collections, and hash sets. Some LINQ operations remain in contact selection and actuator processing. In particular, `ShipActuatorAllocator.Allocate` orders the actuator set, materializes arrays and sets, and scans/removes stale runtime IDs during the fixed-step path. These are candidates for the next measured optimization pass, not yet proven frame-time bottlenecks.
+
+### P2 — bounded static collision and entity queries
+
+The test arena's static collision system linearly visits its obstacle list for each ship/contact iteration. The current arena is small and fixed, so a spatial index is not the first optimization target. `EntityManager.Query` scans all entities and checks component dictionaries; this is acceptable as a simple ECS baseline, but will need profiling as entity counts grow. Network interest management is currently sector-level rather than spatial within a sector.
+
+## Change prepared in this branch
+
+Branch: `perf/dynamic-collision-broadphase`.
+
+1. Sort swept bounds by minimum X and stop a pair scan once the next interval starts beyond the current interval's maximum X (sweep-and-prune).
+2. Repeat the sweep using current end-of-step bounds for discrete contacts.
+3. Cache initial discrete manifolds and reuse them when neither body was changed by CCD; recompute contacts only for pairs involving a body whose transform was changed by CCD.
+4. Sort swept contacts with `List.Sort` rather than a LINQ ordering pipeline.
+5. Add `LastBroadphaseCandidateCheckCount` and a regression test with 96 widely separated dynamic bodies.
+6. Change the single ship/ship manifold test to expect one narrowphase evaluation rather than two.
+
+The broadphase is still worst-case quadratic when many bodies have overlapping X intervals. It is an incremental sweep-and-prune baseline, not a full spatial hash/tree and not a claim of constant-time collision detection.
+
+## Validation criteria
+
+- Preserve all collision, momentum, CCD, multi-contact, and networking regression tests.
+- For 96 widely separated bodies, keep broadphase candidate checks below 10% of the all-pairs count and perform no narrowphase tests.
+- Run the full Release build/test workflow on the PR branch.
+- Do not claim an FPS or millisecond improvement until a reproducible runtime benchmark has been run on a defined scenario/hardware configuration.
+
+## Follow-up priorities
+
+1. Capture repeatable server tick timings and collision counters for sparse, clustered, and dense scenes (e.g. 32/128/512/1024 dynamic bodies), including p50/p95/p99 rather than a single average.
+2. Profile per-tick allocations; then reuse collision work buffers and cache sorted actuator definitions when a ship's geometry revision changes.
+3. Add a static obstacle spatial index only when obstacle counts justify it.
+4. Add within-sector spatial interest management and load tests before increasing the supported entity/player scale.
+5. Revisit ECS pools/archetypes only if profiling shows component lookup/iteration dominates.
+
+## Current conclusion
+
+The main avoidable scaling problem found in code review is all-pairs dynamic broadphase enumeration. The branch replaces the sparse-scene all-pairs scan with sweep-and-prune and removes one redundant narrowphase pass for stable discrete contacts. Runtime timing improvement remains unmeasured pending the PR CI and an in-game/server benchmark.
