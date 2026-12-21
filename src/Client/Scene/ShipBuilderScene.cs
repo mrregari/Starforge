@@ -1670,8 +1670,15 @@ public sealed class ShipBuilderScene
     /// <summary>Обновляет луч взаимодействия из указателя редактора или центра игрового прицела.</summary>
     private void UpdateInteractionRay(InputState input, float viewportWidth, float viewportHeight)
     {
-        var cursor = input.GetCursorPosition(viewportWidth, viewportHeight);
+        if (Mode == ClientGameMode.Gameplay)
+        {
+            // Выстрел и визуальный прицел используют одну и ту же мировую точку прицеливания.
+            _interactionRayOrigin = Camera.Position;
+            _interactionRayDirection = _shipAimController.TargetDirection;
+            return;
+        }
 
+        var cursor = input.GetCursorPosition(viewportWidth, viewportHeight);
         if (!Camera.TryCreateScreenRay(
             cursor.Item1, cursor.Item2, viewportWidth, viewportHeight,
             out _interactionRayOrigin, out _interactionRayDirection))
@@ -4214,7 +4221,7 @@ public sealed class ShipBuilderScene
 
         Console.WriteLine(mode == ClientGameMode.Builder
             ? "Личное пространство строительства: курсор свободен, урон отключён."
-            : "Игровой мир: курсор захвачен, ЛКМ/F — выстрел, управление кораблём активно.");
+            : "Игровой мир: свободный курсор задаёт мировой прицел; камера догоняет его, корпус доворачивается автоматически.");
     }
 
     private void RefreshActiveStructures()
