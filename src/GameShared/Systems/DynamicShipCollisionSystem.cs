@@ -28,6 +28,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     public int LastBodyCount { get; private set; }
     public int LastBroadphasePairCount { get; private set; }
     public int LastNarrowphaseTestCount { get; private set; }
+    /// <summary>Количество пар, проверенных sweep-and-prune по оси X за последний шаг.</summary>
+    public int LastBroadphaseCandidateCheckCount { get; private set; }
     public int LastCollisionShapeCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
     public int LastSweptContactCount { get; private set; }
@@ -53,52 +55,61 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastBodyCount = bodies.Count;
         LastCollisionShapeCount = bodies.Sum(body => body.LocalBlocks.Length);
 
-        // Canonical spatial order makes the solver independent of EntityManager
-        // enumeration and entity creation order for the same physical scene.
+        // Sweep-and-prune: bodies are ordered by the minimum X of their swept
+        // bounds. Once the next body's minimum is beyond this body's maximum,
+        // every following body is also outside the candidate interval.
         bodies.Sort(static (first, second) =>
         {
-            int comparison = first.Transform.Position.X.CompareTo(second.Transform.Position.X);
-            if (comparison != 0) return comparison;
-            comparison = first.Transform.Position.Y.CompareTo(second.Transform.Position.Y);
-            if (comparison != 0) return comparison;
-            comparison = first.Transform.Position.Z.CompareTo(second.Transform.Position.Z);
-            return comparison != 0
-                ? comparison
-                : first.Entity.Id.CompareTo(second.Entity.Id);
+            int comparison = first.SweptBounds.Minimum.X.CompareTo(second.SweptBounds.Minimum.X);
+            return comparison != 0 ? comparison : first.Entity.Id.CompareTo(second.Entity.Id);
         });
 
-        // First discover the complete set of potentially relevant pairs. Do not
-        // mutate velocities while this list is being built: all discrete contacts
-        // must see the same pre-solve state.
+        // Gather both CCD candidates and already-known discrete manifolds before
+        // changing any body. The latter can be reused unless a CCD response moves
+        // one of their members later in this step.
         var sweptContacts = new List<BodyContact>();
+        var initialDiscreteContacts = new Dictionary<(long FirstId, long SecondId), CollisionContact>();
         var resolvedSweptPairs = new HashSet<(long FirstId, long SecondId)>();
+        var bodiesChangedByCcd = new HashSet<CollisionBody>();
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
+            WorldBounds firstSweptBounds = first.SweptBounds;
             for (int secondIndex = firstIndex + 1; secondIndex < bodies.Count; secondIndex++)
             {
                 CollisionBody second = bodies[secondIndex];
-                if (!first.SweptBounds.Overlaps(second.SweptBounds))
+                LastBroadphaseCandidateCheckCount++;
+                WorldBounds secondSweptBounds = second.SweptBounds;
+                if (secondSweptBounds.Minimum.X > firstSweptBounds.Maximum.X)
+                    break;
+                if (!firstSweptBounds.Overlaps(secondSweptBounds))
                     continue;
 
                 LastBroadphasePairCount++;
-                if (!TryFindContact(first, second, out CollisionContact contact)
-                    || !contact.IsSwept)
-                {
+                if (!TryFindContact(first, second, out CollisionContact contact))
                     continue;
-                }
 
-                sweptContacts.Add(new BodyContact(first, second, contact));
+                var pairKey = CreatePairKey(first.Entity.Id, second.Entity.Id);
+                if (contact.IsSwept)
+                    sweptContacts.Add(new BodyContact(first, second, contact));
+                else
+                    initialDiscreteContacts[pairKey] = contact;
             }
         }
 
         // CCD contacts are advanced to their time of impact in chronological order.
         // A body whose path has already been changed by an earlier impact cannot
         // safely reuse its original sweep history for another pair.
-        foreach (BodyContact pair in sweptContacts
-                     .OrderBy(item => item.Contact.TimeOfImpact)
-                     .ThenBy(item => item.First.Transform.Position.X)
-                     .ThenBy(item => item.Second.Transform.Position.X))
+        sweptContacts.Sort(static (first, second) =>
+        {
+            int comparison = first.Contact.TimeOfImpact.CompareTo(second.Contact.TimeOfImpact);
+            if (comparison != 0) return comparison;
+            comparison = first.First.Transform.Position.X.CompareTo(second.First.Transform.Position.X);
+            return comparison != 0
+                ? comparison
+                : first.Second.Transform.Position.X.CompareTo(second.Second.Transform.Position.X);
+        });
+        foreach (BodyContact pair in sweptContacts)
         {
             if (!pair.First.CanUseStepHistory || !pair.Second.CanUseStepHistory)
                 continue;
@@ -111,33 +122,56 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             pair.Second.InvalidateMotionHistory();
             pair.First.Refresh();
             pair.Second.Refresh();
+            bodiesChangedByCcd.Add(pair.First);
+            bodiesChangedByCcd.Add(pair.Second);
 
             LastSweptContactCount++;
-            resolvedSweptPairs.Add((pair.First.Entity.Id, pair.Second.Entity.Id));
+            resolvedSweptPairs.Add(CreatePairKey(pair.First.Entity.Id, pair.Second.Entity.Id));
             RecordResolvedContact(pair.First, pair.Second, refreshedContact);
         }
 
         // Rebuild every discrete manifold after CCD has finished changing poses.
         // The resulting constraints are solved as one island instead of resolving
         // each ship pair immediately during broadphase traversal.
+        // CCD can move a body outside its original ordering, so sort again using
+        // the refreshed end-of-step bounds before finding discrete contacts.
+        bodies.Sort(static (first, second) =>
+        {
+            int comparison = first.Bounds.Minimum.X.CompareTo(second.Bounds.Minimum.X);
+            return comparison != 0 ? comparison : first.Entity.Id.CompareTo(second.Entity.Id);
+        });
+
         var discreteContacts = new List<BodyContact>();
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
+            WorldBounds firstBounds = first.Bounds;
             for (int secondIndex = firstIndex + 1; secondIndex < bodies.Count; secondIndex++)
             {
                 CollisionBody second = bodies[secondIndex];
-                if (resolvedSweptPairs.Contains((first.Entity.Id, second.Entity.Id))
-                    || !first.Bounds.Overlaps(second.Bounds))
+                LastBroadphaseCandidateCheckCount++;
+                WorldBounds secondBounds = second.Bounds;
+                if (secondBounds.Minimum.X > firstBounds.Maximum.X)
+                    break;
+                if (resolvedSweptPairs.Contains(CreatePairKey(first.Entity.Id, second.Entity.Id))
+                    || !firstBounds.Overlaps(secondBounds))
                 {
                     continue;
                 }
 
-                if (!TryFindContact(first, second, out CollisionContact contact)
-                    || contact.IsSwept)
+                var pairKey = CreatePairKey(first.Entity.Id, second.Entity.Id);
+                if (!bodiesChangedByCcd.Contains(first)
+                    && !bodiesChangedByCcd.Contains(second)
+                    && initialDiscreteContacts.TryGetValue(pairKey, out CollisionContact cachedContact))
                 {
+                    // Neither body moved after this manifold was built, so a second
+                    // convex narrowphase pass would compute the same result.
+                    discreteContacts.Add(new BodyContact(first, second, cachedContact));
                     continue;
                 }
+
+                if (!TryFindDiscreteContact(first, second, out CollisionContact contact))
+                    continue;
 
                 discreteContacts.Add(new BodyContact(first, second, contact));
             }
@@ -394,6 +428,17 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         CollisionBody second,
         out CollisionContact contact)
     {
+        if (TryFindDiscreteContact(first, second, out contact))
+            return true;
+
+        return TryFindSweptContact(first, second, out contact);
+    }
+
+    private bool TryFindDiscreteContact(
+        CollisionBody first,
+        CollisionBody second,
+        out CollisionContact contact)
+    {
         contact = default;
         var candidates = new List<BlockContactCandidate>();
 
@@ -427,7 +472,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         }
 
         if (candidates.Count == 0)
-            return TryFindSweptContact(first, second, out contact);
+            return false;
 
         // A single ship-to-ship manifold must describe one dominant contact plane.
         // Keep block-pair candidates with compatible normals and merge their points.
@@ -921,11 +966,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         return new BlockInstanceGeometry(center, localGeometry.Dimensions, orientation);
     }
 
+    private static (long FirstId, long SecondId) CreatePairKey(long firstId, long secondId) =>
+        firstId <= secondId ? (firstId, secondId) : (secondId, firstId);
+
     private void ResetDiagnostics()
     {
         LastBodyCount = 0;
         LastBroadphasePairCount = 0;
         LastNarrowphaseTestCount = 0;
+        LastBroadphaseCandidateCheckCount = 0;
         LastCollisionShapeCount = 0;
         LastResolvedContactCount = 0;
         LastSweptContactCount = 0;

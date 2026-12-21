@@ -45,7 +45,7 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(2, collision.LastBodyCount);
         Assert.Equal(2, collision.LastCollisionShapeCount);
         Assert.Equal(1, collision.LastBroadphasePairCount);
-        Assert.Equal(2, collision.LastNarrowphaseTestCount);
+        Assert.Equal(1, collision.LastNarrowphaseTestCount);
         Assert.Equal(1, collision.LastResolvedContactCount);
         Assert.True(
             collision.LastResolvedManifoldPointCount >= 2,
@@ -407,6 +407,34 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(0, collision.LastBroadphasePairCount);
         Assert.Equal(0, collision.LastNarrowphaseTestCount);
         Assert.Equal(0, collision.LastResolvedContactCount);
+    }
+
+
+    [Fact]
+    public void DynamicCollision_SparseBodySetUsesSweepAndPruneCandidateFiltering()
+    {
+        const int bodyCount = 96;
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+
+        for (int index = 0; index < bodyCount; index++)
+        {
+            Entity asteroid = entities.Spawn("asteroid_small");
+            asteroid.GetComponent<TransformComponent>().Position =
+                new Vector3(index * 100f, 0f, 0f);
+        }
+
+        var collision = new DynamicShipCollisionSystem();
+        collision.Update(entities, 1f / 60f);
+
+        int allPossiblePairs = bodyCount * (bodyCount - 1) / 2;
+        Assert.Equal(bodyCount, collision.LastBodyCount);
+        Assert.Equal(0, collision.LastBroadphasePairCount);
+        Assert.Equal(0, collision.LastNarrowphaseTestCount);
+        Assert.True(
+            collision.LastBroadphaseCandidateCheckCount < allPossiblePairs / 10,
+            $"Sweep-and-prune checked {collision.LastBroadphaseCandidateCheckCount} candidates; " +
+            $"an all-pairs pass would check {allPossiblePairs} pairs.");
     }
 
     private readonly record struct FourShipSimulationResult(
