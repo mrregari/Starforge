@@ -967,7 +967,14 @@ static unsafe void Run(string[] args)
                                 registerAccount: localLogin.RegisterAccount,
                                 serverAccessPassword: localLogin.ServerAccessPassword).GetAwaiter().GetResult();
                         }
-                        catch (Exception exception)
+                        catch (System.Net.Sockets.SocketException exception) when (
+                            exception.SocketErrorCode is System.Net.Sockets.SocketError.ConnectionRefused
+                                or System.Net.Sockets.SocketError.TimedOut)
+                        {
+                            lastError = exception;
+                            Thread.Sleep(500);
+                        }
+                        catch (OperationCanceledException exception)
                         {
                             lastError = exception;
                             Thread.Sleep(500);
