@@ -703,7 +703,9 @@ public sealed class ShipBuilderScene
                 input.ResetCursorDelta();
 
                 Vector3 startingForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
-                _gameplayCamera.SetOrbitTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f);
+                Vector3 startingUp = Vector3.Transform(Vector3.UnitY, Ship.Transform.Rotation);
+                _gameplayCamera.SetViewUpDirection(startingUp);
+                _gameplayCamera.SetOrbitTarget(Ship.Transform.Position + startingUp * 2.5f);
                 _gameplayCamera.Yaw = MathF.Atan2(startingForward.X, -startingForward.Z);
                 _gameplayCamera.Pitch = MathF.Asin(Math.Clamp(startingForward.Y, -1f, 1f));
                 _shipAimController.Reset(Ship.Transform.Rotation);
@@ -714,7 +716,7 @@ public sealed class ShipBuilderScene
             // Мышь свободна. Новое мировое направление фиксируется только при движении
             // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
             bool cursorMoved = input.ConsumeCursorPositionChanged();
-            var cursorPosition = input.GetCursorPosition(viewportWidth, viewportHeight);
+            var cursorPosition = input.GetAimCursorPosition(viewportWidth, viewportHeight);
             input.DiscardMouseDelta();
             if (!uiWantsMouse && (enteringGameplay || cursorMoved)
                 && _gameplayCamera.TryCreateScreenRay(
@@ -764,18 +766,25 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
-            Camera.FollowTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f, deltaSeconds);
+            Vector3 shipUp = Vector3.Transform(Vector3.UnitY, Ship.Transform.Rotation);
+            if (!float.IsFinite(shipUp.LengthSquared()) || shipUp.LengthSquared() < 1e-8f)
+                shipUp = Vector3.UnitY;
+            else
+                shipUp = Vector3.Normalize(shipUp);
 
-            // Камера следует за мировым направлением прицела жёстче, чем корабль:
-            // прицел визуально приближается к центру экрана, корпус догоняет его своей динамикой.
+            Camera.FollowTarget(Ship.Transform.Position + shipUp * 2.5f, deltaSeconds);
+            Camera.FollowViewUpDirection(shipUp, deltaSeconds);
+
+            // Камера мягко догоняет выбранный игроком мировой курс.
+            // Экранный прицел не проецируется из мира: его координаты задаёт только мышь.
             Camera.FollowOrientation(_shipAimController.TargetYaw, _shipAimController.TargetPitch, deltaSeconds);
-            HasAimCursorPosition = Camera.TryProjectDirectionToScreen(
-                _shipAimController.TargetDirection,
-                viewportWidth,
-                viewportHeight,
-                out Vector2 projectedAim);
-            if (HasAimCursorPosition)
-                AimCursorPosition = (projectedAim.X, projectedAim.Y);
+            AimCursorPosition = input.GetAimCursorPosition(viewportWidth, viewportHeight);
+            HasAimCursorPosition = float.IsFinite(AimCursorPosition.X)
+                && float.IsFinite(AimCursorPosition.Y)
+                && AimCursorPosition.X >= 0f
+                && AimCursorPosition.X <= viewportWidth
+                && AimCursorPosition.Y >= 0f
+                && AimCursorPosition.Y <= viewportHeight;
 
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)

@@ -105,6 +105,23 @@ public sealed class ShipInputTests
         Assert.False(input.IsRightMouseDown);
         Assert.Equal((5f, 2f), input.ConsumeLookDelta());
     }
+    [Fact]
+    public void InputState_PlayerAimCursorIgnoresSystemCursorWarp()
+    {
+        var input = new InputState();
+        input.OnCursorPos(320d, 240d);
+        Assert.Equal((320f, 240f), input.GetAimCursorPosition(1280f, 720f));
+
+        input.ResetCursorDelta(ignoreNextCursorPosition: true);
+        input.OnCursorPos(640d, 360d);
+        Assert.Equal((320f, 240f), input.GetAimCursorPosition(1280f, 720f));
+        Assert.False(input.ConsumeCursorPositionChanged());
+
+        input.OnCursorPos(650d, 370d);
+        Assert.Equal((650f, 370f), input.GetAimCursorPosition(1280f, 720f));
+        Assert.True(input.ConsumeCursorPositionChanged());
+    }
+
 }
 
 public sealed class ShipAimControllerTests
