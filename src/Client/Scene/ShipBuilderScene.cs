@@ -546,11 +546,13 @@ public sealed class ShipBuilderScene
     public void ClearSelection()
     {
         CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
         CancelSpatialRotationGizmo();
         CancelLegacyMoveGizmo();
         CancelLegacyRotationGizmo();
         _selectedBlocks.Clear();
         _selectedSpatialBlocks.Clear();
+        _selectionAnchor = default;
         _spatialSelectionAnchor = 0;
     }
 
