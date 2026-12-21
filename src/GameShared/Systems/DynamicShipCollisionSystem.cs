@@ -89,7 +89,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 if (!TryFindContact(first, second, out CollisionContact contact))
                     continue;
 
-                var pairKey = (first.Entity.Id, second.Entity.Id);
+                var pairKey = CreatePairKey(first.Entity.Id, second.Entity.Id);
                 if (contact.IsSwept)
                     sweptContacts.Add(new BodyContact(first, second, contact));
                 else
@@ -126,7 +126,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             bodiesChangedByCcd.Add(pair.Second);
 
             LastSweptContactCount++;
-            resolvedSweptPairs.Add((pair.First.Entity.Id, pair.Second.Entity.Id));
+            resolvedSweptPairs.Add(CreatePairKey(pair.First.Entity.Id, pair.Second.Entity.Id));
             RecordResolvedContact(pair.First, pair.Second, refreshedContact);
         }
 
@@ -153,13 +153,13 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 WorldBounds secondBounds = second.Bounds;
                 if (secondBounds.Minimum.X > firstBounds.Maximum.X)
                     break;
-                if (resolvedSweptPairs.Contains((first.Entity.Id, second.Entity.Id))
+                if (resolvedSweptPairs.Contains(CreatePairKey(first.Entity.Id, second.Entity.Id))
                     || !firstBounds.Overlaps(secondBounds))
                 {
                     continue;
                 }
 
-                var pairKey = (first.Entity.Id, second.Entity.Id);
+                var pairKey = CreatePairKey(first.Entity.Id, second.Entity.Id);
                 if (!bodiesChangedByCcd.Contains(first)
                     && !bodiesChangedByCcd.Contains(second)
                     && initialDiscreteContacts.TryGetValue(pairKey, out CollisionContact cachedContact))
@@ -965,6 +965,9 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Quaternion.Multiply(rotation, localGeometry.Orientation));
         return new BlockInstanceGeometry(center, localGeometry.Dimensions, orientation);
     }
+
+    private static (long FirstId, long SecondId) CreatePairKey(long firstId, long secondId) =>
+        firstId <= secondId ? (firstId, secondId) : (secondId, firstId);
 
     private void ResetDiagnostics()
     {
