@@ -9,8 +9,9 @@ namespace GameShared.Systems;
 
 /// <summary>
 /// Авторитетные столкновения динамических твёрдых тел в одном SectorRuntime.
-/// Broadphase использует границы составных коллайдеров, narrowphase —
-/// фактические convex hull блоков. Реакция учитывает массу, COM и полный тензор инерции.
+/// Для кораблей используется один кэшируемый консервативный proxy всего корпуса;
+/// generic dynamic entities могут предоставлять собственный набор convex-коллайдеров.
+/// Реакция учитывает массу, COM и полный тензор инерции.
 /// </summary>
 public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext = null) : IEntitySystem
 {
@@ -27,6 +28,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     public int LastBodyCount { get; private set; }
     public int LastBroadphasePairCount { get; private set; }
     public int LastNarrowphaseTestCount { get; private set; }
+    public int LastCollisionShapeCount { get; private set; }
     public int LastResolvedContactCount { get; private set; }
     public int LastSweptContactCount { get; private set; }
     public int LastResolvedManifoldPointCount { get; private set; }
@@ -49,6 +51,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
         List<CollisionBody> bodies = GatherBodies(entities);
         LastBodyCount = bodies.Count;
+        LastCollisionShapeCount = bodies.Sum(body => body.LocalBlocks.Length);
 
         // Canonical spatial order makes the solver independent of EntityManager
         // enumeration and entity creation order for the same physical scene.
@@ -326,24 +329,16 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 centerOfMass = stats.CenterOfMass;
                 inertia = stats.InertiaTensor;
 
-                var colliders = new List<LocalBlockCollider>();
-                foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
-                {
-                    if (block.Block.Health == 0
-                        || !structure.IsSpatialBlockConnected(block.InstanceId))
-                    {
-                        continue;
-                    }
+                if (!ship.TryGetCollisionProxy(out BlockInstanceGeometry proxyGeometry))
+                    continue;
 
-                    BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
-                    if (definition is null)
-                        continue;
-
-                    colliders.Add(new LocalBlockCollider(
-                        definition.ShapeGeometry, block.Geometry));
-                }
-
-                localColliders = colliders.ToArray();
+                // One cached whole-ship envelope replaces the per-block collision set.
+                localColliders =
+                [
+                    new LocalBlockCollider(
+                        ConvexBlockShapeLibrary.Get(BlockShapeKind.Box),
+                        proxyGeometry)
+                ];
             }
             else if (entity.TryGetComponent<DynamicColliderComponent>(
                          out DynamicColliderComponent? dynamicCollider)
@@ -931,6 +926,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastBodyCount = 0;
         LastBroadphasePairCount = 0;
         LastNarrowphaseTestCount = 0;
+        LastCollisionShapeCount = 0;
         LastResolvedContactCount = 0;
         LastSweptContactCount = 0;
         LastResolvedManifoldPointCount = 0;

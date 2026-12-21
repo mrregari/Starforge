@@ -485,7 +485,7 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
-    public void AuthoritativeSimulation_SweepsShipIntoRunwayWallAndAppliesHullDamage()
+    public void AuthoritativeSimulation_SweepsWholeShipProxyAndCalculatesAggregateDamage()
     {
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
@@ -528,37 +528,15 @@ public sealed class StaticArenaCollisionTests
             $"Фактическая точка контакта должна отскакивать по нормали; " +
             $"point={collisionSystem.LastImpactContactPoint}, normal={collisionSystem.LastImpactContactNormal}, " +
             $"velocity={collisionSystem.LastImpactContactVelocity}.");
+        Assert.Equal(1, collisionSystem.LastShipCollisionProxyCount);
         Assert.True(
             collisionSystem.LastImpactDamageClosingSpeed >= 2f,
-            $"No successful localized damage event: block={collisionSystem.LastImpactTargetBlockId}, " +
-            $"hit={collisionSystem.LastImpactDamageHitPoint}, point={collisionSystem.LastImpactContactPoint}, " +
-            $"normal={collisionSystem.LastImpactContactNormal}, contains={collisionSystem.LastImpactTargetContainsHitPoint}, " +
-            $"damage={collisionSystem.LastImpactDamage}, lastClosing={collisionSystem.LastImpactClosingSpeed}.");
+            $"Expected aggregate impact damage: damage={collisionSystem.LastImpactDamage}, " +
+            $"energy={collisionSystem.LastImpactEnergy}, closing={collisionSystem.LastImpactClosingSpeed}.");
+        Assert.True(collisionSystem.LastImpactEnergy >= 1_500f);
         Assert.True(collisionSystem.LastImpactDamage > 0);
-        Assert.True(collisionSystem.LastImpactTargetBlockId > 0);
-        Assert.True(
-            collisionSystem.LastImpactDamageOutcome is DamageOutcome.Damaged or DamageOutcome.Destroyed,
-            $"Collision produced an invalid damage outcome: {collisionSystem.LastImpactDamageOutcome}.");
 
-        // При очень высокой скорости один контакт может повредить фрагмент adaptive-блока
-        // или полностью уничтожить малый блок. В обоих случаях проверяем реальную потерю материала.
-        bool hasDestroyedVoxelMaterial = false;
-        for (int z = 0; z < structure.Grid.SizeZ && !hasDestroyedVoxelMaterial; z++)
-        for (int y = 0; y < structure.Grid.SizeY && !hasDestroyedVoxelMaterial; y++)
-        for (int x = 0; x < structure.Grid.SizeX; x++)
-        {
-            if (structure.TryGetAdaptiveBlock(x, y, z, out var adaptive)
-                && adaptive.DestroyedVolume > 1e-6f)
-            {
-                hasDestroyedVoxelMaterial = true;
-                break;
-            }
-        }
-
-        bool integerHealthDecreased = structure.Stats.TotalHealth < hullBefore;
-        Assert.True(
-            hasDestroyedVoxelMaterial || integerHealthDecreased,
-            $"Collision reported {collisionSystem.LastImpactDamage} damage to block " +
-            $"{collisionSystem.LastImpactTargetBlockId}, but neither adaptive material nor block health decreased.");
+        // Урон пока рассчитывается для всего корпуса и не распределяется по блокам.
+        Assert.Equal(hullBefore, structure.Stats.TotalHealth);
     }
 }

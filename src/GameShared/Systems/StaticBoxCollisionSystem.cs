@@ -9,8 +9,8 @@ using GameShared.Physics;
 namespace GameShared.Systems;
 
 /// <summary>
-/// Авторитетная collision response для spatial-блоков корабля против статической геометрии.
-/// OBB используется как broadphase, а реальное пересечение и sweep выполняются по convex hull блока.
+/// Авторитетная collision response кораблей против статической геометрии.
+/// Каждый корабль представлен одним кэшируемым convex AABB proxy всего корпуса.
 /// </summary>
 public sealed class StaticBoxCollisionSystem : IEntitySystem
 {
@@ -24,11 +24,13 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     private const float Friction = 0.28f;
 
     private readonly StaticCollider[] _obstacles;
+    private readonly ConvexBlockShape _shipCollisionShape;
 
     public StaticBoxCollisionSystem(IEnumerable<DebugArenaPrimitive>? geometry = null)
     {
         IEnumerable<DebugArenaPrimitive> source = geometry ?? DebugArenaGeometry.Primitives;
         ConvexBlockShape boxShape = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        _shipCollisionShape = boxShape;
         _obstacles = source
             .Where(static primitive => primitive.IsObstacle)
             .Select(primitive =>
@@ -48,19 +50,16 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     }
 
     public int ColliderCount => _obstacles.Length;
+    public int LastShipCollisionProxyCount { get; private set; }
 
     /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
     public float LastImpactClosingSpeed { get; private set; }
     public float LastImpactDamageClosingSpeed { get; private set; }
     public float LastImpactEnergy { get; private set; }
     public int LastImpactDamage { get; private set; }
-    public long LastImpactTargetBlockId { get; private set; }
-    public DamageOutcome LastImpactDamageOutcome { get; private set; }
     public Vector3 LastImpactContactPoint { get; private set; }
     public Vector3 LastImpactContactNormal { get; private set; }
     public Vector3 LastImpactContactVelocity { get; private set; }
-    public Vector3 LastImpactDamageHitPoint { get; private set; }
-    public bool LastImpactTargetContainsHitPoint { get; private set; }
 
     public void Update(EntityManager entities, float deltaSeconds)
     {
@@ -70,17 +69,14 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         if (deltaSeconds <= 1e-6f)
             return;
 
+        LastShipCollisionProxyCount = 0;
         LastImpactClosingSpeed = 0f;
         LastImpactDamageClosingSpeed = 0f;
         LastImpactEnergy = 0f;
         LastImpactDamage = 0;
-        LastImpactTargetBlockId = 0;
-        LastImpactDamageOutcome = DamageOutcome.None;
         LastImpactContactPoint = Vector3.Zero;
         LastImpactContactNormal = Vector3.Zero;
         LastImpactContactVelocity = Vector3.Zero;
-        LastImpactDamageHitPoint = Vector3.Zero;
-        LastImpactTargetContainsHitPoint = false;
 
         foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
         {
@@ -92,8 +88,11 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
             BlockStructure structure = ship.Structure;
 
-            if (structure.IsDestroyed || structure.SpatialBlockCount == 0)
+            if (structure.IsDestroyed || structure.SpatialBlockCount == 0
+                || !ship.TryGetCollisionProxy(out BlockInstanceGeometry localProxyGeometry))
                 continue;
+
+            LastShipCollisionProxyCount++;
 
             float actualMass = structure.Stats.TotalMass;
             if (float.IsFinite(actualMass) && actualMass > 1e-3f)
@@ -115,7 +114,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
             for (int contactIndex = 0; contactIndex < MaximumContactsPerStep; contactIndex++)
             {
-                if (TryFindPenetration(transform, structure,
+                if (TryFindPenetration(transform, localProxyGeometry,
                         out CollisionCandidate overlap))
                 {
                     Vector3 contactPoint = GetContactPoint(transform, overlap);
@@ -123,7 +122,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                         transform, physics, structure, contactPoint, overlap.Normal);
 
                     RecordImpactDamage(
-                        transform, physics, structure, contactPoint, closingSpeed, overlap);
+                        transform, physics, structure, contactPoint, closingSpeed, overlap.Normal);
                     transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
                     continue;
                 }
@@ -136,7 +135,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     break;
 
                 if (!TryFindEarliestSweep(
-                        transform, structure, displacement, angularDisplacement,
+                        transform, localProxyGeometry, displacement, angularDisplacement,
                         out CollisionCandidate impact))
                 {
                     transform.Position += displacement;
@@ -156,7 +155,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     transform, physics, structure, impactPoint, impact.Normal);
 
                 RecordImpactDamage(
-                    transform, physics, structure, impactPoint, impactClosingSpeed, impact);
+                    transform, physics, structure, impactPoint, impactClosingSpeed, impact.Normal);
                 transform.Position += impact.Normal * SkinWidth;
 
                 remainingTime *= 1f - timeOfImpact;
@@ -167,7 +166,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             // Финальные ограниченные итерации устраняют остаточное проникновение без повторного урона.
             for (int correction = 0; correction < MaximumPenetrationCorrections; correction++)
             {
-                if (!TryFindPenetration(transform, structure,
+                if (!TryFindPenetration(transform, localProxyGeometry,
                         out CollisionCandidate overlap))
                     break;
 
@@ -179,47 +178,35 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private bool TryFindPenetration(
         TransformComponent transform,
-        BlockStructure structure,
+        BlockInstanceGeometry localProxyGeometry,
         out CollisionCandidate contact)
     {
         contact = default;
         float minimumPenetration = float.PositiveInfinity;
         bool found = false;
+        BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, localProxyGeometry);
+        OrientedBox3 broadphase = ToBroadphaseBox(worldGeometry);
 
-        foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
+        foreach (StaticCollider obstacle in _obstacles)
         {
-            if (block.Block.Health == 0
-                || !structure.IsSpatialBlockConnected(block.InstanceId))
+            if (!StaticBoxCollisionSolver.TryGetOverlap(
+                    broadphase, obstacle.Broadphase,
+                    out _, out _))
                 continue;
 
-            BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
-            if (definition is null)
+            if (!ConvexBlockCollision.TryGetOverlap(
+                    _shipCollisionShape, worldGeometry,
+                    obstacle.Shape, obstacle.Geometry,
+                    out Vector3 normal, out float penetration))
                 continue;
 
-            BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, block.Geometry);
-            OrientedBox3 broadphase = ToBroadphaseBox(worldGeometry);
+            if (penetration >= minimumPenetration)
+                continue;
 
-            foreach (StaticCollider obstacle in _obstacles)
-            {
-                if (!StaticBoxCollisionSolver.TryGetOverlap(
-                        broadphase, obstacle.Broadphase,
-                        out _, out _))
-                    continue;
-
-                if (!ConvexBlockCollision.TryGetOverlap(
-                        definition.ShapeGeometry, worldGeometry,
-                        obstacle.Shape, obstacle.Geometry,
-                        out Vector3 normal, out float penetration))
-                    continue;
-
-                if (penetration >= minimumPenetration)
-                    continue;
-
-                minimumPenetration = penetration;
-                contact = new CollisionCandidate(
-                    block, definition, obstacle, 0f, normal, penetration);
-                found = true;
-            }
+            minimumPenetration = penetration;
+            contact = new CollisionCandidate(
+                localProxyGeometry, obstacle, 0f, normal, penetration);
+            found = true;
         }
 
         return found;
@@ -227,7 +214,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private bool TryFindEarliestSweep(
         TransformComponent transform,
-        BlockStructure structure,
+        BlockInstanceGeometry localProxyGeometry,
         Vector3 displacement,
         Vector3 angularDisplacement,
         out CollisionCandidate contact)
@@ -235,48 +222,35 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         contact = default;
         float earliestTime = float.PositiveInfinity;
         bool found = false;
+        BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, localProxyGeometry);
+        float rotationalMargin = GetRotationalBroadphaseMargin(
+            _shipCollisionShape, worldGeometry, transform.Position, angularDisplacement);
+        OrientedBox3 broadphase = new(
+            worldGeometry.Center,
+            worldGeometry.Dimensions.Value * 0.5f + new Vector3(rotationalMargin),
+            worldGeometry.Orientation);
 
-        foreach (SpatialBlock block in structure.EnumerateSpatialBlocks())
+        foreach (StaticCollider obstacle in _obstacles)
         {
-            if (block.Block.Health == 0
-                || !structure.IsSpatialBlockConnected(block.InstanceId))
+            if (!StaticBoxCollisionSolver.TrySweep(
+                    broadphase, displacement, obstacle.Broadphase,
+                    out _, out _))
                 continue;
 
-            BlockDefinition? definition = structure.Registry.Find(block.Block.Id);
-            if (definition is null)
+            if (!ConvexBlockCollision.TrySweepRotational(
+                    _shipCollisionShape, worldGeometry,
+                    transform.Position, displacement, angularDisplacement,
+                    obstacle.Shape, obstacle.Geometry,
+                    out float timeOfImpact, out Vector3 normal))
                 continue;
 
-            BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, block.Geometry);
-            float rotationalMargin = GetRotationalBroadphaseMargin(
-                definition.ShapeGeometry, worldGeometry, transform.Position, angularDisplacement);
-            OrientedBox3 broadphase = new(
-                worldGeometry.Center,
-                worldGeometry.Dimensions.Value * 0.5f + new Vector3(rotationalMargin),
-                worldGeometry.Orientation);
+            if (timeOfImpact >= earliestTime)
+                continue;
 
-            foreach (StaticCollider obstacle in _obstacles)
-            {
-                // Conservative OBB envelope includes the maximum vertex travel caused by rotation.
-                if (!StaticBoxCollisionSolver.TrySweep(
-                        broadphase, displacement, obstacle.Broadphase,
-                        out _, out _))
-                    continue;
-
-                if (!ConvexBlockCollision.TrySweepRotational(
-                        definition.ShapeGeometry, worldGeometry,
-                        transform.Position, displacement, angularDisplacement,
-                        obstacle.Shape, obstacle.Geometry,
-                        out float timeOfImpact, out Vector3 normal))
-                    continue;
-
-                if (timeOfImpact >= earliestTime)
-                    continue;
-
-                earliestTime = timeOfImpact;
-                contact = new CollisionCandidate(
-                    block, definition, obstacle, timeOfImpact, normal, 0f);
-                found = true;
-            }
+            earliestTime = timeOfImpact;
+            contact = new CollisionCandidate(
+                localProxyGeometry, obstacle, timeOfImpact, normal, 0f);
+            found = true;
         }
 
         return found;
@@ -367,14 +341,14 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             : shape.GetSupportPoint(geometry, direction);
     }
 
-    private static Vector3 GetContactPoint(
+    private Vector3 GetContactPoint(
         TransformComponent transform,
         CollisionCandidate contact)
     {
         BlockInstanceGeometry shipGeometry = ToWorldGeometry(
-            transform, contact.Block.Geometry);
+            transform, contact.ShipLocalGeometry);
         Vector3 shipSurfacePoint = GetSupportFeatureCenter(
-            contact.Definition.ShapeGeometry, shipGeometry, -contact.Normal);
+            _shipCollisionShape, shipGeometry, -contact.Normal);
         Vector3 obstacleSurfacePoint = GetSupportFeatureCenter(
             contact.Obstacle.Shape, contact.Obstacle.Geometry, contact.Normal);
         return (shipSurfacePoint + obstacleSurfacePoint) * 0.5f;
@@ -488,71 +462,35 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         BlockStructure structure,
         Vector3 worldContactPoint,
         float closingSpeed,
-        CollisionCandidate contact)
+        Vector3 contactNormal)
     {
         LastImpactClosingSpeed = closingSpeed;
         LastImpactContactPoint = worldContactPoint;
-        LastImpactContactNormal = contact.Normal;
+        LastImpactContactNormal = contactNormal;
         Vector3 worldCenterOfMass = transform.Position
             + Vector3.Transform(structure.Stats.CenterOfMass, transform.Rotation);
         LastImpactContactVelocity = physics.LinearVelocity
             + Vector3.Cross(physics.AngularVelocity, worldContactPoint - worldCenterOfMass);
 
-        // Hit point проходит через ту же локальную геометрию, что и BlockStructure.DamageSpatialBlock.
-        // Так мы не теряем точность на преобразовании world -> structure -> block для rotated instances.
-        Vector3 localNormal = Vector3.Normalize(Vector3.Transform(
-            contact.Normal, Quaternion.Inverse(transform.Rotation)));
-        Vector3 localHitPoint = contact.Definition.ShapeGeometry.GetSupportPoint(
-            contact.Block.Geometry, -localNormal) + localNormal * 0.005f;
-        LastImpactDamageHitPoint = localHitPoint;
-        LastImpactTargetContainsHitPoint = contact.Definition.ShapeGeometry.ContainsPoint(
-            contact.Block.Geometry, localHitPoint, tolerance: 0.025f);
-
-        DamageOutcome damageOutcome = ApplyImpactDamage(
-            structure,
-            contact.Block,
-            localHitPoint,
-            closingSpeed,
-            out int damage,
-            out float energy);
-
-        // Physical contacts can revisit a voxel that an earlier contact already removed.
-        // Keep the most recent successful damage event instead of replacing it with a later miss.
-        if (damageOutcome != DamageOutcome.None)
+        // Пока считаем только агрегированный урон корпусу. Его распределение по блокам
+        // будет отдельной системой повреждений и не участвует в collision response.
+        if (!float.IsFinite(closingSpeed)
+            || closingSpeed < MinimumClosingSpeedForDamage
+            || structure.IsDestroyed)
         {
-            LastImpactDamageOutcome = damageOutcome;
-            LastImpactDamageClosingSpeed = closingSpeed;
-            LastImpactEnergy = energy;
-            LastImpactDamage = damage;
-            LastImpactTargetBlockId = contact.Block.InstanceId;
+            return;
         }
-    }
 
-    private static DamageOutcome ApplyImpactDamage(
-        BlockStructure structure,
-        SpatialBlock targetBlock,
-        Vector3 localHitPoint,
-        float closingSpeed,
-        out int damage,
-        out float impactEnergy)
-    {
-        damage = 0;
-        impactEnergy = 0f;
-        if (!float.IsFinite(closingSpeed) || closingSpeed < MinimumClosingSpeedForDamage
-            || structure.IsDestroyed || targetBlock.Block.Health == 0)
-            return DamageOutcome.None;
-
-        impactEnergy = 0.5f * structure.Stats.TotalMass * closingSpeed * closingSpeed;
+        float impactEnergy = 0.5f * structure.Stats.TotalMass * closingSpeed * closingSpeed;
         if (!float.IsFinite(impactEnergy) || impactEnergy < CollisionDamageEnergyPerPoint)
-            return DamageOutcome.None;
+            return;
 
-        damage = (int)Math.Clamp(
+        LastImpactDamageClosingSpeed = closingSpeed;
+        LastImpactEnergy = impactEnergy;
+        LastImpactDamage = (int)Math.Clamp(
             Math.Floor(impactEnergy / CollisionDamageEnergyPerPoint),
             1d,
             MaximumDamagePerImpact);
-
-        return BlockConnectivitySystem.DamageSpatialBlock(
-            structure, targetBlock.InstanceId, localHitPoint, damage);
     }
 
     private static bool IsFinite(Vector3 value) =>
@@ -564,8 +502,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         OrientedBox3 Broadphase);
 
     private readonly record struct CollisionCandidate(
-        SpatialBlock Block,
-        BlockDefinition Definition,
+        BlockInstanceGeometry ShipLocalGeometry,
         StaticCollider Obstacle,
         float TimeOfImpact,
         Vector3 Normal,
