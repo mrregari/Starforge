@@ -269,11 +269,12 @@ static unsafe void Run(string[] args)
         }
     }
 
+    // Dispose order matters: release the client connection before stopping its local server.
+    using var localServerProcess = new LocalServerProcessOwner();
     using var activeConnection = new ClientConnectionLifetime(networkClient);
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? interactiveLoginTask = null;
     string? interactiveLoginAccount = null;
-    using var localServerProcess = new LocalServerProcessOwner();
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
