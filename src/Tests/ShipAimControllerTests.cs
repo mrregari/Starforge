@@ -19,6 +19,18 @@ public sealed class ShipAimControllerBehaviorTests
     }
 
     [Fact]
+    public void AbsoluteWorldDirectionSetsAimTarget()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+        Vector3 expected = Vector3.Normalize(new Vector3(0.4f, 0.3f, -0.8f));
+
+        controller.SetTargetDirection(expected);
+
+        Assert.True(Vector3.Distance(expected, controller.TargetDirection) < 1e-5f);
+    }
+
+    [Fact]
     public void NoMouseMovementKeepsAimTargetStable()
     {
         var controller = new ShipAimController();

@@ -26,6 +26,29 @@ public static class ShipBuilderUi
 
         if (DeveloperConsoleVisible)
             DeveloperConsoleUi.Draw(scene, viewportWidth, viewportHeight);
+
+        if (scene.Mode == ClientGameMode.Gameplay && !DeveloperConsoleVisible)
+            DrawGameplayCrosshair(scene.AimCursorPosition);
+    }
+
+    /// <summary>Рисует прицел поверх сцены в той же экранной точке, куда указывает мышь.</summary>
+    private static void DrawGameplayCrosshair((float X, float Y) position)
+    {
+        var drawList = ImGui.GetForegroundDrawList();
+        float x = position.X;
+        float y = position.Y;
+        const uint outline = 0xFF000000;
+        const uint color = 0xFFFFFFFF;
+
+        // Четыре коротких штриха с центральным зазором; тёмная обводка сохраняет контраст.
+        drawList.AddLine(new float2(x - 13f, y), new float2(x - 5f, y), outline, 3f);
+        drawList.AddLine(new float2(x + 5f, y), new float2(x + 13f, y), outline, 3f);
+        drawList.AddLine(new float2(x, y - 13f), new float2(x, y - 5f), outline, 3f);
+        drawList.AddLine(new float2(x, y + 5f), new float2(x, y + 13f), outline, 3f);
+        drawList.AddLine(new float2(x - 13f, y), new float2(x - 5f, y), color, 1.5f);
+        drawList.AddLine(new float2(x + 5f, y), new float2(x + 13f, y), color, 1.5f);
+        drawList.AddLine(new float2(x, y - 13f), new float2(x, y - 5f), color, 1.5f);
+        drawList.AddLine(new float2(x, y + 5f), new float2(x, y + 13f), color, 1.5f);
     }
 
     private static void DrawBuilder(ShipBuilderScene scene, int viewportWidth, int viewportHeight)

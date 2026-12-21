@@ -969,13 +969,11 @@ static unsafe void Run(string[] args)
             || (scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse);
         bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
-        // В обычном полёте указатель свободно перемещается по окну.
-        // Захват нужен только при удержании ПКМ для неограниченного вращения камеры.
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder
-            || developerConsoleOpen
-            || !input.IsRightMouseDown
-                ? Glfw.Constants.GLFW_CURSOR_NORMAL
-                : Glfw.Constants.GLFW_CURSOR_DISABLED;
+        // В полёте скрываем системную стрелку, но оставляем абсолютную позицию мыши.
+        // Экранное перекрестие рисуется отдельно и следует за указателем.
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen
+            ? Glfw.Constants.GLFW_CURSOR_NORMAL
+            : Glfw.Constants.GLFW_CURSOR_HIDDEN;
 
         // Сверяемся с фактическим состоянием GLFW, а не только с локальным кешем.
         // Это повторно захватывает указатель, если оконная система сбросила режим курсора.
