@@ -9,8 +9,8 @@ using GameShared.Physics;
 namespace GameShared.Systems;
 
 /// <summary>
-/// Авторитетная collision response для spatial-блоков корабля против статической геометрии.
-/// OBB используется как broadphase, а реальное пересечение и sweep выполняются по convex hull блока.
+/// Авторитетная collision response кораблей против статической геометрии.
+/// Каждый корабль представлен одним кэшируемым convex AABB proxy всего корпуса.
 /// </summary>
 public sealed class StaticBoxCollisionSystem : IEntitySystem
 {
