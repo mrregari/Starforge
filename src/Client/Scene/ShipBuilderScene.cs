@@ -654,8 +654,19 @@ public sealed class ShipBuilderScene
         {
             if (DebugArenaAvailable)
             {
-                DebugArenaVisible = !DebugArenaVisible;
-                Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
+                bool enableArena = !DebugArenaVisible;
+                if (_networkClient is not null)
+                {
+                    if (!SendDeveloperCommand($"arena_collision {(enableArena ? "on" : "off")}"))
+                        Console.WriteLine("Не удалось запросить переключение физики тестовой арены.");
+                }
+                else
+                {
+                    DebugArenaVisible = enableArena;
+                    Console.WriteLine(DebugArenaVisible
+                        ? "Тестовый полигон включён."
+                        : "Тестовый полигон скрыт.");
+                }
             }
             else if (_networkClient is not null && !_pendingHomeReturn
                 && _networkClient.SendSectorTransition(0, 0, 0))
@@ -1023,6 +1034,16 @@ public sealed class ShipBuilderScene
                 continue;
             }
 
+            if (message.Type == NetworkMessageTypes.DebugArenaState)
+            {
+                if (message.DebugArenaCollisionEnabled is bool arenaEnabled)
+                {
+                    DebugArenaVisible = arenaEnabled;
+                    Console.WriteLine(message.Message);
+                }
+                continue;
+            }
+
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
                 if (_pendingDeveloperCommandRequests.Remove(message.RequestId))
@@ -1130,11 +1151,14 @@ public sealed class ShipBuilderScene
                 ApplyRemoteShipSnapshots(message.RemoteShips);
                 _controlledEntityId = message.ControlledEntityId;
                 _controlledSectorId = controlledSectorId;
+                if (message.DebugArenaCollisionEnabled is bool arenaEnabled)
+                    DebugArenaVisible = arenaEnabled;
+
                 if (_pendingHomeReturn && controlledSectorId == GalaxyRegistry.HomeSectorId)
                 {
                     _pendingHomeReturn = false;
-                    DebugArenaVisible = true;
-                    Console.WriteLine("Домашний сектор открыт. Тестовый полигон включён.");
+                    DebugArenaVisible = message.DebugArenaCollisionEnabled ?? true;
+                    Console.WriteLine("Домашний сектор открыт. Получено состояние тестового полигона.");
                 }
 
                 _entityRevision = message.EntityRevision;

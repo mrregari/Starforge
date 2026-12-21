@@ -57,12 +57,7 @@ static unsafe void Run(string[] args)
 
     // Ввод: события окна складываются в InputState, игровой код читает их оттуда.
     var input = new InputState();
-    window.OnKey += (handle, key, _, action, _) =>
-    {
-        if (key == GlfwKey.Escape && action == GlfwKeyAction.Press)
-            handle.ShouldClose = true;
-        input.OnKey(key, action);
-    };
+    window.OnKey += (_, key, _, action, _) => input.OnKey(key, action);
     window.OnMouseButton += (_, button, action, _) => input.OnMouseButton(button, action);
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
@@ -276,7 +271,8 @@ static unsafe void Run(string[] args)
 
     using var activeConnection = new ClientConnectionLifetime(networkClient);
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
-    Task<TcpGameClient>? interactiveLoginTask = null;
+    Task<(TcpGameClient Client, LocalServerProcess? Server)>? interactiveLoginTask = null;
+    LocalServerProcess? localServerProcess = null;
     string? interactiveLoginAccount = null;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
@@ -949,22 +945,48 @@ static unsafe void Run(string[] args)
             && loginRequest is not null)
         {
             interactiveLoginAccount = loginRequest.AccountName;
-            interactiveLoginTask = Task.Run(() => TcpGameClient.ConnectAsync(
-                loginRequest.Host,
-                loginRequest.Port,
-                content.Hash,
-                playerKeyPath: profileStore.GetPrivateKeyPath(loginRequest.ProfileId),
-                userName: loginRequest.AccountName,
-                password: loginRequest.AccountPassword,
-                registerAccount: loginRequest.RegisterAccount,
-                serverAccessPassword: loginRequest.ServerAccessPassword));
+            interactiveLoginTask = Task.Run(async () =>
+            {
+                LocalServerProcess? startedServer = null;
+                try
+                {
+                    string host = loginRequest.Host;
+                    int port = loginRequest.Port;
+                    if (loginRequest.StartLocalServer)
+                    {
+                        startedServer = await LocalServerProcess.StartAsync(
+                            loginRequest.ServerAccessPassword,
+                            requestedPort: loginRequest.Port);
+                        host = "127.0.0.1";
+                        port = startedServer.Port;
+                    }
+
+                    TcpGameClient client = await TcpGameClient.ConnectAsync(
+                        host,
+                        port,
+                        content.Hash,
+                        playerKeyPath: profileStore.GetPrivateKeyPath(loginRequest.ProfileId),
+                        userName: loginRequest.AccountName,
+                        password: loginRequest.AccountPassword,
+                        registerAccount: loginRequest.RegisterAccount,
+                        serverAccessPassword: loginRequest.ServerAccessPassword);
+                    return (Client: client, Server: startedServer);
+                }
+                catch
+                {
+                    startedServer?.Dispose();
+                    throw;
+                }
+            });
         }
 
         if (interactiveLoginTask is { IsCompleted: true })
         {
             try
             {
-                networkClient = interactiveLoginTask.GetAwaiter().GetResult();
+                var loginResult = interactiveLoginTask.GetAwaiter().GetResult();
+                networkClient = loginResult.Client;
+                localServerProcess = loginResult.Server;
                 activeConnection.Set(networkClient);
                 scene.AttachNetworkClient(networkClient);
                 isLoginMenu = false;
@@ -1007,6 +1029,14 @@ static unsafe void Run(string[] args)
         lastTime = now;
         if (input.ConsumeToggleDeveloperConsole())
             ShipBuilderUi.ToggleDeveloperConsole();
+
+        if (input.ConsumeCancelAction())
+        {
+            if (isLoginMenu)
+                LoginMenuUi.TryHandleCancel();
+            else
+                ShipBuilderUi.TryHandleCancel(scene);
+        }
 
         bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
         bool uiWantsMouse = isLoginMenu || developerConsoleOpen
@@ -1245,12 +1275,18 @@ static unsafe void Run(string[] args)
             completed =>
             {
                 if (completed.Status == TaskStatus.RanToCompletion)
-                    completed.Result.Dispose();
+                {
+                    completed.Result.Client.Dispose();
+                    completed.Result.Server?.Dispose();
+                }
                 else if (completed.IsFaulted)
                     _ = completed.Exception;
             },
             TaskScheduler.Default);
     }
+
+    // Локальный dedicated server получает команду штатного завершения и сохраняет сектор перед выходом.
+    localServerProcess?.Dispose();
 
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
     // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.

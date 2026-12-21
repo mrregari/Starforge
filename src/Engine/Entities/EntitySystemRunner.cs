@@ -10,6 +10,10 @@ public sealed class EntitySystemRunner
 
     public int Count => _systems.Count;
 
+    /// <summary>Возвращает зарегистрированную систему указанного типа, если она есть.</summary>
+    public T? Find<T>() where T : class, IEntitySystem =>
+        _systems.OfType<T>().FirstOrDefault();
+
     /// <summary>Добавляет систему в конец последовательности обновления.</summary>
     public void Add(IEntitySystem system)
     {

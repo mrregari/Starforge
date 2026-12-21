@@ -67,6 +67,7 @@ public sealed class InputState
     private bool _toggleDebugArena;
     private bool _toggleDebugTelemetry;
     private bool _toggleDeveloperConsole;
+    private bool _cancelAction;
 
     public void OnKey(GlfwKey key, GlfwKeyAction action)
     {
@@ -74,7 +75,9 @@ public sealed class InputState
         {
             _heldKeys.Add(key);
 
-            if (key == GlfwKey.B)
+            if (key == GlfwKey.Escape)
+                _cancelAction = true;
+            else if (key == GlfwKey.B)
                 _toggleMode = true;
             else if (key == GlfwKey.R)
                 _toggleInspect = true;
@@ -379,6 +382,14 @@ public sealed class InputState
     {
         bool result = _toggleDeveloperConsole;
         _toggleDeveloperConsole = false;
+        return result;
+    }
+
+    /// <summary>Escape отменяет текущее действие или закрывает верхнюю панель; он не закрывает клиент.</summary>
+    public bool ConsumeCancelAction()
+    {
+        bool result = _cancelAction;
+        _cancelAction = false;
         return result;
     }
 }

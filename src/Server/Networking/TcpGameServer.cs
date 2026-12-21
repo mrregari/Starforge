@@ -41,7 +41,8 @@ public sealed class TcpGameServer(
     FileBuilderRoomStore? builderRoomStore = null,
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null,
     IReadOnlySet<Guid>? developerPlayerIds = null,
-    ServerAccessPasswordService? serverAccessPasswordService = null) : IAsyncDisposable
+    ServerAccessPasswordService? serverAccessPasswordService = null,
+    bool allowAllDeveloperCommands = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -73,6 +74,7 @@ public sealed class TcpGameServer(
     private readonly HashSet<Guid> _developerPlayerIds = developerPlayerIds is null
         ? new HashSet<Guid>()
         : new HashSet<Guid>(developerPlayerIds);
+    private readonly bool _allowAllDeveloperCommands = allowAllDeveloperCommands;
     private readonly DeveloperCommandRegistry _developerCommands = new();
     private readonly ConcurrentDictionary<string, AuthenticationFailureWindow> _authenticationFailures = new(StringComparer.Ordinal);
     private SectorRuntimeManager _sectorRuntimes = null!;
@@ -1670,8 +1672,10 @@ public sealed class TcpGameServer(
     {
         bool accepted;
         string message;
+        bool? arenaCollisionState = null;
+        SectorRuntime? arenaRuntime = null;
 
-        if (!_developerPlayerIds.Contains(sender.PlayerId))
+        if (!_allowAllDeveloperCommands && !_developerPlayerIds.Contains(sender.PlayerId))
         {
             accepted = false;
             message = "Команда отклонена: для этого PlayerId не выдан доступ разработчика.";
@@ -1690,8 +1694,27 @@ public sealed class TcpGameServer(
                     _sectorRuntimes.LoadedRuntimeCount,
                     _sectorRuntimes.ActiveRuntimeCount);
 
-                accepted = TryExecuteDeveloperCommand(sender, command.Command, context, out message);
+                accepted = TryExecuteDeveloperCommand(
+                    sender, command.Command, context, out message, out arenaCollisionState);
+                if (accepted && arenaCollisionState.HasValue)
+                    arenaRuntime = sender.Runtime;
             }
+        }
+
+        if (accepted && arenaCollisionState.HasValue && arenaRuntime is not null)
+        {
+            var stateMessage = new ServerMessage(
+                NetworkMessageTypes.DebugArenaState,
+                Message: arenaCollisionState.Value
+                    ? "Физика тестовой арены включена."
+                    : "Физика тестовой арены выключена.",
+                DebugArenaCollisionEnabled: arenaCollisionState.Value);
+
+            ClientConnection[] observers = _clients.Values
+                .Where(connection => ReferenceEquals(connection.Runtime, arenaRuntime))
+                .ToArray();
+            foreach (ClientConnection observer in observers)
+                await observer.SendAsync(stateMessage, cancellationToken);
         }
 
         await sender.SendAsync(new ServerMessage(
@@ -1706,9 +1729,11 @@ public sealed class TcpGameServer(
         ClientConnection sender,
         string commandLine,
         DeveloperCommandContext context,
-        out string message)
+        out string message,
+        out bool? arenaCollisionState)
     {
         message = "Некорректная developer-команда.";
+        arenaCollisionState = null;
         if (string.IsNullOrWhiteSpace(commandLine)
             || commandLine.Length > DeveloperCommandRegistry.MaximumCommandLength
             || commandLine.Any(char.IsControl))
@@ -1719,6 +1744,36 @@ public sealed class TcpGameServer(
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0)
             return false;
+
+        if (parts[0].Equals("arena_collision", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length != 2
+                || !(parts[1].Equals("on", StringComparison.OrdinalIgnoreCase)
+                    || parts[1].Equals("off", StringComparison.OrdinalIgnoreCase)))
+            {
+                message = "Использование: arena_collision on|off";
+                return false;
+            }
+
+            if (!context.IsHomeSector)
+            {
+                message = "Физика тестовой арены доступна только в Home Sector.";
+                return false;
+            }
+
+            bool enabled = parts[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+            if (!sender.Runtime.TrySetDebugArenaCollisionEnabled(enabled))
+            {
+                message = "В текущем секторе не зарегистрирована система коллизий тестовой арены.";
+                return false;
+            }
+
+            arenaCollisionState = enabled;
+            message = enabled
+                ? "Серверная физика тестовой арены включена."
+                : "Серверная физика тестовой арены выключена.";
+            return true;
+        }
 
         if (parts[0].Equals("spawnship", StringComparison.OrdinalIgnoreCase))
         {
@@ -2870,7 +2925,8 @@ public sealed class TcpGameServer(
             ControlledEntityId: connection.ControlledEntityId,
             RemoteShips: remoteShips,
             ControlledSectorId: controlledSectorId,
-            ControlledSectorCoordinates: controlledSectorCoordinates);
+            ControlledSectorCoordinates: controlledSectorCoordinates,
+            DebugArenaCollisionEnabled: connection.Runtime.DebugArenaCollisionEnabled);
     }
 
     private ServerMessage? CreateEntityDelta(

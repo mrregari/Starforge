@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 30;
+    public const int Version = 31;
 }
 
 public static class NetworkMessageTypes
@@ -43,6 +43,7 @@ public static class NetworkMessageTypes
     public const string AuthenticationChallenge = "authenticationChallenge";
     public const string AuthenticationProof = "authenticationProof";
     public const string DeveloperCommand = "developerCommand";
+    public const string DebugArenaState = "debugArenaState";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -511,4 +512,5 @@ public sealed record ServerMessage(
     SectorId? ControlledSectorId = null,
     SectorCoordinates? ControlledSectorCoordinates = null,
     SpatialBlockState[]? SpatialBlocks = null,
-    RemoteShipGeometryDelta[]? RemoteShipDeltas = null);
+    RemoteShipGeometryDelta[]? RemoteShipDeltas = null,
+    bool? DebugArenaCollisionEnabled = null);

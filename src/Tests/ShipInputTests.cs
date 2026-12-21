@@ -9,6 +9,19 @@ namespace Starforge.Tests;
 public sealed class ShipInputTests
 {
     [Fact]
+    public void InputState_EscapeIsAConsumableCancelActionNotAWindowClose()
+    {
+        var input = new InputState();
+
+        input.OnKey(GlfwKey.Escape, GlfwKeyAction.Press);
+        Assert.True(input.ConsumeCancelAction());
+        Assert.False(input.ConsumeCancelAction());
+
+        input.OnKey(GlfwKey.Escape, GlfwKeyAction.Release);
+        Assert.False(input.ConsumeCancelAction());
+    }
+
+    [Fact]
     public void InputState_MapsWAndSToForwardAndReverseMovement()
     {
         var input = new InputState();

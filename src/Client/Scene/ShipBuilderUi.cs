@@ -13,10 +13,34 @@ namespace Starforge.Client;
 /// </summary>
 public static class ShipBuilderUi
 {
+    private const string DeveloperConsolePanelId = "developer-console";
+
+    public static GameUiPanelStack OpenPanels { get; } = new();
     public static bool DeveloperConsoleVisible { get; private set; }
 
-    public static void ToggleDeveloperConsole() =>
-        DeveloperConsoleVisible = !DeveloperConsoleVisible;
+    public static void ToggleDeveloperConsole()
+    {
+        if (DeveloperConsoleVisible)
+        {
+            DeveloperConsoleVisible = false;
+            OpenPanels.Remove(DeveloperConsolePanelId);
+            return;
+        }
+
+        DeveloperConsoleVisible = true;
+        OpenPanels.Open(DeveloperConsolePanelId, () => DeveloperConsoleVisible = false);
+    }
+
+    /// <summary>Escape сначала закрывает верхнюю панель, затем отменяет выделение/инструмент верфи.</summary>
+    public static bool TryHandleCancel(ShipBuilderScene scene)
+    {
+        ArgumentNullException.ThrowIfNull(scene);
+        return OpenPanels.TryCloseTopmost() || scene.CancelCurrentAction();
+    }
+
+    /// <summary>Регистрирует окно или панель для закрытия клавишей Escape.</summary>
+    public static void OpenPanel(string id, Action close) => OpenPanels.Open(id, close);
+
     public static void Draw(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {
         if (scene.Mode == ClientGameMode.Builder)

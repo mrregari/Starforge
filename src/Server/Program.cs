@@ -56,6 +56,9 @@ Console.WriteLine($"Реестр ключей устройств: {identityRegis
 Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
 
 string? serverAccessPassword = Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD");
+if (args.Contains("--prompt-access-password", StringComparer.Ordinal))
+    serverAccessPassword = ReadServerAccessPassword();
+
 ServerAccessPasswordService? serverAccessPasswordService =
     string.IsNullOrEmpty(serverAccessPassword)
         ? null
@@ -78,10 +81,16 @@ catch (FormatException exception)
         $"Некорректное значение {DeveloperAccessList.EnvironmentVariableName}: {exception.Message}",
         exception);
 }
+bool allowAllDeveloperCommands = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_DEVELOPER_ALLOW_ALL"),
+    "true",
+    StringComparison.OrdinalIgnoreCase);
 Console.WriteLine(
-    developerPlayerIds.Count == 0
-        ? "Developer-команды отключены: список PlayerId пуст."
-        : $"Developer-доступ выдан для {developerPlayerIds.Count} PlayerId.");
+    allowAllDeveloperCommands
+        ? "Developer-команды разрешены локальному одиночному серверу."
+        : developerPlayerIds.Count == 0
+            ? "Developer-команды отключены: список PlayerId пуст."
+            : $"Developer-доступ выдан для {developerPlayerIds.Count} PlayerId.");
 
 // Ключи независимы. Старые переменные окружения при первом запуске переносятся
 // в закрытый каталог keys; если сохранения существуют без ключа, запуск прекращается.
@@ -119,10 +128,16 @@ finally
     CryptographicOperations.ZeroMemory(builderSaveKey);
 }
 
-// Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
+// Dedicated server слушает все интерфейсы по умолчанию. Встроенный локальный сервер
+// задаёт 127.0.0.1 и свободный порт через окружение.
+IPAddress bindAddress = IPAddress.Parse(
+    Environment.GetEnvironmentVariable("STARFORGE_SERVER_BIND_ADDRESS") ?? IPAddress.Any.ToString());
+int serverPort = ReadServerPort(Environment.GetEnvironmentVariable("STARFORGE_SERVER_PORT"));
+
+ // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
 var networkServer = new TcpGameServer(
-    IPAddress.Any,
-    7777,
+    bindAddress,
+    serverPort,
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
@@ -133,36 +148,51 @@ var networkServer = new TcpGameServer(
     builderRoomStore,
     tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
     developerPlayerIds: developerPlayerIds,
-    serverAccessPasswordService: serverAccessPasswordService);
+    serverAccessPasswordService: serverAccessPasswordService,
+    allowAllDeveloperCommands: allowAllDeveloperCommands);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
 double last = 0;
-bool running = true;
+using var shutdownSignal = new CancellationTokenSource();
 
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;
-    running = false;
+    shutdownSignal.Cancel();
 };
 
-Console.WriteLine("Сервер запущен. Остановка: Ctrl+C");
+Task consoleControlTask = MonitorConsoleCommandsAsync(shutdownSignal);
+Task? parentMonitorTask = null;
+string? parentProcessValue = Environment.GetEnvironmentVariable("STARFORGE_PARENT_PROCESS_ID");
+if (int.TryParse(parentProcessValue, out int parentProcessId) && parentProcessId > 0)
+    parentMonitorTask = MonitorParentProcessAsync(parentProcessId, shutdownSignal);
 
-while (running)
+Console.WriteLine($"Сервер запущен на {networkServer.LocalEndpoint}. Остановка: Ctrl+C или команда shutdown.");
+
+while (!shutdownSignal.IsCancellationRequested)
 {
     double now = sw.Elapsed.TotalSeconds;
     loop.Advance(now - last, step =>
     {
         networkServer.Update((float)step);
-        if (loop.Tick % 60 == 0)
+        if (loop.Tick % 600 == 0)
             Console.WriteLine($"server tick {loop.Tick}");
     });
     last = now;
     Thread.Sleep(1);
 }
 
-Console.WriteLine("Сервер остановлен.");
+Console.WriteLine("Остановка сервера: сохранение мира...");
+shutdownSignal.Cancel();
+try { await consoleControlTask; }
+catch (OperationCanceledException) { }
+if (parentMonitorTask is not null)
+{
+    try { await parentMonitorTask; }
+    catch (OperationCanceledException) { }
+}
 acmeRenewalCancellation.Cancel();
 if (acmeRenewalTask is not null)
 {
@@ -214,4 +244,88 @@ static string GetDefaultDataDirectory()
     }
 
     return target;
+}
+ 
+static int ReadServerPort(string? configuredPort)
+{
+    if (string.IsNullOrWhiteSpace(configuredPort))
+        return 7777;
+    if (!int.TryParse(configuredPort, out int port) || port is < 1 or > 65535)
+        throw new InvalidOperationException("STARFORGE_SERVER_PORT должен быть числом от 1 до 65535.");
+    return port;
+}
+
+static string? ReadServerAccessPassword()
+{
+    if (Console.IsInputRedirected || Console.IsOutputRedirected)
+        throw new InvalidOperationException(
+            "Нельзя запросить пароль в перенаправленном терминале. Укажите STARFORGE_SERVER_ACCESS_PASSWORD.");
+
+    Console.WriteLine("Пароль доступа к закрытому серверу (Enter — публичный сервер):");
+    var password = new System.Text.StringBuilder(128);
+    while (true)
+    {
+        ConsoleKeyInfo key = Console.ReadKey(intercept: true);
+        if (key.Key == ConsoleKey.Enter)
+        {
+            Console.WriteLine();
+            break;
+        }
+
+        if (key.Key == ConsoleKey.Backspace)
+        {
+            if (password.Length > 0)
+            {
+                password.Length--;
+                Console.Write("\b \b");
+            }
+            continue;
+        }
+
+        if (!char.IsControl(key.KeyChar) && password.Length < 128)
+        {
+            password.Append(key.KeyChar);
+            Console.Write('*');
+        }
+    }
+
+    if (password.Length == 0)
+        return null;
+    if (password.Length < 10)
+        throw new InvalidOperationException("Пароль доступа должен содержать от 10 до 128 символов.");
+    return password.ToString();
+}
+
+static async Task MonitorConsoleCommandsAsync(CancellationTokenSource shutdown)
+{
+    try
+    {
+        while (!shutdown.IsCancellationRequested)
+        {
+            string? command = await Console.In.ReadLineAsync(shutdown.Token);
+            if (command is null)
+                return;
+            if (string.Equals(command.Trim(), "shutdown", StringComparison.OrdinalIgnoreCase))
+            {
+                shutdown.Cancel();
+                return;
+            }
+        }
+    }
+    catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+}
+
+static async Task MonitorParentProcessAsync(int parentProcessId, CancellationTokenSource shutdown)
+{
+    try
+    {
+        using Process parent = Process.GetProcessById(parentProcessId);
+        await parent.WaitForExitAsync(shutdown.Token);
+        shutdown.Cancel();
+    }
+    catch (ArgumentException)
+    {
+        shutdown.Cancel();
+    }
+    catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
 }

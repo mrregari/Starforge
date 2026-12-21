@@ -33,6 +33,20 @@ public sealed class SectorRuntime
     public SectorManager Sectors { get; } = new();
     public DateTimeOffset LastSavedAtUtc { get; internal set; }
 
+    public bool DebugArenaCollisionEnabled =>
+        Systems.Find<GameShared.Systems.StaticBoxCollisionSystem>()?.Enabled ?? false;
+
+    public bool TrySetDebugArenaCollisionEnabled(bool enabled)
+    {
+        GameShared.Systems.StaticBoxCollisionSystem? collision =
+            Systems.Find<GameShared.Systems.StaticBoxCollisionSystem>();
+        if (collision is null)
+            return false;
+
+        collision.Enabled = enabled;
+        return true;
+    }
+
     /// <summary>Сектор активен, пока в нём находится хотя бы один подключённый игрок.</summary>
     public bool IsActive => ConnectedPlayerCount > 0;
     public int ConnectedPlayerCount { get; private set; }

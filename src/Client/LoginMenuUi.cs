@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
@@ -12,7 +13,8 @@ public sealed record ClientLoginRequest(
     string AccountName,
     string AccountPassword,
     bool RegisterAccount,
-    string ServerAccessPassword);
+    string ServerAccessPassword,
+    bool StartLocalServer = false);
 
 /// <summary>Экран авторизации внутри основного окна клиента Starforge.</summary>
 public static class LoginMenuUi
@@ -22,6 +24,7 @@ public static class LoginMenuUi
     private static readonly ImInputString AccountName = new(128, ""u8);
     private static readonly ImInputString AccountPassword = new(512, ""u8);
     private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
+    private static readonly ImInputString LocalServerAccessPassword = new(512, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
@@ -32,6 +35,8 @@ public static class LoginMenuUi
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordHint = "Пароль доступа к закрытому серверу\0"u8.ToArray();
+    private static readonly byte[] LocalServerAccessPasswordLabel = "ПАРОЛЬ ЛОКАЛЬНОГО СЕРВЕРА\0"u8.ToArray();
+    private static readonly byte[] LocalServerAccessPasswordHint = "10–128 символов; можно оставить сгенерированный\0"u8.ToArray();
     private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
@@ -40,6 +45,7 @@ public static class LoginMenuUi
     private static bool _registerAccount;
     private static bool _initialized;
     private static bool _isConnecting;
+    private static bool _showLocalServerSetup;
     private static ClientLoginRequest? _pendingLoginRequest;
     private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
 
@@ -138,6 +144,13 @@ public static class LoginMenuUi
                     }
                 }
 
+                if (!_isConnecting && ImGui.Button("ОДИНОЧНАЯ ИГРА"u8))
+                {
+                    if (LocalServerAccessPassword.ToString().Length < 10)
+                        LocalServerAccessPassword.SetValue(Convert.ToHexString(RandomNumberGenerator.GetBytes(18)).AsSpan());
+                    _showLocalServerSetup = true;
+                }
+
                 if (!_isConnecting && profiles.Length > 1 && ImGui.Button("УДАЛИТЬ ПРОФИЛЬ"u8))
                 {
                     try
@@ -161,6 +174,87 @@ public static class LoginMenuUi
                 "Закрытый ключ устройства не покидает устройство. На другом устройстве используйте тот же аккаунт.");
         }
         ImGui.End();
+
+        if (_showLocalServerSetup)
+            DrawLocalServerSetup(viewportWidth, viewportHeight);
+    }
+
+    private static void DrawLocalServerSetup(int viewportWidth, int viewportHeight)
+    {
+        float width = Math.Min(520, Math.Max(420, viewportWidth - 48));
+        float height = 270;
+        ImGui.SetNextWindowPos(
+            new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - height) * 0.5f)),
+            ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
+
+        if (ImGui.Begin("STARFORGE / LOCAL SERVER SETUP"u8))
+        {
+            ImGui.Text("ОДИНОЧНАЯ ИГРА");
+            ImGui.Separator();
+            ImGui.TextWrapped(
+                "Клиент запустит отдельный локальный сервер, подключится к нему и будет играть по тому же сетевому протоколу, что и в мультиплеере.");
+            DrawInput(
+                LocalServerAccessPasswordLabel,
+                LocalServerAccessPasswordHint,
+                LocalServerAccessPassword,
+                ImGuiInputTextFlags.Password);
+            ImGui.TextWrapped(
+                "Это общий пароль доступа к вашему локальному серверу, а не пароль аккаунта. " +
+                "Он будет передан дочернему серверному процессу через окружение, не через аргументы командной строки.");
+
+            if (!_isConnecting && ImGui.Button("ЗАПУСТИТЬ ОДИНОЧНУЮ ИГРУ"u8))
+            {
+                PlayerProfile? profile = Profiles.GetProfiles()
+                    .FirstOrDefault(candidate => candidate.Id == _selectedProfileId);
+                if (profile is null)
+                {
+                    _status = "Сначала создайте или выберите локальный профиль.";
+                }
+                else
+                {
+                    try
+                    {
+                        string serverPassword = LocalServerAccessPassword.ToString();
+                        if (serverPassword.Length is < 10 or > 128)
+                            throw new InvalidOperationException("Пароль локального сервера должен содержать от 10 до 128 символов.");
+
+                        ClientLoginRequest request = CreateLoginRequest(profile) with
+                        {
+                            Host = "127.0.0.1",
+                            Port = 0,
+                            ServerAccessPassword = serverPassword,
+                            StartLocalServer = true
+                        };
+
+                        _pendingLoginRequest = request;
+                        _isConnecting = true;
+                        _showLocalServerSetup = false;
+                        AccountPassword.SetValue(string.Empty.AsSpan());
+                        LocalServerAccessPassword.SetValue(string.Empty.AsSpan());
+                        _status = "Запуск локального сервера и подключение...";
+                    }
+                    catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+                    {
+                        _status = $"Не удалось запустить одиночную игру: {exception.Message}";
+                    }
+                }
+            }
+
+            if (!_isConnecting && ImGui.Button("ОТМЕНА"u8))
+                _showLocalServerSetup = false;
+        }
+        ImGui.End();
+    }
+
+    public static bool TryHandleCancel()
+    {
+        if (!_showLocalServerSetup)
+            return false;
+
+        _showLocalServerSetup = false;
+        LocalServerAccessPassword.SetValue(string.Empty.AsSpan());
+        return true;
     }
 
     public static bool TryTakeLoginRequest(out ClientLoginRequest? request)

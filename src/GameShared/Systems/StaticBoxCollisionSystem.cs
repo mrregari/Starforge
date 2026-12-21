@@ -26,6 +26,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     private readonly StaticCollider[] _obstacles;
     private readonly ConvexBlockShape _shipCollisionShape;
 
+    /// <summary>Позволяет серверу временно отключить физику debug-арены вместе с её визуализацией.</summary>
+    public bool Enabled { get; set; } = true;
+
     public StaticBoxCollisionSystem(IEnumerable<DebugArenaPrimitive>? geometry = null)
     {
         IEnumerable<DebugArenaPrimitive> source = geometry ?? DebugArenaGeometry.Primitives;
@@ -64,6 +67,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     public void Update(EntityManager entities, float deltaSeconds)
     {
         ArgumentNullException.ThrowIfNull(entities);
+        if (!Enabled)
+            return;
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
         if (deltaSeconds <= 1e-6f)
