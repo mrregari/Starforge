@@ -25,7 +25,7 @@ public static class ShipBuilderUi
             DeveloperConsoleVisible = false;
             return true;
         }
-        if (scene.DebugTelemetryVisible)
+        if (scene.Mode == ClientGameMode.Gameplay && scene.DebugTelemetryVisible)
         {
             scene.SetDebugTelemetryVisible(false);
             return true;
