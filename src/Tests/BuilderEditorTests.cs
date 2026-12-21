@@ -105,13 +105,29 @@ public sealed class BuilderEditorTests
         }
         scene.Ship.RemoveBlocks(starterBlocks);
 
+        // Убираем оставшиеся пространственные двигатели стартового корабля:
+        // тест должен проверять только контакт с ядром, без посторонних OBB.
+        long coreInstanceId = scene.Ship.CoreSpatialInstanceId;
+        foreach (SpatialBlock block in scene.Ship.SpatialBlocks
+                     .Where(block => block.InstanceId != coreInstanceId)
+                     .ToArray())
+        {
+            scene.Ship.TryRemoveSpatialBlock(block.InstanceId);
+        }
+
+        Assert.Equal(1, scene.Ship.SpatialBlockCount);
+
         ushort hullId = registry.Get("block_hull").Id;
+        Vector3 positiveNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Vector3 negativeNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X - 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
         Assert.True(scene.Ship.TryPlaceSpatialBlocks(
         [
             new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
-                Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity)),
+                positiveNeighbor, BlockDimensions.Unit, Quaternion.Identity)),
             new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
-                -Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity))
+                negativeNeighbor, BlockDimensions.Unit, Quaternion.Identity))
         ], out long[] placedIds));
         Assert.Equal(2, placedIds.Length);
 
