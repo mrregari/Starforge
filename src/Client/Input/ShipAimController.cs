@@ -49,6 +49,21 @@ public sealed class ShipAimController
         _hasPreviousRotation = true;
     }
 
+    /// <summary>Задаёт абсолютное мировое направление прицеливания, например по экранному лучу камеры.</summary>
+    public void SetTargetDirection(Vector3 worldDirection)
+    {
+        if (!float.IsFinite(worldDirection.X) || !float.IsFinite(worldDirection.Y)
+            || !float.IsFinite(worldDirection.Z) || worldDirection.LengthSquared() < 1e-8f)
+            return;
+
+        worldDirection = Vector3.Normalize(worldDirection);
+        _targetYaw = MathF.Atan2(worldDirection.X, -worldDirection.Z);
+        _targetPitch = Math.Clamp(
+            MathF.Asin(Math.Clamp(worldDirection.Y, -1f, 1f)),
+            -MaximumPitch,
+            MaximumPitch);
+    }
+
     /// <summary>
     /// Обновляет целевой курс относительным движением мыши и рассчитывает PD-команду
     /// по угловой ошибке и фактической угловой скорости, чтобы корабль не бесконечно раскручивался.
