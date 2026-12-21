@@ -1,6 +1,7 @@
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Systems;
 
 namespace GameShared.Components;
@@ -9,6 +10,9 @@ namespace GameShared.Components;
 public sealed class ShipStructureComponent(BlockStructure structure) : IComponent
 {
     private long _cachedGeometryRevision = long.MinValue;
+    private long _cachedCollisionProxyRevision = long.MinValue;
+    private BlockInstanceGeometry _cachedCollisionProxy;
+    private bool _cachedHasCollisionProxy;
     private ShipPropulsionStats _cachedPropulsionStats;
     private ShipThruster[] _cachedThrusters = [];
     private ShipActuatorInstance[] _cachedActuators = [];
@@ -24,6 +28,62 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
 
     public BlockStructure Structure { get; } =
         structure ?? throw new ArgumentNullException(nameof(structure));
+
+    /// <summary>
+    /// Возвращает единый консервативный коллайдер корабля в локальных координатах.
+    /// Габариты пересчитываются только после изменения геометрии/здоровья конструкции.
+    /// </summary>
+    public bool TryGetCollisionProxy(out BlockInstanceGeometry geometry)
+    {
+        long revision = Structure.GeometryRevision;
+        if (_cachedCollisionProxyRevision != revision)
+        {
+            Vector3 minimum = new(float.PositiveInfinity);
+            Vector3 maximum = new(float.NegativeInfinity);
+            bool hasGeometry = false;
+
+            foreach (SpatialBlock block in Structure.EnumerateSpatialBlocks())
+            {
+                if (block.Block.Health == 0
+                    || !Structure.IsSpatialBlockConnected(block.InstanceId))
+                {
+                    continue;
+                }
+
+                BlockDefinition? definition = Structure.Registry.Find(block.Block.Id);
+                if (definition is null)
+                    continue;
+
+                (Vector3 blockMinimum, Vector3 blockMaximum) =
+                    definition.ShapeGeometry.GetAxisAlignedBounds(block.Geometry);
+                minimum = Vector3.Min(minimum, blockMinimum);
+                maximum = Vector3.Max(maximum, blockMaximum);
+                hasGeometry = true;
+            }
+
+            if (hasGeometry)
+            {
+                Vector3 dimensions = Vector3.Max(
+                    maximum - minimum,
+                    new Vector3(0.001f));
+                _cachedCollisionProxy = new BlockInstanceGeometry(
+                    (minimum + maximum) * 0.5f,
+                    new BlockDimensions(dimensions),
+                    Quaternion.Identity);
+                _cachedHasCollisionProxy = _cachedCollisionProxy.IsValid;
+            }
+            else
+            {
+                _cachedCollisionProxy = default;
+                _cachedHasCollisionProxy = false;
+            }
+
+            _cachedCollisionProxyRevision = revision;
+        }
+
+        geometry = _cachedCollisionProxy;
+        return _cachedHasCollisionProxy;
+    }
 
     /// <summary>
     /// Возвращает установленные исполнительные модули в локальных координатах корабля.
