@@ -107,3 +107,24 @@ public sealed class LocalServerProcess : IDisposable
         }
     }
 }
+
+
+/// <summary>Владелец локального сервера: гарантирует остановку при любом выходе из клиентского Run.</summary>
+public sealed class LocalServerProcessOwner : IDisposable
+{
+    private LocalServerProcess? _process;
+
+    public LocalServerProcess? Current => Volatile.Read(ref _process);
+
+    public LocalServerProcess Start(string serverPassword)
+    {
+        Stop();
+        LocalServerProcess process = LocalServerProcess.Start(serverPassword);
+        Volatile.Write(ref _process, process);
+        return process;
+    }
+
+    public void Stop() => Interlocked.Exchange(ref _process, null)?.Dispose();
+
+    public void Dispose() => Stop();
+}

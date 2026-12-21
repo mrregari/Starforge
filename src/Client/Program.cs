@@ -273,7 +273,7 @@ static unsafe void Run(string[] args)
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? interactiveLoginTask = null;
     string? interactiveLoginAccount = null;
-    LocalServerProcess? localServerProcess = null;
+    using var localServerProcess = new LocalServerProcessOwner();
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -946,9 +946,8 @@ static unsafe void Run(string[] args)
         {
             try
             {
-                localServerProcess?.Dispose();
-                LocalServerProcess serverProcess = LocalServerProcess.Start(localRequest.ServerPassword);
-                localServerProcess = serverProcess;
+                localServerProcess.Stop();
+                LocalServerProcess serverProcess = localServerProcess.Start(localRequest.ServerPassword);
                 ClientLoginRequest localLogin = localRequest.Login;
                 interactiveLoginAccount = localLogin.AccountName;
                 interactiveLoginTask = Task.Run(() =>
@@ -980,8 +979,7 @@ static unsafe void Run(string[] args)
             catch (Exception exception)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
-                localServerProcess?.Dispose();
-                localServerProcess = null;
+                localServerProcess.Stop();
             }
         }
 
@@ -1008,7 +1006,7 @@ static unsafe void Run(string[] args)
             {
                 networkClient = interactiveLoginTask.GetAwaiter().GetResult();
                 activeConnection.Set(networkClient);
-                scene.AttachNetworkClient(networkClient, isLocalServer: localServerProcess is not null);
+                scene.AttachNetworkClient(networkClient, isLocalServer: localServerProcess.Current is not null);
                 isLoginMenu = false;
                 LoginMenuUi.ReportLoginSucceeded(interactiveLoginAccount ?? string.Empty);
                 Console.WriteLine($"Авторизация успешна: {interactiveLoginAccount}.");
@@ -1017,11 +1015,7 @@ static unsafe void Run(string[] args)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
                 Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
-                if (localServerProcess is not null)
-                {
-                    localServerProcess.Dispose();
-                    localServerProcess = null;
-                }
+                localServerProcess.Stop();
             }
             finally
             {
@@ -1310,7 +1304,7 @@ static unsafe void Run(string[] args)
     // Сначала закрываем сетевое соединение, чтобы сервер получил штатный disconnect игрока,
     // и только затем просим локальный процесс завершить работу и сохранить состояние.
     activeConnection.Dispose();
-    localServerProcess?.Dispose();
+    localServerProcess.Stop();
 
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
     // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.
