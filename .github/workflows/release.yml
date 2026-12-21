@@ -51,14 +51,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - kind: Client
-            project: src/Client/Client.csproj
-            rid: linux-x64
-            os: ubuntu-latest
-          - kind: Client
-            project: src/Client/Client.csproj
-            rid: win-x64
-            os: windows-latest
           - kind: Server
             project: src/Server/Server.csproj
             rid: linux-x64
