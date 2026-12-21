@@ -1306,6 +1306,9 @@ static unsafe void Run(string[] args)
             TaskScheduler.Default);
     }
 
+    // Сначала закрываем сетевое соединение, чтобы сервер получил штатный disconnect игрока,
+    // и только затем просим локальный процесс завершить работу и сохранить состояние.
+    activeConnection.Dispose();
     localServerProcess?.Dispose();
 
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
