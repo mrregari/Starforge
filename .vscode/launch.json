@@ -49,7 +49,7 @@
       "justMyCode": true,
       "env": {
         "STARFORGE_DATA_DIR": "${workspaceFolder}/.local-data/server",
-        "STARFORGE_SERVER_ACCESS_PASSWORD": "starforge-local-debug-access-2026"
+        "STARFORGE_SERVER_ACCESS_PASSWORD": "1234512345"
       }
     }
   ],
