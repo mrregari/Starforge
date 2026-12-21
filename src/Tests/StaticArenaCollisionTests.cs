@@ -417,6 +417,25 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
+    public void HomeSector_ArenaCollisionCanBeDisabledAndRestoredWithoutRemovingSystem()
+    {
+        GameContent content = ContentLoader.Load();
+        var runtimes = new SectorRuntimeManager(
+            GalaxyRegistry.CreateDevelopmentRegistry(), content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+
+        Assert.True(home.DebugArenaCollisionEnabled);
+        Assert.True(home.SetDebugArenaCollisionEnabled(false));
+        Assert.False(home.DebugArenaCollisionEnabled);
+        Assert.True(home.SetDebugArenaCollisionEnabled(true));
+        Assert.True(home.DebugArenaCollisionEnabled);
+
+        SectorRuntime other = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Assert.False(other.SetDebugArenaCollisionEnabled(false));
+        Assert.False(other.DebugArenaCollisionEnabled);
+    }
+
+    [Fact]
     public void HomeSector_RegistersArenaCollisionButOtherSectorsRemainUnchanged()
     {
         GameContent content = ContentLoader.Load();

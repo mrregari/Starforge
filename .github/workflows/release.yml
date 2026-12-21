@@ -67,6 +67,14 @@ jobs:
             project: src/Server/Server.csproj
             rid: win-x64
             os: windows-latest
+          - kind: Game
+            project: src/Client/Client.csproj
+            rid: linux-x64
+            os: ubuntu-latest
+          - kind: Game
+            project: src/Client/Client.csproj
+            rid: win-x64
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -86,6 +94,10 @@ jobs:
 
       - name: Publish self-contained application
         run: dotnet publish ${{ matrix.project }} --configuration Release --runtime ${{ matrix.rid }} --self-contained true -p:PublishReadyToRun=false -o artifacts/publish
+
+      - name: Publish bundled dedicated server
+        if: matrix.kind == 'Game'
+        run: dotnet publish src/Server/Server.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained true -p:PublishReadyToRun=false -o artifacts/publish/Server
 
       - name: Package release archive
         run: python .github/scripts/package_release.py --kind "${{ matrix.kind }}" --rid "${{ matrix.rid }}" --publish-dir artifacts/publish --output-dir artifacts/packages

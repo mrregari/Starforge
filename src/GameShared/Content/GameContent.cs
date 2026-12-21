@@ -22,17 +22,23 @@ public sealed class GameContent(
     public EntityManager CreateEntityManager() => new(Entities);
 
     /// <summary>Создаёт набор базовых систем симуляции в правильном порядке.</summary>
-    public EntitySystemRunner CreateSystemRunner(bool enableDebugArenaCollision = false)
+    public EntitySystemRunner CreateSystemRunner(bool enableDebugArenaCollision = false) =>
+        CreateSystemRunner(enableDebugArenaCollision, out _);
+
+    public EntitySystemRunner CreateSystemRunner(
+        bool enableDebugArenaCollision,
+        out StaticBoxCollisionSystem? debugArenaCollisionSystem)
     {
         var runner = new EntitySystemRunner();
         var physicsStep = new PhysicsStepContext();
         runner.Add(new ShipControlSystem());
         runner.Add(new KinematicMovementSystem(physicsStep));
-        if (enableDebugArenaCollision)
-            runner.Add(new StaticBoxCollisionSystem());
+        debugArenaCollisionSystem = enableDebugArenaCollision
+            ? new StaticBoxCollisionSystem()
+            : null;
+        if (debugArenaCollisionSystem is not null)
+            runner.Add(debugArenaCollisionSystem);
 
-        // Динамические корабельные контакты работают во всех игровых секторах,
-        // а статический тестовый полигон остаётся особенностью Home Sector.
         runner.Add(new DynamicShipCollisionSystem(physicsStep));
         return runner;
     }

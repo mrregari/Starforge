@@ -41,7 +41,8 @@ public sealed class TcpGameServer(
     FileBuilderRoomStore? builderRoomStore = null,
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null,
     IReadOnlySet<Guid>? developerPlayerIds = null,
-    ServerAccessPasswordService? serverAccessPasswordService = null) : IAsyncDisposable
+    ServerAccessPasswordService? serverAccessPasswordService = null,
+    bool allowLocalArenaCollisionToggle = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -66,6 +67,7 @@ public sealed class TcpGameServer(
     private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
+    private readonly bool _allowLocalArenaCollisionToggle = allowLocalArenaCollisionToggle;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
@@ -1671,7 +1673,9 @@ public sealed class TcpGameServer(
         bool accepted;
         string message;
 
-        if (!_developerPlayerIds.Contains(sender.PlayerId))
+        bool localArenaCommand = _allowLocalArenaCollisionToggle
+            && command.Command.StartsWith("arena_collision ", StringComparison.OrdinalIgnoreCase);
+        if (!_developerPlayerIds.Contains(sender.PlayerId) && !localArenaCommand)
         {
             accepted = false;
             message = "Команда отклонена: для этого PlayerId не выдан доступ разработчика.";
@@ -1719,6 +1723,28 @@ public sealed class TcpGameServer(
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0)
             return false;
+
+        if (parts[0].Equals("arena_collision", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_allowLocalArenaCollisionToggle || parts.Length != 2
+                || !context.IsHomeSector
+                || !(parts[1].Equals("on", StringComparison.OrdinalIgnoreCase)
+                    || parts[1].Equals("off", StringComparison.OrdinalIgnoreCase)))
+            {
+                message = "Использование: arena_collision on|off (только локальная игра в Home Sector).";
+                return false;
+            }
+
+            bool enabled = parts[1].Equals("on", StringComparison.OrdinalIgnoreCase);
+            if (!sender.Runtime.SetDebugArenaCollisionEnabled(enabled))
+            {
+                message = "В этом секторе нет коллайдеров тестовой арены.";
+                return false;
+            }
+
+            message = enabled ? "Коллизия тестовой арены включена." : "Коллизия тестовой арены отключена.";
+            return true;
+        }
 
         if (parts[0].Equals("spawnship", StringComparison.OrdinalIgnoreCase))
         {

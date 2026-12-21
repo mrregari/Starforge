@@ -50,6 +50,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     }
 
     public int ColliderCount => _obstacles.Length;
+    public bool Enabled { get; set; } = true;
     public int LastShipCollisionProxyCount { get; private set; }
 
     /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
@@ -66,7 +67,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         ArgumentNullException.ThrowIfNull(entities);
         if (!float.IsFinite(deltaSeconds) || deltaSeconds < 0f)
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
-        if (deltaSeconds <= 1e-6f)
+        if (!Enabled || deltaSeconds <= 1e-6f)
             return;
 
         LastShipCollisionProxyCount = 0;

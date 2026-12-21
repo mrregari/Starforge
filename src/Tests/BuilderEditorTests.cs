@@ -168,6 +168,20 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void ShipBuilderScene_EscapeCancelsActiveToolBeforeClearingSelection()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+
+        scene.SetBuilderTool(ShipBuilderTool.Remove);
+
+        Assert.Equal(ShipBuilderTool.Remove, scene.ActiveTool);
+        Assert.True(scene.CancelCurrentAction());
+        Assert.Equal(ShipBuilderTool.Select, scene.ActiveTool);
+        Assert.False(scene.CancelCurrentAction());
+    }
+
+    [Fact]
     public void ShipBuilderScene_CrosshairDriftsTowardCenterAsCameraCatchesUp()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;

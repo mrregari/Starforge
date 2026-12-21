@@ -57,12 +57,7 @@ static unsafe void Run(string[] args)
 
     // Ввод: события окна складываются в InputState, игровой код читает их оттуда.
     var input = new InputState();
-    window.OnKey += (handle, key, _, action, _) =>
-    {
-        if (key == GlfwKey.Escape && action == GlfwKeyAction.Press)
-            handle.ShouldClose = true;
-        input.OnKey(key, action);
-    };
+    window.OnKey += (_, key, _, action, _) => input.OnKey(key, action);
     window.OnMouseButton += (_, button, action, _) => input.OnMouseButton(button, action);
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
@@ -278,6 +273,7 @@ static unsafe void Run(string[] args)
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? interactiveLoginTask = null;
     string? interactiveLoginAccount = null;
+    LocalServerProcess? localServerProcess = null;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -945,6 +941,51 @@ static unsafe void Run(string[] args)
         // Сетевое подключение идёт в фоне, чтобы не блокировать цикл отрисовки Vulkan/ImGui.
         if (isLoginMenu
             && interactiveLoginTask is null
+            && LoginMenuUi.TryTakeLocalServerRequest(out LocalServerLaunchRequest? localRequest)
+            && localRequest is not null)
+        {
+            try
+            {
+                localServerProcess?.Dispose();
+                LocalServerProcess serverProcess = LocalServerProcess.Start(localRequest.ServerPassword);
+                localServerProcess = serverProcess;
+                ClientLoginRequest localLogin = localRequest.Login;
+                interactiveLoginAccount = localLogin.AccountName;
+                interactiveLoginTask = Task.Run(() =>
+                {
+                    Exception? lastError = null;
+                    for (int attempt = 0; attempt < 40; attempt++)
+                    {
+                        if (serverProcess.HasExited)
+                            throw new InvalidOperationException("Локальный сервер завершился до подключения.");
+                        try
+                        {
+                            return TcpGameClient.ConnectAsync(
+                                localLogin.Host, localLogin.Port, content.Hash,
+                                playerKeyPath: profileStore.GetPrivateKeyPath(localLogin.ProfileId),
+                                userName: localLogin.AccountName, password: localLogin.AccountPassword,
+                                registerAccount: localLogin.RegisterAccount,
+                                serverAccessPassword: localLogin.ServerAccessPassword).GetAwaiter().GetResult();
+                        }
+                        catch (Exception exception)
+                        {
+                            lastError = exception;
+                            Thread.Sleep(500);
+                        }
+                    }
+                    throw new InvalidOperationException("Не удалось подключиться к локальному серверу после 20 секунд ожидания.", lastError);
+                });
+            }
+            catch (Exception exception)
+            {
+                LoginMenuUi.ReportLoginFailure(exception.Message);
+                localServerProcess?.Dispose();
+                localServerProcess = null;
+            }
+        }
+
+        if (isLoginMenu
+            && interactiveLoginTask is null
             && LoginMenuUi.TryTakeLoginRequest(out ClientLoginRequest? loginRequest)
             && loginRequest is not null)
         {
@@ -966,7 +1007,7 @@ static unsafe void Run(string[] args)
             {
                 networkClient = interactiveLoginTask.GetAwaiter().GetResult();
                 activeConnection.Set(networkClient);
-                scene.AttachNetworkClient(networkClient);
+                scene.AttachNetworkClient(networkClient, isLocalServer: localServerProcess is not null);
                 isLoginMenu = false;
                 LoginMenuUi.ReportLoginSucceeded(interactiveLoginAccount ?? string.Empty);
                 Console.WriteLine($"Авторизация успешна: {interactiveLoginAccount}.");
@@ -975,6 +1016,11 @@ static unsafe void Run(string[] args)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
                 Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
+                if (localServerProcess is not null)
+                {
+                    localServerProcess.Dispose();
+                    localServerProcess = null;
+                }
             }
             finally
             {
@@ -1007,6 +1053,14 @@ static unsafe void Run(string[] args)
         lastTime = now;
         if (input.ConsumeToggleDeveloperConsole())
             ShipBuilderUi.ToggleDeveloperConsole();
+
+        if (input.ConsumeCancelAction())
+        {
+            if (isLoginMenu)
+                LoginMenuUi.TryCloseTopmostPanel();
+            else if (!ShipBuilderUi.TryCloseTopmostPanel(scene))
+                scene.CancelCurrentAction();
+        }
 
         bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
         bool uiWantsMouse = isLoginMenu || developerConsoleOpen
@@ -1251,6 +1305,8 @@ static unsafe void Run(string[] args)
             },
             TaskScheduler.Default);
     }
+
+    localServerProcess?.Dispose();
 
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
     // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.

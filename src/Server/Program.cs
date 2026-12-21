@@ -120,8 +120,13 @@ finally
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
+string? configuredBindAddress = Environment.GetEnvironmentVariable("STARFORGE_BIND_ADDRESS");
+IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
+    ? IPAddress.Any
+    : IPAddress.Parse(configuredBindAddress);
+
 var networkServer = new TcpGameServer(
-    IPAddress.Any,
+    bindAddress,
     7777,
     content,
     () => StarterShipFactory.Create(content.Blocks),
@@ -133,23 +138,50 @@ var networkServer = new TcpGameServer(
     builderRoomStore,
     tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
     developerPlayerIds: developerPlayerIds,
-    serverAccessPasswordService: serverAccessPasswordService);
+    serverAccessPasswordService: serverAccessPasswordService,
+    allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
+        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal));
 networkServer.Start();
 
 var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
 double last = 0;
-bool running = true;
+using var shutdown = new CancellationTokenSource();
+bool parentControlEnabled = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_PARENT_CONTROL"), "1", StringComparison.Ordinal);
+Task? parentControlTask = parentControlEnabled
+    ? Task.Run(async () =>
+    {
+        try
+        {
+            while (await Console.In.ReadLineAsync(shutdown.Token) is string command)
+            {
+                if (command.Trim().Equals("shutdown", StringComparison.OrdinalIgnoreCase))
+                {
+                    shutdown.Cancel();
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+        catch (IOException exception)
+        {
+            Console.Error.WriteLine($"Канал управления локальным сервером закрыт: {exception.Message}");
+            shutdown.Cancel();
+        }
+    })
+    : null;
 
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;
-    running = false;
+    shutdown.Cancel();
 };
 
-Console.WriteLine("Сервер запущен. Остановка: Ctrl+C");
+Console.WriteLine("Сервер запущен. Остановка: Ctrl+C" +
+    (parentControlEnabled ? " или команда управляющего процесса." : string.Empty));
 
-while (running)
+while (!shutdown.IsCancellationRequested)
 {
     double now = sw.Elapsed.TotalSeconds;
     loop.Advance(now - last, step =>
@@ -161,6 +193,9 @@ while (running)
     last = now;
     Thread.Sleep(1);
 }
+
+if (parentControlTask is not null)
+    await parentControlTask;
 
 Console.WriteLine("Сервер остановлен.");
 acmeRenewalCancellation.Cancel();

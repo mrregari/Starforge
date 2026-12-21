@@ -33,6 +33,15 @@ public sealed class DebugTestArenaTests
     }
 
     [Fact]
+    public void InputState_EscapeRequestsCancellationWithoutClosingWindow()
+    {
+        var input = new InputState();
+        input.OnKey(GlfwKey.Escape, GlfwKeyAction.Press);
+        Assert.True(input.ConsumeCancelAction());
+        Assert.False(input.ConsumeCancelAction());
+    }
+
+    [Fact]
     public void InputState_ExposesConsumableDeveloperConsoleHotkey()
     {
         var input = new InputState();

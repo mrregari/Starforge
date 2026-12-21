@@ -9,9 +9,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def build_readme(kind: str, rid: str) -> str:
-    if kind == "Client":
+    if kind in ("Client", "Game"):
         launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
-        return f"""Starforge Client ({rid})
+        return f"""Starforge {("Game" if kind == "Game" else "Client")} ({rid})
 
 Запуск:
 1. Распакуйте весь архив в отдельную папку.
@@ -19,6 +19,7 @@ def build_readme(kind: str, rid: str) -> str:
 
 Клиент собран как self-contained приложение: устанавливать .NET Runtime не требуется.
 Для запуска необходимы актуальный драйвер видеокарты и поддержка Vulkan.
+Для одиночной игры нажмите «ОДИНОЧНАЯ ИГРА» в меню клиента: сервер находится в папке Server.
 Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
 """
     launch = "Запустите Server.exe." if rid.startswith("win-") else "Запустите ./Server."
@@ -50,7 +51,7 @@ def build_readme(kind: str, rid: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--kind", choices=("Client", "Server"), required=True)
+    parser.add_argument("--kind", choices=("Client", "Server", "Game"), required=True)
     parser.add_argument("--rid", required=True)
     parser.add_argument("--publish-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -60,9 +61,15 @@ def main() -> None:
     if not source.is_dir() or not any(source.iterdir()):
         raise SystemExit(f"Каталог публикации пуст или отсутствует: {source}")
 
-    executable = f"{args.kind}.exe" if args.rid.startswith("win-") else args.kind
+    executable_kind = "Client" if args.kind == "Game" else args.kind
+    executable = f"{executable_kind}.exe" if args.rid.startswith("win-") else executable_kind
     if not (source / executable).is_file():
         raise SystemExit(f"Не найден self-contained apphost: {source / executable}")
+
+    if args.kind == "Game":
+        server_executable = "Server.exe" if args.rid.startswith("win-") else "Server"
+        if not (source / "Server" / server_executable).is_file():
+            raise SystemExit("В Game-пакете отсутствует папка Server с исполняемым файлом.")
 
     package_name = f"Starforge-{args.kind}-{args.rid}"
     args.output_dir.mkdir(parents=True, exist_ok=True)
