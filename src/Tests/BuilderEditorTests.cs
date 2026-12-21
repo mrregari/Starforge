@@ -45,6 +45,29 @@ public sealed class BuilderEditorTests
         return BlockRegistry.Build(prototypes, factories);
     }
 
+    private static (float X, float Y, long InstanceId) FindBuilderHit(
+        ShipBuilderScene scene,
+        long excludedInstanceId = 0)
+    {
+        const float width = 1280f;
+        const float height = 720f;
+
+        for (int y = 0; y <= (int)height; y += 4)
+        for (int x = 0; x <= (int)width; x += 4)
+        {
+            if (!scene.Camera.TryCreateScreenRay(
+                    x, y, width, height, out Vector3 origin, out Vector3 direction)
+                || !scene.Ship.RaycastSpatial(
+                    origin, direction, 20f, out SpatialBlockRaycastHit hit, includeLegacy: true)
+                || hit.Block.InstanceId == excludedInstanceId)
+                continue;
+
+            return (x, y, hit.Block.InstanceId);
+        }
+
+        throw new InvalidOperationException("Не удалось найти видимый блок для теста редактора.");
+    }
+
     [Fact]
     public void ClientMixedBlockRemoveCommand_ValidatesGridCoordinatesAndSpatialIds()
     {
@@ -59,6 +82,62 @@ public sealed class BuilderEditorTests
         Assert.False((command with { SpatialInstanceIds = [12, 12] }).IsValid);
         Assert.False((command with { SpatialInstanceIds = [0] }).IsValid);
         Assert.False((command with { LegacyCells = [], SpatialInstanceIds = [] }).IsValid);
+    }
+
+    [Fact]
+    public void ShipBuilderScene_RemoveToolDeletesExistingSelectionBeforeCursorTarget()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+
+        // Оставляем ядро и создаём два независимых блока, чтобы удаление одного
+        // не могло снести второй как отсоединённую часть.
+        var starterBlocks = new List<(int X, int Y, int Z)>();
+        for (int z = 0; z < scene.Ship.Grid.SizeZ; z++)
+        for (int y = 0; y < scene.Ship.Grid.SizeY; y++)
+        for (int x = 0; x < scene.Ship.Grid.SizeX; x++)
+        {
+            if ((x, y, z) != scene.Ship.Core && !scene.Ship.Grid.GetBlock(x, y, z).IsAir)
+                starterBlocks.Add((x, y, z));
+        }
+        scene.Ship.RemoveBlocks(starterBlocks);
+
+        ushort hullId = registry.Get("block_hull").Id;
+        Assert.True(scene.Ship.TryPlaceSpatialBlocks(
+        [
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity)),
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                -Vector3.UnitX, BlockDimensions.Unit, Quaternion.Identity))
+        ], out long[] placedIds));
+        Assert.Equal(2, placedIds.Length);
+
+        var first = FindBuilderHit(scene);
+        var second = FindBuilderHit(scene, first.InstanceId);
+        Assert.NotEqual(first.InstanceId, second.InstanceId);
+
+        var input = new InputState();
+        input.OnCursorPos(first.X, first.Y);
+        input.OnMouseButton(GlfwMouseButton.Middle, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f);
+        Assert.Equal(1, scene.SelectedBlockCount);
+        Assert.True(scene.Ship.TryGetSpatialBlock(first.InstanceId, out _));
+
+        // После переключения инструмента курсор наведен уже на другой блок.
+        // Удалить нужно ранее выделенный блок, а не новый объект под курсором.
+        scene.SetBuilderTool(ShipBuilderTool.Remove);
+        input.OnCursorPos(second.X, second.Y);
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f);
+
+        Assert.False(scene.Ship.TryGetSpatialBlock(first.InstanceId, out _));
+        Assert.True(scene.Ship.TryGetSpatialBlock(second.InstanceId, out _));
+        Assert.Equal(0, scene.SelectedBlockCount);
+
+        // Если выделения нет, тот же инструмент удаляет блок под курсором.
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f);
+        Assert.False(scene.Ship.TryGetSpatialBlock(second.InstanceId, out _));
     }
 
     [Fact]
