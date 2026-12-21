@@ -901,12 +901,11 @@ public sealed class ShipBuilderScene
                     break;
 
                 case ShipBuilderTool.Remove:
-                    // Инструмент удаления всегда работает с блоком под текущим курсором,
-                    // а не со старым выделением, оставшимся после другого инструмента.
-                    _selectedBlocks.Clear();
-                    _selectedSpatialBlocks.Clear();
-                    _spatialSelectionAnchor = 0;
-                    SelectTarget(placeSelectGroup, addToSelection: false);
+                    // Если пользователь заранее выделил блоки, удаляем именно выделение.
+                    // Без выделения инструмент работает по блоку под курсором; Shift+ЛКМ
+                    // в этом случае выбирает связанную группу перед удалением.
+                    if (SelectedBlockCount == 0)
+                        SelectTarget(placeSelectGroup, addToSelection: false);
                     RemoveSelection();
                     break;
 
