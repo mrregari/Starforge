@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def build_readme(kind: str, rid: str) -> str:
-    if kind in ("Client", "Game"):
+    if kind == "Game":
         launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
         return f"""Starforge {("Game" if kind == "Game" else "Client")} ({rid})
 
@@ -51,7 +51,7 @@ def build_readme(kind: str, rid: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--kind", choices=("Client", "Server", "Game"), required=True)
+    parser.add_argument("--kind", choices=("Server", "Game"), required=True)
     parser.add_argument("--rid", required=True)
     parser.add_argument("--publish-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)

@@ -154,9 +154,10 @@ Task? parentControlTask = parentControlEnabled
     {
         try
         {
-            while (await Console.In.ReadLineAsync(shutdown.Token) is string command)
+            while (true)
             {
-                if (command.Trim().Equals("shutdown", StringComparison.OrdinalIgnoreCase))
+                string? command = await Console.In.ReadLineAsync(shutdown.Token);
+                if (command is null || command.Trim().Equals("shutdown", StringComparison.OrdinalIgnoreCase))
                 {
                     shutdown.Cancel();
                     break;
