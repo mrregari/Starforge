@@ -27,11 +27,13 @@ public static class ShipBuilderUi
         if (DeveloperConsoleVisible)
             DeveloperConsoleUi.Draw(scene, viewportWidth, viewportHeight);
 
-        if (scene.Mode == ClientGameMode.Gameplay && !DeveloperConsoleVisible)
+        if (scene.Mode == ClientGameMode.Gameplay
+            && scene.HasAimCursorPosition
+            && !DeveloperConsoleVisible)
             DrawGameplayCrosshair(scene.AimCursorPosition);
     }
 
-    /// <summary>Рисует прицел поверх сцены в той же экранной точке, куда указывает мышь.</summary>
+    /// <summary>Рисует экранную проекцию мирового направления прицеливания.</summary>
     private static void DrawGameplayCrosshair((float X, float Y) position)
     {
         var drawList = ImGui.GetForegroundDrawList();
