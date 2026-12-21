@@ -949,12 +949,11 @@ static unsafe void Run(string[] args)
             && loginRequest is not null)
         {
             interactiveLoginAccount = loginRequest.AccountName;
-            string playerKeyPath = profileStore.GetPrivateKeyPath(loginRequest.ProfileId);
             interactiveLoginTask = Task.Run(() => TcpGameClient.ConnectAsync(
                 loginRequest.Host,
                 loginRequest.Port,
                 content.Hash,
-                playerKeyPath: playerKeyPath,
+                playerKeyPath: profileStore.GetPrivateKeyPath(loginRequest.ProfileId),
                 userName: loginRequest.AccountName,
                 password: loginRequest.AccountPassword,
                 registerAccount: loginRequest.RegisterAccount,
