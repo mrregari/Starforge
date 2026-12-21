@@ -1,19 +1,20 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Globalization;
-using System.Reflection;
-using System.Text.Json;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
-using GameShared.Networking;
 
 namespace Starforge.Client;
 
-/// <summary>
-/// Стартовый лаунчер. Каждый локальный профиль запускается в отдельном процессе
-/// со своим ключом и, следовательно, отдельным серверным PlayerId.
-/// </summary>
+/// <summary>Данные запроса входа, передаваемые основному циклу клиента.</summary>
+public sealed record ClientLoginRequest(
+    string Host,
+    int Port,
+    Guid ProfileId,
+    string AccountName,
+    string AccountPassword,
+    bool RegisterAccount,
+    string ServerAccessPassword);
+
+/// <summary>Экран авторизации внутри основного окна клиента Starforge.</summary>
 public static class LoginMenuUi
 {
     private static readonly PlayerProfileStore Profiles = new();
@@ -22,8 +23,6 @@ public static class LoginMenuUi
     private static readonly ImInputString AccountPassword = new(512, ""u8);
     private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
-    private static readonly Dictionary<Guid, Process> RunningInstances = [];
-    private static readonly ConcurrentQueue<string> ClientAuthStatusMessages = new();
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
     private static readonly byte[] HostHint = "127.0.0.1 или game.example.net\0"u8.ToArray();
@@ -32,23 +31,21 @@ public static class LoginMenuUi
     private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
-    private static readonly byte[] ServerAccessPasswordHint = "Локальный Run & Debug: starforge-local-debug-access-2026; публичный: пусто\0"u8.ToArray();
+    private static readonly byte[] ServerAccessPasswordHint = "Пароль доступа к закрытому серверу\0"u8.ToArray();
     private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
     private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
     private static Guid _selectedProfileId;
     private static int _port = 7777;
     private static bool _registerAccount;
-    private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
     private static bool _initialized;
+    private static bool _isConnecting;
+    private static ClientLoginRequest? _pendingLoginRequest;
+    private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
 
     public static void Draw(int viewportWidth, int viewportHeight)
     {
-        while (ClientAuthStatusMessages.TryDequeue(out string? message))
-            _status = message;
-
         EnsureInitialized();
-        CleanupExitedProcesses();
 
         float width = Math.Min(760, Math.Max(520, viewportWidth - 48));
         float height = Math.Min(700, Math.Max(520, viewportHeight - 48));
@@ -90,10 +87,8 @@ public static class LoginMenuUi
             foreach (PlayerProfile profile in profiles)
             {
                 bool selected = profile.Id == _selectedProfileId;
-                bool running = IsRunning(profile.Id);
                 string marker = selected ? "> " : "  ";
-                string state = running ? "  [ЗАПУЩЕН]" : string.Empty;
-                if (ImGui.Button($"{marker}{profile.Name}{state}##profile-{profile.Id:N}"))
+                if (ImGui.Button($"{marker}{profile.Name}##profile-{profile.Id:N}"))
                     _selectedProfileId = profile.Id;
             }
 
@@ -101,7 +96,7 @@ public static class LoginMenuUi
             ImGui.Separator();
             ImGui.Text("СОЗДАНИЕ ПРОФИЛЯ"u8);
             DrawInput(ProfileNameLabel, ProfileNameHint, NewProfileName);
-            if (ImGui.Button("СОЗДАТЬ ПРОФИЛЬ"u8))
+            if (!_isConnecting && ImGui.Button("СОЗДАТЬ ПРОФИЛЬ"u8))
             {
                 try
                 {
@@ -121,24 +116,29 @@ public static class LoginMenuUi
             {
                 ImGui.Text($"ВЫБРАН: {selectedProfile.Name}");
                 ImGui.Text($"Локальный ID: {selectedProfile.Id:D}");
-                bool running = IsRunning(selectedProfile.Id);
-                if (running)
+
+                if (_isConnecting)
                 {
-                    ImGui.Text("Этот профиль уже запущен. Для второго входа выберите другой профиль.");
+                    ImGui.Text("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ..."u8);
                 }
-                else if (ImGui.Button("ЗАПУСТИТЬ КЛИЕНТ"u8))
+                else if (ImGui.Button("ВОЙТИ В ИГРУ"u8))
                 {
                     try
                     {
-                        LaunchClient(selectedProfile);
+                        ClientLoginRequest request = CreateLoginRequest(selectedProfile);
+                        _pendingLoginRequest = request;
+                        _isConnecting = true;
+                        AccountPassword.SetValue(string.Empty.AsSpan());
+                        ServerAccessPassword.SetValue(string.Empty.AsSpan());
+                        _status = $"Подключение к {request.Host}:{request.Port}...";
                     }
-                    catch (Exception exception) when (exception is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+                    catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
                     {
-                        _status = $"Не удалось запустить клиент: {exception.Message}";
+                        _status = $"Не удалось начать вход: {exception.Message}";
                     }
                 }
 
-                if (!running && profiles.Length > 1 && ImGui.Button("УДАЛИТЬ ПРОФИЛЬ"u8))
+                if (!_isConnecting && profiles.Length > 1 && ImGui.Button("УДАЛИТЬ ПРОФИЛЬ"u8))
                 {
                     try
                     {
@@ -157,13 +157,60 @@ public static class LoginMenuUi
             ImGui.Separator();
             ImGui.TextWrapped(_status);
             ImGui.TextWrapped(
-                "Если сервер закрытый, пароль доступа подтверждается через OPAQUE и защищает весь игровой канал даже при self-signed TLS. " +
-                "Без пароля доступа клиент требует проверенный системный TLS-сертификат.");
-            ImGui.TextWrapped(
                 "Пароль аккаунта передаётся только внутри защищённого канала; сервер хранит PBKDF2-хэш и соль. " +
                 "Закрытый ключ устройства не покидает устройство. На другом устройстве используйте тот же аккаунт.");
         }
         ImGui.End();
+    }
+
+    public static bool TryTakeLoginRequest(out ClientLoginRequest? request)
+    {
+        request = _pendingLoginRequest;
+        _pendingLoginRequest = null;
+        return request is not null;
+    }
+
+    public static void ReportLoginSucceeded(string accountName)
+    {
+        _isConnecting = false;
+        _status = $"Вход в аккаунт «{accountName}» выполнен.";
+    }
+
+    public static void ReportLoginFailure(string message)
+    {
+        _isConnecting = false;
+        _status = $"Ошибка входа: {message}";
+    }
+
+    private static ClientLoginRequest CreateLoginRequest(PlayerProfile profile)
+    {
+        string host = Host.ToString().Trim();
+        if (string.IsNullOrWhiteSpace(host) || host.Length > 253 || host.Any(char.IsWhiteSpace))
+            throw new InvalidOperationException("Введите корректное DNS-имя или IP-адрес сервера.");
+
+        string accountName = AccountName.ToString().Trim();
+        string accountPassword = AccountPassword.ToString();
+        string serverAccessPassword = ServerAccessPassword.ToString();
+
+        if (accountName.Length is < 3 or > 24
+            || accountName[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
+            || accountName[^1] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
+            || accountName.Any(character =>
+                !(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.')))
+            throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
+        if (string.IsNullOrEmpty(accountPassword))
+            throw new InvalidOperationException("Введите пароль учётной записи.");
+        if (_registerAccount && (accountPassword.Length is < 10 or > 128))
+            throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
+
+        return new ClientLoginRequest(
+            host,
+            _port,
+            profile.Id,
+            accountName,
+            accountPassword,
+            _registerAccount,
+            serverAccessPassword);
     }
 
     private static void EnsureInitialized()
@@ -197,138 +244,6 @@ public static class LoginMenuUi
             {
                 value.EvaluateLength();
             }
-        }
-    }
-
-    private static bool IsRunning(Guid profileId)
-    {
-        if (!RunningInstances.TryGetValue(profileId, out Process? process))
-            return false;
-
-        try
-        {
-            if (!process.HasExited)
-                return true;
-        }
-        catch (InvalidOperationException)
-        {
-            return true;
-        }
-
-        process.Dispose();
-        RunningInstances.Remove(profileId);
-        return false;
-    }
-
-    private static void CleanupExitedProcesses()
-    {
-        foreach (Guid profileId in RunningInstances.Keys.ToArray())
-            _ = IsRunning(profileId);
-    }
-
-    private static void LaunchClient(PlayerProfile profile)
-    {
-        string host = Host.ToString().Trim();
-        if (string.IsNullOrWhiteSpace(host) || host.Length > 253 || host.Any(char.IsWhiteSpace))
-            throw new InvalidOperationException("Введите корректное DNS-имя или IP-адрес сервера.");
-
-        string accountName = AccountName.ToString().Trim();
-        string accountPassword = AccountPassword.ToString();
-        if (accountName.Length is < 3 or > 24
-            || accountName[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
-            || accountName[^1] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
-            || accountName.Any(character =>
-                !(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.')))
-            throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
-        if (string.IsNullOrEmpty(accountPassword))
-            throw new InvalidOperationException("Введите пароль учётной записи.");
-        if (_registerAccount && (accountPassword.Length is < 10 or > 128))
-            throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
-
-        if (_port is < 1 or > 65535)
-            throw new InvalidOperationException("Порт должен быть от 1 до 65535.");
-
-        string executable = Environment.ProcessPath
-            ?? throw new InvalidOperationException("Не удалось определить исполняемый файл клиента.");
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = executable,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WorkingDirectory = Environment.CurrentDirectory
-        };
-
-        // При запуске через dotnet run повторно запускаем текущую сборку, а не сам CLI-хост.
-        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-        {
-            string assemblyPath = Assembly.GetEntryAssembly()?.Location
-                ?? throw new InvalidOperationException("Не удалось определить сборку клиента.");
-            startInfo.ArgumentList.Add(assemblyPath);
-        }
-
-        startInfo.ArgumentList.Add("--connect");
-        startInfo.ArgumentList.Add(host);
-        startInfo.ArgumentList.Add(_port.ToString(CultureInfo.InvariantCulture));
-        startInfo.ArgumentList.Add("--profile");
-        startInfo.ArgumentList.Add(profile.Id.ToString("D"));
-        startInfo.ArgumentList.Add("--auth-stdin");
-
-        Process process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Операционная система не запустила новый процесс клиента.");
-
-        try
-        {
-            process.OutputDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
-            process.ErrorDataReceived += (_, eventArgs) => QueueClientAuthStatus(eventArgs.Data);
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            // Пароль не попадает в аргументы командной строки или переменные окружения.
-            // Он передаётся дочернему процессу один раз через приватный анонимный stdin pipe.
-            using (StreamWriter input = process.StandardInput)
-            {
-                string payload = JsonSerializer.Serialize(
-                    new ClientLoginCredentials(
-                        accountName,
-                        accountPassword,
-                        _registerAccount,
-                        ServerAccessPassword.ToString()),
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                input.WriteLine(payload);
-                input.Flush();
-            }
-        }
-        catch
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            process.Dispose();
-            throw;
-        }
-
-        RunningInstances[profile.Id] = process;
-        AccountPassword.SetValue(string.Empty.AsSpan());
-        ServerAccessPassword.SetValue(string.Empty.AsSpan());
-        bool wasRegistration = _registerAccount;
-        _registerAccount = false;
-        _status = wasRegistration
-            ? $"Клиент профиля «{profile.Name}» запущен: регистрация аккаунта «{accountName}»."
-            : $"Клиент профиля «{profile.Name}» запущен: вход в аккаунт «{accountName}».";
-    }
-
-    /// <summary>Показывает в лаунчере только результат серверной аутентификации, не весь debug-лог.</summary>
-    private static void QueueClientAuthStatus(string? line)
-    {
-        if (string.IsNullOrWhiteSpace(line))
-            return;
-
-        if (line.StartsWith("Авторизация успешна:", StringComparison.Ordinal)
-            || line.StartsWith("Ошибка входа:", StringComparison.Ordinal))
-        {
-            ClientAuthStatusMessages.Enqueue(line.Trim());
         }
     }
 }

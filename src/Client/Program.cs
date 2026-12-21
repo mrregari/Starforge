@@ -274,8 +274,10 @@ static unsafe void Run(string[] args)
         }
     }
 
-    using var activeConnection = networkClient;
+    using var activeConnection = new ClientConnectionLifetime(networkClient);
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
+    Task<TcpGameClient>? interactiveLoginTask = null;
+    string? interactiveLoginAccount = null;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -939,6 +941,48 @@ static unsafe void Run(string[] args)
     {
         Glfw.PollEvents();
 
+        // Авторизация из меню выполняется в том же процессе и использует уже созданное окно.
+        // Сетевое подключение идёт в фоне, чтобы не блокировать цикл отрисовки Vulkan/ImGui.
+        if (isLoginMenu
+            && interactiveLoginTask is null
+            && LoginMenuUi.TryTakeLoginRequest(out ClientLoginRequest? loginRequest)
+            && loginRequest is not null)
+        {
+            interactiveLoginAccount = loginRequest.AccountName;
+            interactiveLoginTask = Task.Run(() => TcpGameClient.ConnectAsync(
+                loginRequest.Host,
+                loginRequest.Port,
+                content.Hash,
+                playerKeyPath: profileStore.GetPrivateKeyPath(loginRequest.ProfileId),
+                userName: loginRequest.AccountName,
+                password: loginRequest.AccountPassword,
+                registerAccount: loginRequest.RegisterAccount,
+                serverAccessPassword: loginRequest.ServerAccessPassword));
+        }
+
+        if (interactiveLoginTask is { IsCompleted: true })
+        {
+            try
+            {
+                networkClient = interactiveLoginTask.GetAwaiter().GetResult();
+                activeConnection.Set(networkClient);
+                scene.AttachNetworkClient(networkClient);
+                isLoginMenu = false;
+                LoginMenuUi.ReportLoginSucceeded(interactiveLoginAccount ?? string.Empty);
+                Console.WriteLine($"Авторизация успешна: {interactiveLoginAccount}.");
+            }
+            catch (Exception exception)
+            {
+                LoginMenuUi.ReportLoginFailure(exception.Message);
+                Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
+            }
+            finally
+            {
+                interactiveLoginTask = null;
+                interactiveLoginAccount = null;
+            }
+        }
+
         if (framebufferResized)
         {
             while ((window.FramebufferSize.X <= 0 || window.FramebufferSize.Y <= 0) && !window.ShouldClose)
@@ -1194,6 +1238,20 @@ static unsafe void Run(string[] args)
         }
     }
 
+    // Если окно закрыли во время подключения, освобождаем клиент, когда handshake завершится.
+    if (interactiveLoginTask is not null)
+    {
+        _ = interactiveLoginTask.ContinueWith(
+            completed =>
+            {
+                if (completed.Status == TaskStatus.RanToCompletion)
+                    completed.Result.Dispose();
+                else if (completed.IsFaulted)
+                    _ = completed.Exception;
+            },
+            TaskScheduler.Default);
+    }
+
     // Эти дескрипторы не реализуют IDisposable, поэтому уничтожаем их вручную после ожидания GPU и до того, как
     // using-конструкции уничтожат этапы шейдеров, устройство, instance и окно.
     device.WaitIdle();
@@ -1283,4 +1341,21 @@ struct Vertex(float3 position, float3 normal)
 {
     public float3 Position = position;
     public float3 Normal = normal;
+}
+
+
+/// <summary>Освобождает сетевой клиент, даже если он был создан уже после старта окна.</summary>
+sealed class ClientConnectionLifetime(TcpGameClient? initialClient) : IDisposable
+{
+    private TcpGameClient? _client = initialClient;
+
+    public void Set(TcpGameClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        if (_client is not null)
+            throw new InvalidOperationException("Сетевое подключение уже установлено.");
+        _client = client;
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref _client, null)?.Dispose();
 }
