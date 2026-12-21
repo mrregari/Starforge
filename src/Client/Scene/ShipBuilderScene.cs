@@ -88,7 +88,7 @@ public sealed class ShipBuilderScene
     private readonly FreeCamera _gameplayCamera;
     private readonly List<BlockStructure> _structures = [];
     private readonly Mesh _cube = Mesh.CreateCube(1f);
-    private readonly TcpGameClient? _networkClient;
+    private TcpGameClient? _networkClient;
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private long _controlledEntityId;
@@ -231,6 +231,22 @@ public sealed class ShipBuilderScene
         Console.WriteLine("ЛКМ — установить блок; 1-9 — выбрать тип блока.");
         if (_networkClient is not null)
             Console.WriteLine("Схема полёта: мышь задаёт курс, WASD перемещает корабль, X/Z вращает корпус. Двигатели работают автоматически.");
+    }
+
+    /// <summary>Подключает уже авторизованный клиент к существующей сцене без пересоздания окна или renderer.</summary>
+    public void AttachNetworkClient(TcpGameClient networkClient)
+    {
+        ArgumentNullException.ThrowIfNull(networkClient);
+        if (_networkClient is not null)
+            throw new InvalidOperationException("К сцене уже подключён сетевой клиент.");
+
+        _networkClient = networkClient;
+        _lastSentShipInput = null;
+        _worldRevision = -1;
+        _entityRevision = -1;
+        _controlledEntityId = 0;
+        _controlledSectorId = null;
+        RefreshActiveStructures();
     }
 
     public BlockStructure Ship { get; private set; }
