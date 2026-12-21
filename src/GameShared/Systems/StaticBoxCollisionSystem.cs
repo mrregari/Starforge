@@ -117,7 +117,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 if (TryFindPenetration(transform, localProxyGeometry,
                         out CollisionCandidate overlap))
                 {
-                    Vector3 contactPoint = GetContactPoint(overlap);
+                    Vector3 contactPoint = GetContactPoint(transform, overlap);
                     float closingSpeed = ResolveImpact(
                         transform, physics, structure, contactPoint, overlap.Normal);
 
@@ -150,7 +150,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 transform.Rotation = ApplyAngularDisplacement(
                     transform.Rotation, angularDisplacement * timeOfImpact);
 
-                Vector3 impactPoint = GetContactPoint(impact);
+                Vector3 impactPoint = GetContactPoint(transform, impact);
                 float impactClosingSpeed = ResolveImpact(
                     transform, physics, structure, impactPoint, impact.Normal);
 
@@ -205,7 +205,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
             minimumPenetration = penetration;
             contact = new CollisionCandidate(
-                worldGeometry, obstacle, 0f, normal, penetration);
+                localProxyGeometry, obstacle, 0f, normal, penetration);
             found = true;
         }
 
@@ -249,7 +249,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
             earliestTime = timeOfImpact;
             contact = new CollisionCandidate(
-                worldGeometry, obstacle, timeOfImpact, normal, 0f);
+                localProxyGeometry, obstacle, timeOfImpact, normal, 0f);
             found = true;
         }
 
@@ -341,10 +341,14 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             : shape.GetSupportPoint(geometry, direction);
     }
 
-    private Vector3 GetContactPoint(CollisionCandidate contact)
+    private Vector3 GetContactPoint(
+        TransformComponent transform,
+        CollisionCandidate contact)
     {
+        BlockInstanceGeometry shipGeometry = ToWorldGeometry(
+            transform, contact.ShipLocalGeometry);
         Vector3 shipSurfacePoint = GetSupportFeatureCenter(
-            _shipCollisionShape, contact.ShipGeometry, -contact.Normal);
+            _shipCollisionShape, shipGeometry, -contact.Normal);
         Vector3 obstacleSurfacePoint = GetSupportFeatureCenter(
             contact.Obstacle.Shape, contact.Obstacle.Geometry, contact.Normal);
         return (shipSurfacePoint + obstacleSurfacePoint) * 0.5f;
@@ -498,7 +502,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         OrientedBox3 Broadphase);
 
     private readonly record struct CollisionCandidate(
-        BlockInstanceGeometry ShipGeometry,
+        BlockInstanceGeometry ShipLocalGeometry,
         StaticCollider Obstacle,
         float TimeOfImpact,
         Vector3 Normal,
