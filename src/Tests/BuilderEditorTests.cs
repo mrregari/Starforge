@@ -48,6 +48,7 @@ public sealed class BuilderEditorTests
 
     private static (float X, float Y, long InstanceId) FindBuilderHit(
         ShipBuilderScene scene,
+        IReadOnlySet<long> allowedInstanceIds,
         long excludedInstanceId = 0)
     {
         const float width = 1280f;
@@ -60,6 +61,7 @@ public sealed class BuilderEditorTests
                     x, y, width, height, out Vector3 origin, out Vector3 direction)
                 || !scene.Ship.RaycastSpatial(
                     origin, direction, 20f, out SpatialBlockRaycastHit hit, includeLegacy: true)
+                || !allowedInstanceIds.Contains(hit.Block.InstanceId)
                 || hit.Block.InstanceId == excludedInstanceId)
                 continue;
 
@@ -113,8 +115,9 @@ public sealed class BuilderEditorTests
         ], out long[] placedIds));
         Assert.Equal(2, placedIds.Length);
 
-        var first = FindBuilderHit(scene);
-        var second = FindBuilderHit(scene, first.InstanceId);
+        HashSet<long> placedInstanceIds = placedIds.ToHashSet();
+        var first = FindBuilderHit(scene, placedInstanceIds);
+        var second = FindBuilderHit(scene, placedInstanceIds, first.InstanceId);
         Assert.NotEqual(first.InstanceId, second.InstanceId);
 
         var input = new InputState();
@@ -136,6 +139,7 @@ public sealed class BuilderEditorTests
         Assert.Equal(0, scene.SelectedBlockCount);
 
         // Если выделения нет, тот же инструмент удаляет блок под курсором.
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Release);
         input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
         scene.Update(input, 1f / 60f);
         Assert.False(scene.Ship.TryGetSpatialBlock(second.InstanceId, out _));
