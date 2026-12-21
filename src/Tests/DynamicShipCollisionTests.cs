@@ -45,7 +45,7 @@ public sealed class DynamicShipCollisionTests
         Assert.Equal(2, collision.LastBodyCount);
         Assert.Equal(2, collision.LastCollisionShapeCount);
         Assert.Equal(1, collision.LastBroadphasePairCount);
-        Assert.Equal(1, collision.LastNarrowphaseTestCount);
+        Assert.Equal(2, collision.LastNarrowphaseTestCount);
         Assert.Equal(1, collision.LastResolvedContactCount);
         Assert.True(
             collision.LastResolvedManifoldPointCount >= 2,
@@ -309,15 +309,21 @@ public sealed class DynamicShipCollisionTests
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
         Entity ship = CreateShip(entities, content, Vector3.Zero);
-        BlockStructure structure = ship.GetComponent<ShipStructureComponent>().Structure;
-        SpatialBlock hullBlock = structure.EnumerateSpatialBlocks()
-            .First(block =>
-                block.Block.Id == content.Blocks.Get("block_hull").Id
-                && structure.IsSpatialBlockConnected(block.InstanceId));
+        ShipStructureComponent shipStructure = ship.GetComponent<ShipStructureComponent>();
+        BlockStructure structure = shipStructure.Structure;
+        Assert.True(shipStructure.TryGetCollisionProxy(out BlockInstanceGeometry shipProxy));
 
         Entity asteroid = entities.Spawn("asteroid_small");
-        asteroid.GetComponent<TransformComponent>().Position =
-            hullBlock.Geometry.Center + Vector3.UnitX * 1.25f;
+        DynamicColliderShape asteroidShape =
+            asteroid.GetComponent<DynamicColliderComponent>().Colliders[0];
+        Vector3 asteroidHalfSize = asteroidShape.Geometry.Dimensions.Value * 0.5f;
+        Vector3 asteroidLocalCenter = asteroidShape.Geometry.Center;
+        float shipRight = shipProxy.Center.X + shipProxy.Dimensions.Value.X * 0.5f;
+        Vector3 shipPosition = ship.GetComponent<TransformComponent>().Position;
+        asteroid.GetComponent<TransformComponent>().Position = new Vector3(
+            shipPosition.X + shipRight - 0.1f - asteroidLocalCenter.X + asteroidHalfSize.X,
+            shipPosition.Y + shipProxy.Center.Y - asteroidLocalCenter.Y,
+            shipPosition.Z + shipProxy.Center.Z - asteroidLocalCenter.Z);
 
         PhysicsComponent shipPhysics = ship.GetComponent<PhysicsComponent>();
         PhysicsComponent asteroidPhysics = asteroid.GetComponent<PhysicsComponent>();
@@ -340,6 +346,7 @@ public sealed class DynamicShipCollisionTests
             + asteroidPhysics.LinearVelocity * asteroidPhysics.Mass;
 
         Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(2, collision.LastCollisionShapeCount);
         Assert.Equal(1, collision.LastBroadphasePairCount);
         Assert.Equal(1, collision.LastResolvedContactCount);
         Assert.True(collision.LastNormalImpulse > 0f);
