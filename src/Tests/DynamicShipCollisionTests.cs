@@ -43,8 +43,9 @@ public sealed class DynamicShipCollisionTests
             + secondPhysics.LinearVelocity * secondPhysics.Mass;
 
         Assert.Equal(2, collision.LastBodyCount);
+        Assert.Equal(2, collision.LastCollisionShapeCount);
         Assert.Equal(1, collision.LastBroadphasePairCount);
-        Assert.True(collision.LastNarrowphaseTestCount > 0);
+        Assert.Equal(1, collision.LastNarrowphaseTestCount);
         Assert.Equal(1, collision.LastResolvedContactCount);
         Assert.True(
             collision.LastResolvedManifoldPointCount >= 2,
