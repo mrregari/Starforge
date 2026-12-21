@@ -73,7 +73,7 @@ Starforge — многопользовательская космическая 
 | Моды | Загрузка прототипов и переопределение базового контента |
 | Стройка | Gridless spatial Builder, face-aligned placement, Match Support Size, Move/Rotate/Size Gizmo, legacy-save compatibility, личная Builder-комната, copy/paste, batch operations, Undo/Redo и постоянные приватные сохранения по PlayerId (PR #70, #113) |
 | Публикация корабля | Серверная проверка ядра/связности и перенос блочной сетки в принадлежащий игроку gameplay-корабль; при включённом world persistence секторный snapshot записывается до подтверждения (PR #71) |
-| Полёт | Серверно-авторитетная 6DOF-модель тяги/инерции; static/dynamic linear и rotational CCD, contact manifolds до четырёх точек и итерационный impulse solver реализованы. Оптимизация поиска пар динамических тел вынесена в отдельную ветку |
+| Полёт | Серверно-авторитетная 6DOF-модель тяги/инерции; static/dynamic linear и rotational CCD, contact manifolds до четырёх точек и итерационный impulse solver реализованы. Sweep-and-prune оптимизация поиска пар динамических тел — PR #169, CI 469/469 |
 | Геометрия | Плоская блочная сетка и адаптивное дерево фрагментов; PR #41 сохраняет базовую сетку в snapshot v3 |
 | Adaptive voxel | Локальное subdivision, общий бюджет, учёт прочности, массы и центра масс |
 | Fracture rendering | Raycast через повреждённую геометрию, объединённый mesh, Vulkan GPU buffers |
