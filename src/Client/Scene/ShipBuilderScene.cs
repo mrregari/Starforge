@@ -719,8 +719,8 @@ public sealed class ShipBuilderScene
             _lastSentShipInput = shipInput;
         }
 
-        // Камера верфи остаётся свободной. Игровая камера плавно следует за кораблём
-        // сзади и сверху; удержание ПКМ временно отключает слежение за ориентацией.
+        // Камера верфи остаётся свободной. В полёте камера мягко сопровождает корабль по позиции,
+        // но поворачивается к мировому прицелу быстрее, чем корпус доворачивается к нему.
         if (Mode == ClientGameMode.Builder)
         {
             Camera = _builderCamera;
@@ -1667,7 +1667,7 @@ public sealed class ShipBuilderScene
                !grid.GetBlock(x, y, z + 1).IsAir && !grid.GetBlock(x, y, z - 1).IsAir;
     }
 
-    /// <summary>Обновляет луч взаимодействия из указателя редактора или центра игрового прицела.</summary>
+    /// <summary>Строит луч из курсора в верфи или из мирового направления прицела в полёте.</summary>
     private void UpdateInteractionRay(InputState input, float viewportWidth, float viewportHeight)
     {
         if (Mode == ClientGameMode.Gameplay)
