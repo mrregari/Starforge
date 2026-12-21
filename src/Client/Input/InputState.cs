@@ -10,10 +10,13 @@ public sealed class InputState
 
     private bool _hasCursor;
     private bool _hasCursorPosition;
+    private bool _hasAimCursorPosition;
     private bool _cursorPositionChanged;
     private bool _ignoreNextCursorPosition;
     private double _lastCursorX;
     private double _lastCursorY;
+    private double _aimCursorX;
+    private double _aimCursorY;
 
     public bool HasCursorPosition => _hasCursorPosition;
     public (float X, float Y) CursorPosition => ((float)_lastCursorX, (float)_lastCursorY);
@@ -22,6 +25,15 @@ public sealed class InputState
     public (float X, float Y) GetCursorPosition(float viewportWidth, float viewportHeight) =>
         _hasCursorPosition
             ? CursorPosition
+            : (viewportWidth * 0.5f, viewportHeight * 0.5f);
+
+    /// <summary>
+    /// Позиция прицела, изменяемая только обычными событиями движения мыши.
+    /// Служебный warp GLFW при смене режима указателя эту позицию не меняет.
+    /// </summary>
+    public (float X, float Y) GetAimCursorPosition(float viewportWidth, float viewportHeight) =>
+        _hasAimCursorPosition
+            ? ((float)_aimCursorX, (float)_aimCursorY)
             : (viewportWidth * 0.5f, viewportHeight * 0.5f);
 
     /// <summary>Возвращает true один раз после фактического перемещения экранного указателя.</summary>
@@ -162,6 +174,10 @@ public sealed class InputState
 
         if (!_hasCursorPosition || x != _lastCursorX || y != _lastCursorY)
             _cursorPositionChanged = true;
+
+        _aimCursorX = x;
+        _aimCursorY = y;
+        _hasAimCursorPosition = true;
 
         if (_hasCursor)
         {

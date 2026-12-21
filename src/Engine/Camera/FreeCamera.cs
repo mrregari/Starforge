@@ -17,6 +17,7 @@ public sealed class FreeCamera
     private float _pitch;
     private Vector3 _orbitTarget;
     private float _orbitDistance = 18f;
+    private Vector3 _viewUpDirection = Vector3.UnitY;
 
     public Vector3 Position { get; set; } = new(8f, 8f, 14f);
     public float Yaw
@@ -48,6 +49,9 @@ public sealed class FreeCamera
     /// <summary>Скорость сглаженного сопровождения позиции корабля, в 1/с.</summary>
     public float TargetFollowResponsiveness { get; set; } = 10f;
 
+    /// <summary>Скорость, с которой камера подстраивает свой верх под нормаль корабля, в 1/с.</summary>
+    public float ViewUpFollowResponsiveness { get; set; } = 10f;
+
     public float FieldOfViewRadians { get; set; } = MathF.PI / 3f;
     public float NearPlane { get; set; } = 0.05f;
     public float FarPlane { get; set; } = 1000f;
@@ -71,13 +75,69 @@ public sealed class FreeCamera
         }
     }
 
-    public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Vector3.UnitY));
-    public Vector3 Up => Vector3.Normalize(Vector3.Cross(Right, Forward));
+    /// <summary>Верх камеры, спроецированный в плоскость экрана.</summary>
+    public Vector3 Up => GetViewUp(Forward);
+
+    public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Up));
 
     public Matrix4x4 ViewMatrix => Matrix4x4.CreateLookAt(
         Position,
         IsOrbiting ? _orbitTarget : Position + Forward,
-        Vector3.UnitY);
+        Up);
+
+    /// <summary>Мгновенно задаёт опорный верх камеры, например при входе в полёт.</summary>
+    public void SetViewUpDirection(Vector3 worldUp)
+    {
+        if (!IsFinite(worldUp) || worldUp.LengthSquared() < 1e-10f)
+            return;
+
+        _viewUpDirection = Vector3.Normalize(worldUp);
+    }
+
+    /// <summary>
+    /// Плавно поворачивает верх камеры вслед за нормалью корабля, не меняя направление взгляда.
+    /// Это позволяет кораблю крениться вместе с камерой, не сдвигая экранный прицел.
+    /// </summary>
+    public void FollowViewUpDirection(Vector3 worldUp, float deltaSeconds)
+    {
+        if (!IsFinite(worldUp) || worldUp.LengthSquared() < 1e-10f
+            || !float.IsFinite(deltaSeconds) || deltaSeconds <= 0f
+            || !float.IsFinite(ViewUpFollowResponsiveness) || ViewUpFollowResponsiveness <= 0f)
+            return;
+
+        Vector3 targetUp = Vector3.Normalize(worldUp);
+        float blend = 1f - MathF.Exp(-ViewUpFollowResponsiveness * deltaSeconds);
+        float dot = Math.Clamp(Vector3.Dot(_viewUpDirection, targetUp), -1f, 1f);
+
+        if (dot > 0.9995f)
+        {
+            _viewUpDirection = Vector3.Normalize(Vector3.Lerp(_viewUpDirection, targetUp, blend));
+            return;
+        }
+
+        Vector3 axis = Vector3.Cross(_viewUpDirection, targetUp);
+        float axisLength = axis.Length();
+        if (axisLength < 1e-6f)
+        {
+            // При развороте нормали ровно на 180° выбираем ось, не параллельную текущему верху.
+            axis = Vector3.Cross(_viewUpDirection, Forward);
+            axisLength = axis.Length();
+            if (axisLength < 1e-6f)
+            {
+                axis = Vector3.Cross(_viewUpDirection, Vector3.UnitX);
+                axisLength = axis.Length();
+            }
+        }
+
+        if (axisLength < 1e-6f || !float.IsFinite(axisLength))
+            return;
+
+        float angle = MathF.Acos(dot) * blend;
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(axis / axisLength, angle);
+        Vector3 nextUp = Vector3.Transform(_viewUpDirection, rotation);
+        if (IsFinite(nextUp) && nextUp.LengthSquared() > 1e-10f)
+            _viewUpDirection = Vector3.Normalize(nextUp);
+    }
 
     /// <summary>Включает орбитальную камеру вокруг указанной точки.</summary>
     public void BeginOrbit(Vector3 target, float distance)
@@ -314,6 +374,23 @@ public sealed class FreeCamera
             MathF.Sin(_pitch),
             -MathF.Cos(_yaw) * cosPitch));
         Position = _orbitTarget - forward * _orbitDistance;
+    }
+
+    private Vector3 GetViewUp(Vector3 forward)
+    {
+        Vector3 up = _viewUpDirection - forward * Vector3.Dot(_viewUpDirection, forward);
+        float lengthSquared = up.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-8f)
+        {
+            // Fallback нужен только когда взгляд почти параллелен нормали корабля.
+            Vector3 fallback = MathF.Abs(forward.Y) < 0.95f ? Vector3.UnitY : Vector3.UnitZ;
+            up = fallback - forward * Vector3.Dot(fallback, forward);
+            lengthSquared = up.LengthSquared();
+        }
+
+        return lengthSquared > 1e-10f && float.IsFinite(lengthSquared)
+            ? up / MathF.Sqrt(lengthSquared)
+            : Vector3.UnitY;
     }
 
     private static bool IsFinite(Vector3 value) =>
