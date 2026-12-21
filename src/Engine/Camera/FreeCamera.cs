@@ -42,7 +42,7 @@ public sealed class FreeCamera
     public float MoveSpeed { get; set; } = 8f;
     public float MouseSensitivity { get; set; } = 0.0035f;
 
-    /// <summary>Скорость мягкого возврата к направлению корабля после свободного обзора, в 1/с.</summary>
+    /// <summary>Скорость поворота камеры к мировому направлению прицеливания, в 1/с.</summary>
     public float FollowResponsiveness { get; set; } = 11f;
 
     /// <summary>Скорость сглаженного сопровождения позиции корабля, в 1/с.</summary>
@@ -161,6 +161,42 @@ public sealed class FreeCamera
         return IsFinite(direction);
     }
 
+    /// <summary>Проецирует мировое направление на экран; подходит для world-anchored прицела.</summary>
+    public bool TryProjectDirectionToScreen(
+        Vector3 worldDirection,
+        float viewportWidth,
+        float viewportHeight,
+        out Vector2 screenPosition)
+    {
+        screenPosition = default;
+        float directionLengthSquared = worldDirection.LengthSquared();
+        if (!IsFinite(worldDirection)
+            || !float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f
+            || !float.IsFinite(viewportWidth) || !float.IsFinite(viewportHeight)
+            || viewportWidth <= 0f || viewportHeight <= 0f)
+            return false;
+
+        Vector3 point = Position
+            + worldDirection / MathF.Sqrt(directionLengthSquared) * Math.Clamp(_orbitDistance, 1f, 100f);
+        Matrix4x4 projection = CreateProjection(viewportWidth / viewportHeight);
+        projection.M22 *= -1f;
+        Matrix4x4 viewProjection = ViewMatrix * projection;
+        Vector4 clip = Vector4.Transform(new Vector4(point, 1f), viewProjection);
+        if (!float.IsFinite(clip.W) || clip.W <= 1e-6f)
+            return false;
+
+        float ndcX = clip.X / clip.W;
+        float ndcY = clip.Y / clip.W;
+        if (!float.IsFinite(ndcX) || !float.IsFinite(ndcY)
+            || ndcX < -1f || ndcX > 1f || ndcY < -1f || ndcY > 1f)
+            return false;
+
+        screenPosition = new Vector2(
+            (ndcX + 1f) * 0.5f * viewportWidth,
+            (ndcY + 1f) * 0.5f * viewportHeight);
+        return float.IsFinite(screenPosition.X) && float.IsFinite(screenPosition.Y);
+    }
+
     private static bool TryUnproject(
         float x,
         float y,
@@ -204,8 +240,8 @@ public sealed class FreeCamera
     }
 
     /// <summary>
-    /// Плавно подводит орбитальную камеру к направлению корабля. Используется вместо жёсткого
-    /// присваивания Yaw/Pitch: камера сохраняет инерцию и мягко возвращается после свободного обзора.
+    /// Плавно подводит орбитальную камеру к заданному мировому направлению. Используется вместо жёсткого
+    /// присваивания Yaw/Pitch: камера сохраняет инерцию и не телепортируется к цели.
     /// </summary>
     public void FollowOrientation(float targetYaw, float targetPitch, float deltaSeconds)
     {

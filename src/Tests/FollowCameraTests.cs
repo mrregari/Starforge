@@ -34,6 +34,38 @@ public sealed class FollowCameraTests
     }
 
     [Fact]
+    public void TryProjectDirectionToScreen_TracksWorldAimAsCameraFollowsIt()
+    {
+        const float width = 1280f;
+        const float height = 720f;
+        var camera = new FreeCamera { FollowResponsiveness = 8f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+
+        Assert.True(camera.TryCreateScreenRay(
+            900f, 360f, width, height, out _, out Vector3 aimDirection));
+        Assert.True(camera.TryProjectDirectionToScreen(
+            aimDirection, width, height, out Vector2 initialPosition));
+        Assert.InRange(initialPosition.X, 899.9f, 900.1f);
+        Assert.InRange(initialPosition.Y, 359.9f, 360.1f);
+
+        float targetYaw = MathF.Atan2(aimDirection.X, -aimDirection.Z);
+        float targetPitch = MathF.Asin(Math.Clamp(aimDirection.Y, -1f, 1f));
+        camera.FollowOrientation(targetYaw, targetPitch, 0.1f);
+
+        Assert.True(camera.TryProjectDirectionToScreen(
+            aimDirection, width, height, out Vector2 followedPosition));
+        Assert.True(followedPosition.X < initialPosition.X);
+        Assert.True(followedPosition.X > width * 0.5f);
+        Assert.InRange(followedPosition.Y, 359.9f, 360.1f);
+
+        camera.FollowOrientation(targetYaw, targetPitch, 1f);
+        Assert.True(camera.TryProjectDirectionToScreen(
+            aimDirection, width, height, out Vector2 centeredPosition));
+        Assert.InRange(centeredPosition.X, width * 0.5f - 0.1f, width * 0.5f + 0.1f);
+        Assert.InRange(centeredPosition.Y, height * 0.5f - 0.1f, height * 0.5f + 0.1f);
+    }
+
+    [Fact]
     public void FollowOrientation_PlacesCameraAboveAndBehindShip()
     {
         var camera = new FreeCamera();

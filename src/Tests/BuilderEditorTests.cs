@@ -168,6 +168,33 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
+    public void ShipBuilderScene_CrosshairStaysWorldAnchoredWhileCameraCatchesUp()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+        var input = new InputState();
+
+        input.OnCursorPos(900d, 360d);
+        input.OnKey(GlfwKey.B, GlfwKeyAction.Press);
+        scene.Update(input, 1f / 60f, 1280f, 720f);
+
+        Assert.Equal(ClientGameMode.Gameplay, scene.Mode);
+        Assert.True(scene.HasAimCursorPosition);
+        float initialOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
+        Assert.True(initialOffset > 100f);
+
+        input.OnKey(GlfwKey.B, GlfwKeyAction.Release);
+        for (int i = 0; i < 60; i++)
+            scene.Update(input, 1f / 60f, 1280f, 720f);
+
+        Assert.True(scene.HasAimCursorPosition);
+        float followedOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
+        Assert.True(
+            followedOffset < initialOffset,
+            $"The crosshair should move toward the view center as the camera follows it. Initial={initialOffset}, followed={followedOffset}.");
+    }
+
+    [Fact]
     public void ShipBuilderScene_ImGuiKeyboardCaptureSuppressesEditorShortcuts()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;

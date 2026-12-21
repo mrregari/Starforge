@@ -1,4 +1,5 @@
 using System.Numerics;
+using Brutal.GlfwApi;
 using Starforge.Client;
 using Xunit;
 
@@ -68,5 +69,43 @@ public sealed class ShipAimControllerBehaviorTests
         controller.Update(turnedShip, 0f, 0f, 1f / 60f);
 
         Assert.Equal(targetYaw, controller.TargetYaw);
+    }
+}
+
+
+public sealed class CursorPositionInputTests
+{
+    [Fact]
+    public void CursorPositionChanged_IsConsumedOnceAndResetWithMouseMode()
+    {
+        var input = new InputState();
+
+        Assert.False(input.ConsumeCursorPositionChanged());
+        input.OnCursorPos(100d, 100d);
+        Assert.True(input.ConsumeCursorPositionChanged());
+        Assert.False(input.ConsumeCursorPositionChanged());
+
+        input.OnCursorPos(100d, 100d);
+        Assert.False(input.ConsumeCursorPositionChanged());
+
+        input.OnCursorPos(120d, 90d);
+        Assert.True(input.ConsumeCursorPositionChanged());
+
+        input.ResetCursorDelta();
+        Assert.False(input.ConsumeCursorPositionChanged());
+    }
+
+    [Fact]
+    public void IgnoredCursorWarpDoesNotCreateAimMovement()
+    {
+        var input = new InputState();
+        input.OnCursorPos(100d, 100d);
+        Assert.True(input.ConsumeCursorPositionChanged());
+
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Release);
+        input.OnCursorPos(640d, 360d);
+
+        Assert.False(input.ConsumeCursorPositionChanged());
     }
 }
