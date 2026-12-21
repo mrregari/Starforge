@@ -92,6 +92,41 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
+    public void MixedRemovalHistoryUndoRedoRestoresLegacyAndSpatialBlocksAtomically()
+    {
+        var structure = CreateStructure();
+        var legacyCell = (X: structure.Core.X + 1, Y: structure.Core.Y, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Assert.True(structure.TryGetLegacySpatialBlock(
+            legacyCell.X, legacyCell.Y, legacyCell.Z, out SpatialBlock legacyBefore));
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [MakePlacement(structure, Vector3.UnitY)], out long[] placedIds));
+        long freeformId = Assert.Single(placedIds);
+
+        Assert.True(structure.TryExecuteBuilderEdit(
+            () => structure.RemoveMixedBlocks([legacyCell], [freeformId]) == 2));
+        Assert.True(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.TryGetSpatialBlock(freeformId, out _));
+        Assert.True(structure.CanUndoBuilderEdit);
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.False(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(structure.TryGetLegacySpatialBlock(
+            legacyCell.X, legacyCell.Y, legacyCell.Z, out SpatialBlock restoredLegacy));
+        Assert.Equal(legacyBefore.InstanceId, restoredLegacy.InstanceId);
+        Assert.True(structure.TryGetSpatialBlock(freeformId, out SpatialBlock restoredFreeform));
+        Assert.True(structure.IsSpatialBlockConnected(restoredFreeform.InstanceId));
+        Assert.Equal(3, structure.Stats.BlockCount);
+        Assert.True(structure.CanRedoBuilderEdit);
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.True(structure.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(structure.TryGetSpatialBlock(freeformId, out _));
+        Assert.Equal(1, structure.Stats.BlockCount);
+        Assert.False(structure.CanRedoBuilderEdit);
+    }
+
+    [Fact]
     public void RejectedBuilderTransactionRollsBackPartialMutation()
     {
         var structure = CreateStructure();
