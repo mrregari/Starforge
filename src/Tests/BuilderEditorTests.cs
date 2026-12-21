@@ -120,6 +120,8 @@ public sealed class BuilderEditorTests
         ushort hullId = registry.Get("block_hull").Id;
         Vector3 positiveNeighbor = scene.Ship.CellToLocal(
             scene.Ship.Core.X + 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Vector3 nextPositiveNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 2, scene.Ship.Core.Y, scene.Ship.Core.Z);
         Vector3 negativeNeighbor = scene.Ship.CellToLocal(
             scene.Ship.Core.X - 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
         Assert.True(scene.Ship.TryPlaceSpatialBlocks(
@@ -127,38 +129,42 @@ public sealed class BuilderEditorTests
             new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
                 positiveNeighbor, BlockDimensions.Unit, Quaternion.Identity)),
             new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                nextPositiveNeighbor, BlockDimensions.Unit, Quaternion.Identity)),
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
                 negativeNeighbor, BlockDimensions.Unit, Quaternion.Identity))
         ], out long[] placedIds));
-        Assert.Equal(2, placedIds.Length);
+        Assert.Equal(3, placedIds.Length);
 
-        HashSet<long> placedInstanceIds = placedIds.ToHashSet();
-        var first = FindBuilderHit(scene, placedInstanceIds);
-        var second = FindBuilderHit(scene, placedInstanceIds, first.InstanceId);
-        Assert.NotEqual(first.InstanceId, second.InstanceId);
+        // Два положительных блока образуют одну группу; третий блок остаётся отдельной целью под курсором.
+        var selectedGroupIds = new HashSet<long> { placedIds[0], placedIds[1] };
+        var selectedGroupHit = FindBuilderHit(scene, selectedGroupIds);
+        var cursorTarget = FindBuilderHit(scene, new HashSet<long> { placedIds[2] });
 
         var input = new InputState();
-        input.OnCursorPos(first.X, first.Y);
+        input.OnCursorPos(selectedGroupHit.X, selectedGroupHit.Y);
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Press);
         input.OnMouseButton(GlfwMouseButton.Middle, GlfwButtonAction.Press);
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Release);
         scene.Update(input, 1f / 60f);
-        Assert.Equal(1, scene.SelectedBlockCount);
-        Assert.True(scene.Ship.TryGetSpatialBlock(first.InstanceId, out _));
+        Assert.Equal(2, scene.SelectedBlockCount);
+        Assert.All(selectedGroupIds, id => Assert.True(scene.Ship.TryGetSpatialBlock(id, out _)));
 
-        // После переключения инструмента курсор наведен уже на другой блок.
-        // Удалить нужно ранее выделенный блок, а не новый объект под курсором.
+        // После переключения инструмента курсор наведен на другой блок.
+        // Удалить нужно всю ранее выделенную группу, а не объект под курсором.
         scene.SetBuilderTool(ShipBuilderTool.Remove);
-        input.OnCursorPos(second.X, second.Y);
+        input.OnCursorPos(cursorTarget.X, cursorTarget.Y);
         input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
         scene.Update(input, 1f / 60f);
 
-        Assert.False(scene.Ship.TryGetSpatialBlock(first.InstanceId, out _));
-        Assert.True(scene.Ship.TryGetSpatialBlock(second.InstanceId, out _));
+        Assert.All(selectedGroupIds, id => Assert.False(scene.Ship.TryGetSpatialBlock(id, out _)));
+        Assert.True(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
         Assert.Equal(0, scene.SelectedBlockCount);
 
-        // Если выделения нет, тот же инструмент удаляет блок под курсором.
+        // Если выделения нет, инструмент удаляет одиночный блок под курсором.
         input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Release);
         input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
         scene.Update(input, 1f / 60f);
-        Assert.False(scene.Ship.TryGetSpatialBlock(second.InstanceId, out _));
+        Assert.False(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
     }
 
     [Fact]
