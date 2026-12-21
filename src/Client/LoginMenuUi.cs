@@ -14,6 +14,8 @@ public sealed record ClientLoginRequest(
     bool RegisterAccount,
     string ServerAccessPassword);
 
+public sealed record LocalServerLaunchRequest(ClientLoginRequest Login, string ServerPassword);
+
 /// <summary>Экран авторизации внутри основного окна клиента Starforge.</summary>
 public static class LoginMenuUi
 {
@@ -23,6 +25,7 @@ public static class LoginMenuUi
     private static readonly ImInputString AccountPassword = new(512, ""u8);
     private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
     private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
+    private static readonly ImInputString LocalServerPassword = new(512, ""u8);
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
     private static readonly byte[] HostHint = "127.0.0.1 или game.example.net\0"u8.ToArray();
@@ -41,6 +44,8 @@ public static class LoginMenuUi
     private static bool _initialized;
     private static bool _isConnecting;
     private static ClientLoginRequest? _pendingLoginRequest;
+    private static LocalServerLaunchRequest? _pendingLocalServerRequest;
+    private static bool _showLocalServerWindow;
     private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
 
     public static void Draw(int viewportWidth, int viewportHeight)
@@ -155,12 +160,78 @@ public static class LoginMenuUi
             }
 
             ImGui.Separator();
+            if (!_isConnecting && ImGui.Button("ОДИНОЧНАЯ ИГРА / ЗАПУСТИТЬ СЕРВЕР"u8))
+                _showLocalServerWindow = true;
             ImGui.TextWrapped(_status);
             ImGui.TextWrapped(
                 "Пароль аккаунта передаётся только внутри защищённого канала; сервер хранит PBKDF2-хэш и соль. " +
                 "Закрытый ключ устройства не покидает устройство. На другом устройстве используйте тот же аккаунт.");
         }
         ImGui.End();
+        DrawLocalServerWindow(viewportWidth, viewportHeight);
+    }
+
+    private static void DrawLocalServerWindow(int viewportWidth, int viewportHeight)
+    {
+        if (!_showLocalServerWindow)
+            return;
+
+        float width = Math.Min(520, Math.Max(420, viewportWidth - 48));
+        ImGui.SetNextWindowPos(new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - 260) * 0.5f)), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new float2(width, 260), ImGuiCond.Always);
+        if (ImGui.Begin("STARFORGE / LOCAL SERVER"u8))
+        {
+            ImGui.Text("ОДИНОЧНАЯ ИГРА");
+            ImGui.TextWrapped("Клиент запустит локальный серверный процесс и подключится к нему через 127.0.0.1. При первом запуске отметьте регистрацию аккаунта на основном экране.");
+            DrawInput(ServerAccessPasswordLabel, "Пароль локального сервера"u8.ToArray(), LocalServerPassword, ImGuiInputTextFlags.Password);
+            if (_isConnecting)
+                ImGui.Text("ЗАПУСК СЕРВЕРА И ПОДКЛЮЧЕНИЕ...");
+            else if (ImGui.Button("СОЗДАТЬ ЛОКАЛЬНУЮ ИГРУ"u8))
+            {
+                try
+                {
+                    PlayerProfile? profile = Profiles.GetProfiles().FirstOrDefault(candidate => candidate.Id == _selectedProfileId);
+                    if (profile is null)
+                        throw new InvalidOperationException("Сначала создайте локальный профиль.");
+                    string serverPassword = LocalServerPassword.ToString();
+                    if (serverPassword.Length is < 10 or > 128 || serverPassword.Any(char.IsControl))
+                        throw new InvalidOperationException("Пароль локального сервера должен содержать 10–128 символов без управляющих символов.");
+                    ClientLoginRequest request = CreateLoginRequest(profile, hostOverride: "127.0.0.1", portOverride: 7777) with
+                    {
+                        ServerAccessPassword = serverPassword
+                    };
+                    _pendingLocalServerRequest = new LocalServerLaunchRequest(request, serverPassword);
+                    _isConnecting = true;
+                    AccountPassword.SetValue(string.Empty.AsSpan());
+                    LocalServerPassword.SetValue(string.Empty.AsSpan());
+                    _showLocalServerWindow = false;
+                    _status = "Запуск локального сервера...";
+                }
+                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+                {
+                    _status = $"Не удалось запустить одиночную игру: {exception.Message}";
+                }
+            }
+            ImGui.SameLine();
+            if (!_isConnecting && ImGui.Button("ОТМЕНА"u8))
+                _showLocalServerWindow = false;
+        }
+        ImGui.End();
+    }
+
+    public static bool TryCloseTopmostPanel()
+    {
+        if (!_showLocalServerWindow)
+            return false;
+        _showLocalServerWindow = false;
+        return true;
+    }
+
+    public static bool TryTakeLocalServerRequest(out LocalServerLaunchRequest? request)
+    {
+        request = _pendingLocalServerRequest;
+        _pendingLocalServerRequest = null;
+        return request is not null;
     }
 
     public static bool TryTakeLoginRequest(out ClientLoginRequest? request)
@@ -182,9 +253,12 @@ public static class LoginMenuUi
         _status = $"Ошибка входа: {message}";
     }
 
-    private static ClientLoginRequest CreateLoginRequest(PlayerProfile profile)
+    private static ClientLoginRequest CreateLoginRequest(
+        PlayerProfile profile,
+        string? hostOverride = null,
+        int? portOverride = null)
     {
-        string host = Host.ToString().Trim();
+        string host = (hostOverride ?? Host.ToString()).Trim();
         if (string.IsNullOrWhiteSpace(host) || host.Length > 253 || host.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("Введите корректное DNS-имя или IP-адрес сервера.");
 
@@ -205,7 +279,7 @@ public static class LoginMenuUi
 
         return new ClientLoginRequest(
             host,
-            _port,
+            portOverride ?? _port,
             profile.Id,
             accountName,
             accountPassword,

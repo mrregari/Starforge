@@ -17,6 +17,21 @@ public static class ShipBuilderUi
 
     public static void ToggleDeveloperConsole() =>
         DeveloperConsoleVisible = !DeveloperConsoleVisible;
+
+    public static bool TryCloseTopmostPanel(ShipBuilderScene scene)
+    {
+        if (DeveloperConsoleVisible)
+        {
+            DeveloperConsoleVisible = false;
+            return true;
+        }
+        if (scene.Mode == ClientGameMode.Gameplay && scene.DebugTelemetryVisible)
+        {
+            scene.SetDebugTelemetryVisible(false);
+            return true;
+        }
+        return false;
+    }
     public static void Draw(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {
         if (scene.Mode == ClientGameMode.Builder)

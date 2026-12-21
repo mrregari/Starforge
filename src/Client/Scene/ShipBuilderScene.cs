@@ -104,6 +104,7 @@ public sealed class ShipBuilderScene
     private ShipStructureComponent? _feedbackStructureComponent;
     private float _engineEffectTime;
     private bool _wasGameplayActive;
+    private bool _isLocalServer;
     private readonly ShipAimController _shipAimController = new();
     private ClientGameMode? _pendingModeChange;
     private bool _pendingHomeReturn;
@@ -177,6 +178,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
     private readonly HashSet<long> _pendingBuilderHistory = [];
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
+    private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
@@ -241,13 +243,14 @@ public sealed class ShipBuilderScene
     }
 
     /// <summary>Подключает уже авторизованный клиент к существующей сцене без пересоздания окна или renderer.</summary>
-    public void AttachNetworkClient(TcpGameClient networkClient)
+    public void AttachNetworkClient(TcpGameClient networkClient, bool isLocalServer = false)
     {
         ArgumentNullException.ThrowIfNull(networkClient);
         if (_networkClient is not null)
             throw new InvalidOperationException("К сцене уже подключён сетевой клиент.");
 
         _networkClient = networkClient;
+        _isLocalServer = isLocalServer;
         _lastSentShipInput = null;
         _worldRevision = -1;
         _entityRevision = -1;
@@ -324,7 +327,41 @@ public sealed class ShipBuilderScene
         return true;
     }
 
-    public void SetDebugArenaVisible(bool visible) => DebugArenaVisible = visible;
+    public void SetDebugArenaVisible(bool visible)
+    {
+        // Удалённый клиент не может скрыть геометрию, оставив физику включённой.
+        if (!visible && _networkClient is not null && !_isLocalServer)
+        {
+            Console.WriteLine("Скрытие арены на удалённом сервере отключено: изменить её физику может только сервер.");
+            return;
+        }
+
+        if (_isLocalServer && _networkClient is not null
+            && _controlledSectorId == GalaxyRegistry.HomeSectorId)
+        {
+            if (visible == DebugArenaVisible)
+                return;
+            if (_pendingArenaCollisionStates.Count > 0)
+            {
+                Console.WriteLine("Предыдущее переключение коллизии арены ещё не подтверждено сервером.");
+                return;
+            }
+
+            string command = visible ? "arena_collision on" : "arena_collision off";
+            if (!_networkClient.SendDeveloperCommand(command, out long requestId))
+            {
+                Console.WriteLine("Не удалось отправить переключение коллизии тестовой арены.");
+                return;
+            }
+
+            // Не скрываем/показываем геометрию до подтверждения авторитетной физики.
+            _pendingDeveloperCommandRequests.Add(requestId);
+            _pendingArenaCollisionStates.Add(requestId, visible);
+            return;
+        }
+
+        DebugArenaVisible = visible;
+    }
     public void SetDebugTelemetryVisible(bool visible) => DebugTelemetryVisible = visible;
 
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
@@ -568,6 +605,46 @@ public sealed class ShipBuilderScene
         return true;
     }
 
+    public bool CancelCurrentAction()
+    {
+        if (_spatialMoveGizmoDragging || _spatialScaleGizmoDragging
+            || _spatialRotationGizmoDragging || _legacyMoveGizmoDragging
+            || _legacyRotationGizmoDragging)
+        {
+            CancelSpatialMoveGizmo();
+            CancelSpatialScaleGizmo();
+            CancelSpatialRotationGizmo();
+            CancelLegacyMoveGizmo();
+            CancelLegacyRotationGizmo();
+            return true;
+        }
+
+        if (_spatialGhostPreview.HasValue || _spatialGhostPreviews.Count > 0
+            || _ghostPreview.Count > 0 || ActiveTool == ShipBuilderTool.Paste)
+        {
+            _spatialGhostPreview = null;
+            _spatialGhostPreviews.Clear();
+            _ghostPreview.Clear();
+            _ghostPreviewValid = false;
+            ActiveTool = ShipBuilderTool.Select;
+            return true;
+        }
+
+        if (Mode == ClientGameMode.Builder && ActiveTool != ShipBuilderTool.Select)
+        {
+            ActiveTool = ShipBuilderTool.Select;
+            return true;
+        }
+
+        if (_selectedBlocks.Count > 0 || _selectedSpatialBlocks.Count > 0)
+        {
+            ClearSelection();
+            return true;
+        }
+
+        return false;
+    }
+
     public void ClearSelection()
     {
         CancelSpatialMoveGizmo();
@@ -654,8 +731,11 @@ public sealed class ShipBuilderScene
         {
             if (DebugArenaAvailable)
             {
-                DebugArenaVisible = !DebugArenaVisible;
-                Console.WriteLine(DebugArenaVisible ? "Тестовый полигон включён." : "Тестовый полигон скрыт.");
+                bool requestedVisibility = !DebugArenaVisible;
+                SetDebugArenaVisible(requestedVisibility);
+                Console.WriteLine(requestedVisibility
+                    ? "Запрошено включение тестовой арены."
+                    : "Запрошено отключение тестовой арены.");
             }
             else if (_networkClient is not null && !_pendingHomeReturn
                 && _networkClient.SendSectorTransition(0, 0, 0))
@@ -1031,6 +1111,14 @@ public sealed class ShipBuilderScene
                     DeveloperCommandFeedback = (message.Accepted ? "OK: " : "ОТКЛОНЕНО: ") + message.Message;
                 }
 
+                if (_pendingArenaCollisionStates.Remove(message.RequestId, out bool requestedArenaVisibility))
+                {
+                    if (message.Accepted)
+                        DebugArenaVisible = requestedArenaVisibility;
+                    else
+                        Console.WriteLine($"Переключение тестовой арены отклонено: {message.Message}");
+                }
+
                 foreach (long entityId in _remoteShipSnapshotRequests
                     .Where(request => request.Value == message.RequestId)
                     .Select(request => request.Key)
@@ -1134,7 +1222,7 @@ public sealed class ShipBuilderScene
                 if (_pendingHomeReturn && controlledSectorId == GalaxyRegistry.HomeSectorId)
                 {
                     _pendingHomeReturn = false;
-                    DebugArenaVisible = true;
+                    SetDebugArenaVisible(true);
                     Console.WriteLine("Домашний сектор открыт. Тестовый полигон включён.");
                 }
 

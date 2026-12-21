@@ -2,6 +2,7 @@ using Engine.Entities;
 using System.Collections.Concurrent;
 using System.Threading;
 using GameShared.Content;
+using GameShared.Systems;
 using GameShared.World;
 
 namespace Starforge.Server.World;
@@ -12,6 +13,8 @@ namespace Starforge.Server.World;
 /// </summary>
 public sealed class SectorRuntime
 {
+    private readonly StaticBoxCollisionSystem? _debugArenaCollisionSystem;
+
     internal SectorRuntime(SectorDescriptor descriptor, GameContent content)
     {
         Descriptor = descriptor ?? throw new ArgumentNullException(nameof(descriptor));
@@ -22,7 +25,9 @@ public sealed class SectorRuntime
         // Физический полигон является временным стендом домашнего сектора.
         // В остальных секторах его коллайдеры отсутствуют.
         Systems = content.CreateSystemRunner(
-            enableDebugArenaCollision: descriptor.Id == GalaxyRegistry.HomeSectorId);
+            enableDebugArenaCollision: descriptor.Id == GalaxyRegistry.HomeSectorId,
+            debugArenaCollisionSystem: out StaticBoxCollisionSystem? arenaCollisionSystem);
+        _debugArenaCollisionSystem = arenaCollisionSystem;
     }
 
     public SectorDescriptor Descriptor { get; }
@@ -30,6 +35,15 @@ public sealed class SectorRuntime
     public SectorId Id => Descriptor.Id;
     public EntityManager Entities { get; }
     public EntitySystemRunner Systems { get; }
+    public bool DebugArenaCollisionEnabled => _debugArenaCollisionSystem?.Enabled ?? false;
+
+    public bool SetDebugArenaCollisionEnabled(bool enabled)
+    {
+        if (_debugArenaCollisionSystem is null)
+            return false;
+        _debugArenaCollisionSystem.Enabled = enabled;
+        return true;
+    }
     public SectorManager Sectors { get; } = new();
     public DateTimeOffset LastSavedAtUtc { get; internal set; }
 
