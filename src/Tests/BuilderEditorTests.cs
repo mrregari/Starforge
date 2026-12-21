@@ -5,6 +5,7 @@ using Engine.Camera;
 using Engine.Parameters;
 using Engine.Prototypes;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Content;
 using GameShared.Components;
 using GameShared.Networking;
@@ -45,6 +46,31 @@ public sealed class BuilderEditorTests
         return BlockRegistry.Build(prototypes, factories);
     }
 
+    private static (float X, float Y, long InstanceId) FindBuilderHit(
+        ShipBuilderScene scene,
+        IReadOnlySet<long> allowedInstanceIds,
+        long excludedInstanceId = 0)
+    {
+        const float width = 1280f;
+        const float height = 720f;
+
+        for (int y = 0; y <= (int)height; y += 4)
+        for (int x = 0; x <= (int)width; x += 4)
+        {
+            if (!scene.Camera.TryCreateScreenRay(
+                    x, y, width, height, out Vector3 origin, out Vector3 direction)
+                || !scene.Ship.RaycastSpatial(
+                    origin, direction, 20f, out SpatialBlockRaycastHit hit, includeLegacy: true)
+                || !allowedInstanceIds.Contains(hit.Block.InstanceId)
+                || hit.Block.InstanceId == excludedInstanceId)
+                continue;
+
+            return (x, y, hit.Block.InstanceId);
+        }
+
+        throw new InvalidOperationException("Не удалось найти видимый блок для теста редактора.");
+    }
+
     [Fact]
     public void ClientMixedBlockRemoveCommand_ValidatesGridCoordinatesAndSpatialIds()
     {
@@ -59,6 +85,86 @@ public sealed class BuilderEditorTests
         Assert.False((command with { SpatialInstanceIds = [12, 12] }).IsValid);
         Assert.False((command with { SpatialInstanceIds = [0] }).IsValid);
         Assert.False((command with { LegacyCells = [], SpatialInstanceIds = [] }).IsValid);
+    }
+
+    [Fact]
+    public void ShipBuilderScene_RemoveToolDeletesExistingSelectionBeforeCursorTarget()
+    {
+        BlockRegistry registry = ContentLoader.Load().Blocks;
+        var scene = new ShipBuilderScene(registry);
+
+        // Оставляем ядро и создаём два независимых блока, чтобы удаление одного
+        // не могло снести второй как отсоединённую часть.
+        var starterBlocks = new List<(int X, int Y, int Z)>();
+        for (int z = 0; z < scene.Ship.Grid.SizeZ; z++)
+        for (int y = 0; y < scene.Ship.Grid.SizeY; y++)
+        for (int x = 0; x < scene.Ship.Grid.SizeX; x++)
+        {
+            if ((x, y, z) != scene.Ship.Core && !scene.Ship.Grid.GetBlock(x, y, z).IsAir)
+                starterBlocks.Add((x, y, z));
+        }
+        scene.Ship.RemoveBlocks(starterBlocks);
+
+        // Убираем оставшиеся пространственные двигатели стартового корабля:
+        // тест должен проверять только контакт с ядром, без посторонних OBB.
+        long coreInstanceId = scene.Ship.CoreSpatialInstanceId;
+        foreach (SpatialBlock block in scene.Ship.SpatialBlocks
+                     .Where(block => block.InstanceId != coreInstanceId)
+                     .ToArray())
+        {
+            scene.Ship.TryRemoveSpatialBlock(block.InstanceId);
+        }
+
+        Assert.Equal(1, scene.Ship.SpatialBlockCount);
+
+        ushort hullId = registry.Get("block_hull").Id;
+        Vector3 positiveNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Vector3 nextPositiveNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 2, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Vector3 negativeNeighbor = scene.Ship.CellToLocal(
+            scene.Ship.Core.X - 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Assert.True(scene.Ship.TryPlaceSpatialBlocks(
+        [
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                positiveNeighbor, BlockDimensions.Unit, Quaternion.Identity)),
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                nextPositiveNeighbor, BlockDimensions.Unit, Quaternion.Identity)),
+            new SpatialBlockPlacement(hullId, new BlockInstanceGeometry(
+                negativeNeighbor, BlockDimensions.Unit, Quaternion.Identity))
+        ], out long[] placedIds));
+        Assert.Equal(3, placedIds.Length);
+
+        // Два положительных блока образуют одну группу; третий блок остаётся отдельной целью под курсором.
+        var selectedGroupIds = new HashSet<long> { placedIds[0], placedIds[1] };
+        var selectedGroupHit = FindBuilderHit(scene, selectedGroupIds);
+        var cursorTarget = FindBuilderHit(scene, new HashSet<long> { placedIds[2] });
+
+        var input = new InputState();
+        input.OnCursorPos(selectedGroupHit.X, selectedGroupHit.Y);
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Press);
+        input.OnMouseButton(GlfwMouseButton.Middle, GlfwButtonAction.Press);
+        input.OnKey(GlfwKey.LeftShift, GlfwKeyAction.Release);
+        scene.Update(input, 1f / 60f);
+        Assert.Equal(2, scene.SelectedBlockCount);
+        Assert.All(selectedGroupIds, id => Assert.True(scene.Ship.TryGetSpatialBlock(id, out _)));
+
+        // После переключения инструмента курсор наведен на другой блок.
+        // Удалить нужно всю ранее выделенную группу, а не объект под курсором.
+        scene.SetBuilderTool(ShipBuilderTool.Remove);
+        input.OnCursorPos(cursorTarget.X, cursorTarget.Y);
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f);
+
+        Assert.All(selectedGroupIds, id => Assert.False(scene.Ship.TryGetSpatialBlock(id, out _)));
+        Assert.True(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
+        Assert.Equal(0, scene.SelectedBlockCount);
+
+        // Если выделения нет, инструмент удаляет одиночный блок под курсором.
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Release);
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f);
+        Assert.False(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
     }
 
     [Fact]
