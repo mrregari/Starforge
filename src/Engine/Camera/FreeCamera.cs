@@ -42,7 +42,7 @@ public sealed class FreeCamera
     public float MoveSpeed { get; set; } = 8f;
     public float MouseSensitivity { get; set; } = 0.0035f;
 
-    /// <summary>Скорость мягкого возврата к направлению корабля после свободного обзора, в 1/с.</summary>
+    /// <summary>Скорость поворота камеры к мировому направлению прицеливания, в 1/с.</summary>
     public float FollowResponsiveness { get; set; } = 11f;
 
     /// <summary>Скорость сглаженного сопровождения позиции корабля, в 1/с.</summary>
@@ -240,8 +240,8 @@ public sealed class FreeCamera
     }
 
     /// <summary>
-    /// Плавно подводит орбитальную камеру к направлению корабля. Используется вместо жёсткого
-    /// присваивания Yaw/Pitch: камера сохраняет инерцию и мягко возвращается после свободного обзора.
+    /// Плавно подводит орбитальную камеру к заданному мировому направлению. Используется вместо жёсткого
+    /// присваивания Yaw/Pitch: камера сохраняет инерцию и не телепортируется к цели.
     /// </summary>
     public void FollowOrientation(float targetYaw, float targetPitch, float deltaSeconds)
     {
