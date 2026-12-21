@@ -5,6 +5,7 @@ using Engine.Camera;
 using Engine.Parameters;
 using Engine.Prototypes;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Content;
 using GameShared.Components;
 using GameShared.Networking;
