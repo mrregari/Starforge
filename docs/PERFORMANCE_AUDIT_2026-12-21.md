@@ -5,7 +5,9 @@
 - Audited master commit: `6d46c9e51fb9659207044116de223b1ddd69777d`.
 - Audited code: `DynamicShipCollisionSystem`, `StaticBoxCollisionSystem`, `ShipStructureComponent`, `KinematicMovementSystem`, `EntityManager`, `ShipActuatorAllocator`, server tick/replication loop, and relevant tests.
 - Current master CI: .NET build/test succeeded; **468/468 tests passed** (13 seconds in the recorded CI job).
-- Release workflow succeeded for `Game` and `Server` on `linux-x64` and `win-x64`.
+- PR #169 code/test commit `d1ded0fcef727331233dfcb2a4c001d772b1931f`: **469/469 tests passed**, 0 skipped (GitHub Actions run 50863990937).
+- PR #169 Release workflow run 50863990836: all four publish jobs passed — Game/Server × linux-x64/win-x64. The GitHub Release creation step was skipped as expected for a pull request; packages were built and uploaded as CI artifacts.
+- Subsequent PR commits only updated documentation; no source or test files changed after the validated code/test commit.
 - No wall-clock benchmark or GPU/Vulkan runtime profile was executed in this audit. CI test duration is not a simulation-performance benchmark.
 
 ## Findings
@@ -45,7 +47,7 @@ The broadphase is still worst-case quadratic when many bodies have overlapping X
 
 - Preserve all collision, momentum, CCD, multi-contact, and networking regression tests.
 - For 96 widely separated bodies, keep broadphase candidate checks below 10% of the all-pairs count and perform no narrowphase tests.
-- Run the full Release build/test workflow on the PR branch.
+- [x] Run the full Release build/test workflow on the PR code/test commit: 469/469 tests passed; all four release publish jobs succeeded.
 - Do not claim an FPS or millisecond improvement until a reproducible runtime benchmark has been run on a defined scenario/hardware configuration.
 
 ## Follow-up priorities
@@ -58,4 +60,4 @@ The broadphase is still worst-case quadratic when many bodies have overlapping X
 
 ## Current conclusion
 
-The main avoidable scaling problem found in code review is all-pairs dynamic broadphase enumeration. The branch replaces the sparse-scene all-pairs scan with sweep-and-prune and removes one redundant narrowphase pass for stable discrete contacts. Runtime timing improvement remains unmeasured pending the PR CI and an in-game/server benchmark.
+The main avoidable scaling problem found in code review is all-pairs dynamic broadphase enumeration. PR #169 replaces the sparse-scene all-pairs scan with sweep-and-prune and removes one redundant narrowphase pass for stable discrete contacts. Code/test CI and all four release package builds passed (469/469); runtime timing improvement remains unmeasured pending an in-game/server benchmark.
