@@ -240,6 +240,9 @@ public sealed class ShipBuilderScene
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
 
+    /// <summary>Экранная позиция игрового прицела, совпадающая с указателем мыши.</summary>
+    public (float X, float Y) AimCursorPosition { get; private set; }
+
     public FreeCamera Camera { get; private set; }
 
     /// <summary>Показывать ли локальный визуальный полигон в игровом режиме.</summary>
@@ -682,19 +685,25 @@ public sealed class ShipBuilderScene
 
             ShipControlState movementInput = input.GetShipControlState();
 
-            // Курсор GLFW захвачен и скрыт в полёте: относительное смещение мыши
-            // вращает камеру. Центральное перекрестие всегда смотрит вдоль Camera.Forward.
-            // Автопилот поворачивает нос к этому направлению, но камера не следует за носом.
+            // Указатель остаётся свободным и задаёт экранную точку прицеливания.
+            // Камера не вращается вместе с мышью: корабль сам доворачивает нос к лучу через курсор.
+            AimCursorPosition = input.GetCursorPosition(viewportWidth, viewportHeight);
             float aimPitch = 0f;
             float aimYaw = 0f;
-            var (lookX, lookY) = input.ConsumeLookDelta();
-            if (!uiWantsMouse)
+            input.DiscardMouseDelta();
+            if (!uiWantsMouse && _gameplayCamera.TryCreateScreenRay(
+                    AimCursorPosition.X,
+                    AimCursorPosition.Y,
+                    viewportWidth,
+                    viewportHeight,
+                    out _,
+                    out Vector3 aimDirection))
             {
-                _gameplayCamera.Rotate(lookX, lookY);
-                (aimPitch, aimYaw) = _shipAimController.Update(
-                    Ship.Transform.Rotation, lookX, lookY, deltaSeconds);
+                _shipAimController.SetTargetDirection(aimDirection);
             }
 
+            (aimPitch, aimYaw) = _shipAimController.Update(
+                Ship.Transform.Rotation, 0f, 0f, deltaSeconds);
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
         }
         _wasGameplayActive = Mode == ClientGameMode.Gameplay;
@@ -1535,18 +1544,6 @@ public sealed class ShipBuilderScene
             AddSpatialGhostPreview(viewProjection, items);
         }
 
-        // Прицел нужен только в игровом режиме. В строительстве ориентиром служит настоящий курсор.
-        if (Mode == ClientGameMode.Gameplay)
-        {
-            var crosshair = Matrix4x4.CreateScale(0.004f)
-                * Matrix4x4.CreateTranslation(Camera.Position + Camera.Forward * 0.5f);
-            items.Add(new DrawItem
-            {
-                Mvp = crosshair * viewProjection,
-                Color = Vector4.One,
-                LightTint = new Vector4(LightDirection, 1f),
-            });
-        }
     }
 
     /// <summary>
@@ -1662,9 +1659,7 @@ public sealed class ShipBuilderScene
     /// <summary>Обновляет луч взаимодействия из указателя редактора или центра игрового прицела.</summary>
     private void UpdateInteractionRay(InputState input, float viewportWidth, float viewportHeight)
     {
-        var cursor = Mode == ClientGameMode.Builder
-            ? input.GetCursorPosition(viewportWidth, viewportHeight)
-            : (viewportWidth * 0.5f, viewportHeight * 0.5f);
+        var cursor = input.GetCursorPosition(viewportWidth, viewportHeight);
 
         if (!Camera.TryCreateScreenRay(
             cursor.Item1, cursor.Item2, viewportWidth, viewportHeight,
