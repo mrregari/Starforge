@@ -10,6 +10,7 @@ public sealed class InputState
 
     private bool _hasCursor;
     private bool _hasCursorPosition;
+    private bool _cursorPositionChanged;
     private bool _ignoreNextCursorPosition;
     private double _lastCursorX;
     private double _lastCursorY;
@@ -22,6 +23,14 @@ public sealed class InputState
         _hasCursorPosition
             ? CursorPosition
             : (viewportWidth * 0.5f, viewportHeight * 0.5f);
+
+    /// <summary>Возвращает true один раз после фактического перемещения экранного указателя.</summary>
+    public bool ConsumeCursorPositionChanged()
+    {
+        bool changed = _cursorPositionChanged;
+        _cursorPositionChanged = false;
+        return changed;
+    }
     private float _mouseDeltaX;
     private float _mouseDeltaY;
     private float _scrollDelta;
@@ -151,6 +160,9 @@ public sealed class InputState
             return;
         }
 
+        if (!_hasCursorPosition || x != _lastCursorX || y != _lastCursorY)
+            _cursorPositionChanged = true;
+
         if (_hasCursor)
         {
             _mouseDeltaX += (float)(x - _lastCursorX);
@@ -224,6 +236,7 @@ public sealed class InputState
     {
         _mouseDeltaX = 0f;
         _mouseDeltaY = 0f;
+        _cursorPositionChanged = false;
         _hasCursor = false;
         _ignoreNextCursorPosition = ignoreNextCursorPosition;
     }
