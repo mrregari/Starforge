@@ -202,7 +202,8 @@ public sealed class ShipBuilderScene
         _builderCamera = new FreeCamera { Pitch = -0.25f, MouseSensitivity = 0.0035f };
         _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
         // Игровая камера находится выше и позади корабля, а смотрит немного вперёд и выше корпуса.
-        _gameplayCamera = new FreeCamera { Pitch = -0.22f, MouseSensitivity = 0.0025f, FollowResponsiveness = 7f };
+        // Камера быстрее корпуса подводит взгляд к направлению прицела, но не телепортируется.
+        _gameplayCamera = new FreeCamera { Pitch = -0.22f, MouseSensitivity = 0.0025f, FollowResponsiveness = 9f };
         _gameplayCamera.BeginOrbit(Ship.Transform.Position, 27f);
         Camera = _builderCamera;
         Mode = ClientGameMode.Builder;
@@ -240,8 +241,9 @@ public sealed class ShipBuilderScene
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
 
-    /// <summary>Экранная позиция игрового прицела, совпадающая с указателем мыши.</summary>
+    /// <summary>Экранная позиция world-anchored прицела после проекции в текущую камеру.</summary>
     public (float X, float Y) AimCursorPosition { get; private set; }
+    public bool HasAimCursorPosition { get; private set; }
 
     public FreeCamera Camera { get; private set; }
 
@@ -670,9 +672,8 @@ public sealed class ShipBuilderScene
         ShipControlState shipInput = ShipControlState.Neutral;
         if (Mode == ClientGameMode.Gameplay)
         {
-            // При входе в полёт камера и целевой курс синхронизируются с текущим носом.
-            // В дальнейшем камера вращается только мышью и никогда не доворачивается за корпусом.
-            if (!_wasGameplayActive)
+            bool enteringGameplay = !_wasGameplayActive;
+            if (enteringGameplay)
             {
                 input.ResetCursorDelta();
 
@@ -685,15 +686,15 @@ public sealed class ShipBuilderScene
 
             ShipControlState movementInput = input.GetShipControlState();
 
-            // Указатель остаётся свободным и задаёт экранную точку прицеливания.
-            // Камера не вращается вместе с мышью: корабль сам доворачивает нос к лучу через курсор.
-            AimCursorPosition = input.GetCursorPosition(viewportWidth, viewportHeight);
-            float aimPitch = 0f;
-            float aimYaw = 0f;
+            // Мышь свободна. Новое мировое направление фиксируется только при движении
+            // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
+            bool cursorMoved = input.ConsumeCursorPositionChanged();
+            var cursorPosition = input.GetCursorPosition(viewportWidth, viewportHeight);
             input.DiscardMouseDelta();
-            if (!uiWantsMouse && _gameplayCamera.TryCreateScreenRay(
-                    AimCursorPosition.X,
-                    AimCursorPosition.Y,
+            if (!uiWantsMouse && (enteringGameplay || cursorMoved)
+                && _gameplayCamera.TryCreateScreenRay(
+                    cursorPosition.X,
+                    cursorPosition.Y,
                     viewportWidth,
                     viewportHeight,
                     out _,
@@ -702,7 +703,7 @@ public sealed class ShipBuilderScene
                 _shipAimController.SetTargetDirection(aimDirection);
             }
 
-            (aimPitch, aimYaw) = _shipAimController.Update(
+            (float aimPitch, float aimYaw) = _shipAimController.Update(
                 Ship.Transform.Rotation, 0f, 0f, deltaSeconds);
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
         }
@@ -723,6 +724,7 @@ public sealed class ShipBuilderScene
         if (Mode == ClientGameMode.Builder)
         {
             Camera = _builderCamera;
+            HasAimCursorPosition = false;
             Camera.SetOrbitTarget(Ship.Transform.Position);
             var (mouseX, mouseY) = input.ConsumeOrbitDelta();
             if (!uiWantsMouse)
@@ -739,8 +741,17 @@ public sealed class ShipBuilderScene
             Camera = _gameplayCamera;
             Camera.FollowTarget(Ship.Transform.Position + Vector3.UnitY * 2.5f, deltaSeconds);
 
-            // В полёте обзор всегда свободно вращается мышью вокруг корабля.
-            // ПКМ зарезервирована под стрельбу и не переключает режим камеры или управления.
+            // Камера следует за мировым направлением прицела жёстче, чем корабль:
+            // прицел визуально приближается к центру экрана, корпус догоняет его своей динамикой.
+            Camera.FollowOrientation(_shipAimController.TargetYaw, _shipAimController.TargetPitch, deltaSeconds);
+            HasAimCursorPosition = Camera.TryProjectDirectionToScreen(
+                _shipAimController.TargetDirection,
+                viewportWidth,
+                viewportHeight,
+                out Vector2 projectedAim);
+            if (HasAimCursorPosition)
+                AimCursorPosition = (projectedAim.X, projectedAim.Y);
+
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)
                 Camera.Zoom(zoomDelta);
