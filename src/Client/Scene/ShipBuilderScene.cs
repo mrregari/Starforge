@@ -203,7 +203,14 @@ public sealed class ShipBuilderScene
         _builderCamera.BeginOrbit(Ship.Transform.Position, 18f);
         // Игровая камера находится выше и позади корабля, а смотрит немного вперёд и выше корпуса.
         // Камера быстрее корпуса подводит взгляд к направлению прицела, но не телепортируется.
-        _gameplayCamera = new FreeCamera { Pitch = -0.22f, MouseSensitivity = 0.0025f, FollowResponsiveness = 9f };
+        _gameplayCamera = new FreeCamera
+        {
+            Pitch = -0.22f,
+            MouseSensitivity = 0.0025f,
+            FollowResponsiveness = 5.5f,
+            TargetFollowResponsiveness = 6f,
+            ViewUpFollowResponsiveness = 9f
+        };
         _gameplayCamera.BeginOrbit(Ship.Transform.Position, 27f);
         Camera = _builderCamera;
         Mode = ClientGameMode.Builder;

@@ -33,7 +33,7 @@ public static class ShipBuilderUi
             DrawGameplayCrosshair(scene.AimCursorPosition);
     }
 
-    /// <summary>Рисует экранную проекцию мирового направления прицеливания.</summary>
+    /// <summary>Рисует экранный прицел в позиции указателя мыши, независимо от движения камеры.</summary>
     private static void DrawGameplayCrosshair((float X, float Y) position)
     {
         var drawList = ImGui.GetForegroundDrawList();

@@ -168,7 +168,7 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
-    public void ShipBuilderScene_CrosshairStaysWorldAnchoredWhileCameraCatchesUp()
+    public void ShipBuilderScene_CrosshairPositionIsOwnedOnlyByMouseInput()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;
         var scene = new ShipBuilderScene(registry);
@@ -180,18 +180,23 @@ public sealed class BuilderEditorTests
 
         Assert.Equal(ClientGameMode.Gameplay, scene.Mode);
         Assert.True(scene.HasAimCursorPosition);
-        float initialOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
-        Assert.True(initialOffset > 100f);
+        Assert.Equal((900f, 360f), scene.AimCursorPosition);
 
         input.OnKey(GlfwKey.B, GlfwKeyAction.Release);
         for (int i = 0; i < 60; i++)
             scene.Update(input, 1f / 60f, 1280f, 720f);
 
-        Assert.True(scene.HasAimCursorPosition);
-        float followedOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
-        Assert.True(
-            followedOffset < initialOffset,
-            $"The crosshair should move toward the view center as the camera follows it. Initial={initialOffset}, followed={followedOffset}.");
+        Assert.Equal((900f, 360f), scene.AimCursorPosition);
+
+        scene.Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.75f);
+        for (int i = 0; i < 20; i++)
+            scene.Update(input, 1f / 60f, 1280f, 720f);
+
+        Assert.Equal((900f, 360f), scene.AimCursorPosition);
+
+        input.OnCursorPos(812d, 274d);
+        scene.Update(input, 1f / 60f, 1280f, 720f);
+        Assert.Equal((812f, 274f), scene.AimCursorPosition);
     }
 
     [Fact]
@@ -357,6 +362,45 @@ public sealed class BuilderEditorTests
         Assert.Equal(1f, pitch);
         Assert.Equal(default, ShipMouseSteering.FromRelativeMotion(float.NaN, 0f, 1f / 60f));
         Assert.Equal(default, ShipMouseSteering.FromRelativeMotion(0f, float.PositiveInfinity, 1f / 60f));
+    }
+
+    [Fact]
+    public void ViewUpDirectionTracksShipNormalInsteadOfWorldHorizon()
+    {
+        var camera = new FreeCamera();
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.Yaw = 0f;
+        camera.Pitch = 0f;
+
+        Quaternion shipRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.5f);
+        Vector3 shipNormal = Vector3.Transform(Vector3.UnitY, shipRotation);
+        camera.SetViewUpDirection(shipNormal);
+
+        Assert.True(Vector3.Dot(camera.Up, shipNormal) > 0.9999f);
+        Assert.True(MathF.Abs(camera.Up.Y) < 0.001f);
+        Assert.InRange(MathF.Abs(Vector3.Dot(camera.Forward, camera.Up)), 0f, 0.0001f);
+        Assert.InRange(MathF.Abs(Vector3.Dot(camera.Right, camera.Up)), 0f, 0.0001f);
+    }
+
+    [Fact]
+    public void FollowViewUpDirection_SmoothlyTracksRotatingShipNormal()
+    {
+        var camera = new FreeCamera { ViewUpFollowResponsiveness = 8f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.Yaw = 0f;
+        camera.Pitch = 0f;
+
+        Vector3 targetNormal = Vector3.UnitX;
+        camera.FollowViewUpDirection(targetNormal, 0.1f);
+
+        Assert.True(Vector3.Dot(camera.Up, Vector3.UnitY) > 0f);
+        Assert.True(Vector3.Dot(camera.Up, targetNormal) > 0f);
+        Assert.True(Vector3.Dot(camera.Up, targetNormal) < 0.999f);
+
+        for (int i = 0; i < 120; i++)
+            camera.FollowViewUpDirection(targetNormal, 1f / 60f);
+
+        Assert.True(Vector3.Dot(camera.Up, targetNormal) > 0.999f);
     }
 
     [Fact]
