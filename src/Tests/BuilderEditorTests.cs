@@ -168,7 +168,7 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
-    public void ShipBuilderScene_CrosshairPositionIsOwnedOnlyByMouseInput()
+    public void ShipBuilderScene_CrosshairDriftsTowardCenterAsCameraCatchesUp()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;
         var scene = new ShipBuilderScene(registry);
@@ -180,23 +180,29 @@ public sealed class BuilderEditorTests
 
         Assert.Equal(ClientGameMode.Gameplay, scene.Mode);
         Assert.True(scene.HasAimCursorPosition);
-        Assert.Equal((900f, 360f), scene.AimCursorPosition);
+        float initialOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
+        Assert.True(initialOffset > 100f,
+            $"The reticle should initially remain away from the screen center. X={scene.AimCursorPosition.X}.");
 
         input.OnKey(GlfwKey.B, GlfwKeyAction.Release);
-        for (int i = 0; i < 60; i++)
+        for (int i = 0; i < 8; i++)
             scene.Update(input, 1f / 60f, 1280f, 720f);
 
-        Assert.Equal((900f, 360f), scene.AimCursorPosition);
+        Assert.True(scene.HasAimCursorPosition);
+        float intermediateOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
+        Assert.True(intermediateOffset < initialOffset,
+            $"The reticle should move toward the center as the camera follows the stored world aim. Initial={initialOffset}, intermediate={intermediateOffset}.");
+        Assert.True(intermediateOffset > 10f,
+            "The camera must retain some follow lag instead of snapping directly to the aim.");
 
-        scene.Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.75f);
-        for (int i = 0; i < 20; i++)
+        for (int i = 0; i < 52; i++)
             scene.Update(input, 1f / 60f, 1280f, 720f);
 
-        Assert.Equal((900f, 360f), scene.AimCursorPosition);
-
-        input.OnCursorPos(812d, 274d);
-        scene.Update(input, 1f / 60f, 1280f, 720f);
-        Assert.Equal((812f, 274f), scene.AimCursorPosition);
+        float finalOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
+        Assert.True(finalOffset < intermediateOffset,
+            $"The reticle should continue approaching the center. Intermediate={intermediateOffset}, final={finalOffset}.");
+        Assert.True(finalOffset < 5f,
+            $"The camera should eventually bring the stored aim close to screen center. Final offset={finalOffset}.");
     }
 
     [Fact]

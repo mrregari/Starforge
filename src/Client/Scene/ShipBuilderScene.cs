@@ -264,7 +264,7 @@ public sealed class ShipBuilderScene
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
 
-    /// <summary>Экранная позиция world-anchored прицела после проекции в текущую камеру.</summary>
+    /// <summary>Экранная позиция мирового направления прицеливания после проекции в текущую камеру.</summary>
     public (float X, float Y) AimCursorPosition { get; private set; }
     public bool HasAimCursorPosition { get; private set; }
 
@@ -775,16 +775,17 @@ public sealed class ShipBuilderScene
             Camera.FollowTarget(Ship.Transform.Position + shipUp * 2.5f, deltaSeconds);
             Camera.FollowViewUpDirection(shipUp, deltaSeconds);
 
-            // Камера мягко догоняет выбранный игроком мировой курс.
-            // Экранный прицел не проецируется из мира: его координаты задаёт только мышь.
+            // Камера с инерцией догоняет мировое направление, зафиксированное последним движением мыши.
+            // Прицел — проекция этого направления: пока камера поворачивается, он естественно смещается к центру.
+            // Не пересчитываем мировой луч из экранной позиции каждый кадр — это создало бы обратную связь.
             Camera.FollowOrientation(_shipAimController.TargetYaw, _shipAimController.TargetPitch, deltaSeconds);
-            AimCursorPosition = input.GetAimCursorPosition(viewportWidth, viewportHeight);
-            HasAimCursorPosition = float.IsFinite(AimCursorPosition.X)
-                && float.IsFinite(AimCursorPosition.Y)
-                && AimCursorPosition.X >= 0f
-                && AimCursorPosition.X <= viewportWidth
-                && AimCursorPosition.Y >= 0f
-                && AimCursorPosition.Y <= viewportHeight;
+            HasAimCursorPosition = Camera.TryProjectDirectionToScreen(
+                _shipAimController.TargetDirection,
+                viewportWidth,
+                viewportHeight,
+                out Vector2 projectedAim);
+            if (HasAimCursorPosition)
+                AimCursorPosition = (projectedAim.X, projectedAim.Y);
 
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)
