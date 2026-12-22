@@ -270,10 +270,10 @@ public sealed class MultiplayerNetworkIntegrationTests
             ClientGameMode.Builder));
         _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage builderOpened = await second.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult
-                && message.Message.Contains("верфь", StringComparison.OrdinalIgnoreCase),
+            message => message.Type == NetworkMessageTypes.CommandResult,
             NetworkTimeout);
         Assert.True(builderOpened.Accepted, builderOpened.Message);
+        Assert.Contains("строительная комната", builderOpened.Message, StringComparison.OrdinalIgnoreCase);
 
         await second.SendAsync(new ClientModeChange(
             NetworkMessageTypes.ChangeMode,

@@ -19,7 +19,7 @@ public sealed class EntityRuntimeTests
         GameContent content = ContentLoader.Load();
         EntityManager entities = content.CreateEntityManager();
         Entity ship = entities.Spawn("ship_scout");
-        BlockStructure structure = StarterShipFactory.Create(content.Blocks);
+        var structure = new BlockStructure("Destroyed test ship", 5, 5, 5, content.Blocks);
         ship.SetComponent(new ShipStructureComponent(structure));
 
         PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
@@ -28,9 +28,11 @@ public sealed class EntityRuntimeTests
         ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
         control.SetInput(new ShipControlState(Throttle: 1f, Pitch: 0.5f, Yaw: -0.25f, Roll: 0.75f));
 
+        Vector3 coreCenter = structure.CellToLocal(structure.Core.X, structure.Core.Y, structure.Core.Z);
         Assert.Equal(
             DamageOutcome.Destroyed,
-            structure.DamageBlock(structure.Core.X, structure.Core.Y, structure.Core.Z, int.MaxValue));
+            structure.DamageBlockFromRayScalar(
+                coreCenter - Vector3.UnitX * 2f, Vector3.UnitX, 4f, 1000f, out _));
         Assert.True(structure.IsDestroyed);
 
         new ShipControlSystem().Update(entities, 1f / 60f);

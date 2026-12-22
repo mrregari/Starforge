@@ -752,15 +752,17 @@ public sealed class SectorPersistenceTests
         SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
 
         Entity wreck = runtime.Entities.Spawn("ship_scout");
-        BlockStructure wreckStructure = StarterShipFactory.Create(content.Blocks);
+        var wreckStructure = new BlockStructure("Destroyed persistence test ship", 5, 5, 5, content.Blocks);
         wreck.SetComponent(new ShipStructureComponent(wreckStructure));
         wreck.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), Guid.NewGuid()));
         wreck.SetComponent(new SectorComponent(runtime.Id));
         runtime.Sectors.Register(wreck, runtime.Id);
+        Vector3 wreckCoreCenter = wreckStructure.CellToLocal(
+            wreckStructure.Core.X, wreckStructure.Core.Y, wreckStructure.Core.Z);
         Assert.Equal(
             DamageOutcome.Destroyed,
-            wreckStructure.DamageBlock(
-                wreckStructure.Core.X, wreckStructure.Core.Y, wreckStructure.Core.Z, int.MaxValue));
+            wreckStructure.DamageBlockFromRayScalar(
+                wreckCoreCenter - Vector3.UnitX * 2f, Vector3.UnitX, 4f, 1000f, out _));
 
         Entity healthy = runtime.Entities.Spawn("ship_scout");
         healthy.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
