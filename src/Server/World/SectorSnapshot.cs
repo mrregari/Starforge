@@ -128,8 +128,8 @@ public static class SectorSnapshotService
 
             // Уничтоженный корабль игрока больше не является сохраняемой конструкцией:
             // чертёж хранится отдельно в BuilderRoom, откуда владелец восстановит корпус.
-            if (entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
-                && ownership is not null
+            if (entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownedShipOwner)
+                && ownedShipOwner is not null
                 && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? ownedStructure)
                 && ownedStructure is not null
                 && ownedStructure.Structure.IsDestroyed)

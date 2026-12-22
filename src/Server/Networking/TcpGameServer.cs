@@ -1578,7 +1578,7 @@ public sealed class TcpGameServer(
                 if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? builderPhysics)
                     && builderPhysics is not null)
                 {
-                    if (shipStructure!.Structure.IsDestroyed)
+                    if (ship!.GetComponent<ShipStructureComponent>().Structure.IsDestroyed)
                     {
                         sender.SuspendedLinearVelocity = Vector3.Zero;
                         sender.SuspendedAngularVelocity = Vector3.Zero;
