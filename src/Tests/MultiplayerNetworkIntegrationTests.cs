@@ -48,21 +48,17 @@ public sealed class MultiplayerNetworkIntegrationTests
 
             Assert.Equal(8, server.ConnectedClientCount);
 
-            const long firstRequestId = 9400;
+            // RequestId счётчик локален для TCP-соединения: у разных игроков номера могут совпадать.
+            const long sharedRequestId = 9400;
             for (int index = 0; index < peers.Count; index++)
             {
                 await peers[index].SendAsync(new ClientChatMessage(
                     NetworkMessageTypes.ChatMessage,
-                    RequestId: firstRequestId + index,
+                    RequestId: sharedRequestId,
                     Text: $"Hello from pilot {index + 1}!"));
             }
 
-            // Каждый из восьми клиентов должен получить все восемь независимых сообщений,
-            // включая собственное серверное echo с аутентифицированным именем отправителя.
-            long[] expectedRequestIds = Enumerable.Range(0, 8)
-                .Select(index => firstRequestId + index)
-                .Order()
-                .ToArray();
+            Guid[] expectedSenderIds = peers.Select(peer => peer.Handshake.PlayerId).Order().ToArray();
 
             foreach (TestPeer peer in peers)
             {
@@ -71,16 +67,18 @@ public sealed class MultiplayerNetworkIntegrationTests
                 {
                     ServerMessage chat = await peer.ReadUntilAsync(
                         message => message.Type == NetworkMessageTypes.ChatMessage
-                            && message.RequestId >= firstRequestId
-                            && message.RequestId < firstRequestId + 8,
+                            && message.RequestId == sharedRequestId
+                            && message.SenderPlayerId.HasValue,
                         NetworkTimeout);
                     received.Add(chat);
                 }
 
-                Assert.Equal(expectedRequestIds, received.Select(message => message.RequestId).Order().ToArray());
+                Assert.Equal(expectedSenderIds, received.Select(message => message.SenderPlayerId!.Value).Order().ToArray());
                 foreach (ServerMessage chat in received)
                 {
-                    int senderIndex = checked((int)(chat.RequestId - firstRequestId));
+                    int senderIndex = Array.FindIndex(expectedSenderIds, id => id == chat.SenderPlayerId);
+                    Assert.InRange(senderIndex, 0, peers.Count - 1);
+                    Assert.Equal(sharedRequestId, chat.RequestId);
                     Assert.True(chat.Accepted);
                     Assert.Equal($"chat_pilot_{senderIndex + 1:00}", chat.SenderName);
                     Assert.Equal($"Hello from pilot {senderIndex + 1}!", chat.Message);
