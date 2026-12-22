@@ -13,6 +13,10 @@ namespace Starforge.Client;
 /// </summary>
 public static class ShipBuilderUi
 {
+    private static readonly ImInputString ChatDraft = new(1024, ""u8);
+    private static readonly byte[] ChatInputLabel = "MESSAGE\0"u8.ToArray();
+    private static readonly byte[] ChatInputHint = "Write a sector message...\0"u8.ToArray();
+
     public static bool DeveloperConsoleVisible { get; private set; }
 
     public static void ToggleDeveloperConsole() =>
@@ -38,6 +42,9 @@ public static class ShipBuilderUi
             DrawBuilder(scene, viewportWidth, viewportHeight);
         else
             DrawGameplay(scene, viewportWidth, viewportHeight);
+
+        if (scene.IsNetworked)
+            DrawSectorChat(scene, viewportWidth, viewportHeight);
 
         if (DeveloperConsoleVisible)
             DeveloperConsoleUi.Draw(scene, viewportWidth, viewportHeight);
@@ -365,4 +372,64 @@ public static class ShipBuilderUi
         }
         ImGui.End();
     }
+
+    private static void DrawSectorChat(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
+    {
+        float x = scene.Mode == ClientGameMode.Builder ? 278f : 16f;
+        ImGui.SetNextWindowPos(new float2(x, Math.Max(16, viewportHeight - 250)), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(430, 226), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("STARFORGE / SECTOR CHAT"u8))
+        {
+            ImGui.Text("Сообщения видны всем игрокам этого сектора.");
+            ImGui.Separator();
+
+            int firstLine = Math.Max(0, scene.ChatHistory.Count - 5);
+            if (scene.ChatHistory.Count == 0)
+            {
+                ImGui.Text("Пока нет сообщений. Поздоровайтесь с другими пилотами.");
+            }
+            else
+            {
+                for (int i = firstLine; i < scene.ChatHistory.Count; i++)
+                {
+                    ChatLine line = scene.ChatHistory[i];
+                    ImGui.Text($"[{line.SentAtUtc.ToLocalTime():HH:mm}] {line.SenderName}");
+                    ImGui.TextWrapped(line.Text);
+                }
+            }
+
+            ImGui.Separator();
+            DrawChatInput();
+            if (ImGui.Button("ОТПРАВИТЬ"u8))
+            {
+                if (scene.SendChatMessage(ChatDraft.ToString()))
+                {
+                    ChatDraft.Buffer[0] = 0;
+                    ChatDraft.EvaluateLength();
+                }
+            }
+        }
+        ImGui.End();
+    }
+
+    private static unsafe void DrawChatInput()
+    {
+        fixed (byte* labelPointer = ChatInputLabel)
+        fixed (byte* hintPointer = ChatInputHint)
+        fixed (byte* bufferPointer = ChatDraft.Buffer)
+        {
+            if (ImGui.PInvoke.InputTextWithHint(
+                labelPointer,
+                hintPointer,
+                bufferPointer,
+                (nuint)ChatDraft.Capacity,
+                default,
+                0,
+                null))
+            {
+                ChatDraft.EvaluateLength();
+            }
+        }
+    }
+
 }
