@@ -45,16 +45,21 @@ public sealed class TcpGameClient : IDisposable
     private int _disconnectReported;
     private int _disposed;
 
-    private TcpGameClient(TcpClient client, Stream transport, BoundedLineReader reader, StreamWriter writer)
+    private TcpGameClient(TcpClient client, Stream transport, BoundedLineReader reader, StreamWriter writer, Guid playerId)
     {
         _client = client;
         _transport = transport;
         _reader = reader;
         _writer = writer;
+        PlayerId = playerId == Guid.Empty
+            ? throw new ArgumentException("PlayerId не может быть пустым.", nameof(playerId))
+            : playerId;
         var token = _shutdown.Token;
         _sendTask = SendLoopAsync(token);
         _receiveTask = ReceiveLoopAsync(token);
     }
+
+    public Guid PlayerId { get; }
 
     public static async Task<TcpGameClient> ConnectAsync(
         string host,
@@ -273,7 +278,7 @@ public sealed class TcpGameClient : IDisposable
                 throw new IOException("Сервер принял соединение без подтверждённого PlayerId.");
 
             Console.WriteLine($"Подключено к серверу {host}:{port}: {response.Message} PlayerId={response.PlayerId}");
-            return new TcpGameClient(client, activeTransport ?? tlsStream, reader, writer);
+            return new TcpGameClient(client, activeTransport ?? tlsStream, reader, writer, response.PlayerId);
         }
         catch
         {
