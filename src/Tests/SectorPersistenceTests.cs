@@ -54,7 +54,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(6, captured.Version);
+        Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
         SpatialBlockSnapshot capturedSpatial = Assert.Single(
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
         Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
@@ -705,6 +705,123 @@ public sealed class SectorPersistenceTests
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Restore(invalid, destination, content));
         Assert.Empty(destination.Entities.All);
+    }
+
+    [Fact]
+    public async Task SectorRuntimeManager_MigratesLegacySnapshotWithInitialAsteroidField()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+
+        foreach (Entity asteroid in source.Entities.Query<DynamicColliderComponent>().ToArray())
+        {
+            Assert.True(source.Entities.Remove(asteroid.Id));
+            source.Sectors.RemoveEntity(asteroid.Id);
+        }
+
+        Entity ship = source.Entities.Spawn("ship_scout");
+        ship.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(ship, source.Id);
+
+        SectorSnapshot legacySnapshot = SectorSnapshotService.Capture(source) with
+        {
+            Version = SectorSnapshotService.SixthVersion
+        };
+        Assert.Single(legacySnapshot.Entities);
+
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        using var store = new FileSectorSnapshotStore(directory, key);
+        CryptographicOperations.ZeroMemory(key);
+
+        try
+        {
+            await store.SaveAsync(legacySnapshot);
+            var restoredManager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime restored = restoredManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+
+            Assert.Equal(AsteroidFieldService.AsteroidsPerSector,
+                restored.Entities.Query<DynamicColliderComponent>().Count());
+            Assert.Contains(restored.Entities.All, entity => entity.PrototypeId == "ship_scout");
+            Assert.All(restored.Entities.Query<DynamicColliderComponent>(), asteroid =>
+                Assert.Equal(restored.Id, asteroid.GetComponent<SectorComponent>().Id));
+        }
+        finally
+        {
+            store.Dispose();
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AsteroidFieldSnapshot_RestoresCollidersAndPreservesAnEmptyDepletedField()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var sourceManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Entity[] sourceAsteroids = source.Entities.Query<DynamicColliderComponent>()
+            .OrderBy(entity => entity.Name, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(AsteroidFieldService.AsteroidsPerSector, sourceAsteroids.Length);
+
+        SectorSnapshot initialSnapshot = SectorSnapshotService.Capture(source);
+        SectorSnapshot decodedSnapshot = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(initialSnapshot));
+        Assert.Equal(AsteroidFieldService.AsteroidsPerSector, decodedSnapshot.Entities.Length);
+
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        using var store = new FileSectorSnapshotStore(directory, key);
+        CryptographicOperations.ZeroMemory(key);
+
+        try
+        {
+            await store.SaveAsync(decodedSnapshot);
+            var restoredManager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime restored = restoredManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            Entity[] restoredAsteroids = restored.Entities.Query<DynamicColliderComponent>()
+                .OrderBy(entity => entity.Name, StringComparer.Ordinal)
+                .ToArray();
+
+            Assert.Equal(AsteroidFieldService.AsteroidsPerSector, restoredAsteroids.Length);
+            for (int i = 0; i < restoredAsteroids.Length; i++)
+            {
+                Assert.Equal(sourceAsteroids[i].Name, restoredAsteroids[i].Name);
+                Assert.Equal(
+                    sourceAsteroids[i].GetComponent<TransformComponent>().Position,
+                    restoredAsteroids[i].GetComponent<TransformComponent>().Position);
+                Assert.True(restoredAsteroids[i].GetComponent<DynamicColliderComponent>().Colliders.Count > 0);
+                Assert.Contains(restoredAsteroids[i].Id, restored.Sectors.GetEntityIds(restored.Id));
+            }
+
+            foreach (Entity asteroid in restoredAsteroids)
+            {
+                Assert.True(restored.Entities.Remove(asteroid.Id));
+                restored.Sectors.RemoveEntity(asteroid.Id);
+            }
+
+            SectorSnapshot depletedSnapshot = SectorSnapshotService.Capture(restored) with
+            {
+                SavedAtUtc = decodedSnapshot.SavedAtUtc.AddMilliseconds(1)
+            };
+            Assert.Empty(depletedSnapshot.Entities);
+            await store.SaveAsync(depletedSnapshot);
+
+            var depletedManager = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime depleted = depletedManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            Assert.Empty(depleted.Entities.Query<DynamicColliderComponent>());
+            Assert.Empty(depleted.Entities.All);
+        }
+        finally
+        {
+            store.Dispose();
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

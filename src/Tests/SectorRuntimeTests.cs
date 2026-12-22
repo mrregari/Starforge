@@ -123,6 +123,59 @@ public sealed class SectorRuntimeTests
     }
 
     [Fact]
+    public void SectorRuntimeManager_GeneratesDeterministicAsteroidFieldsOutsideHomeSector()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var firstManager = new SectorRuntimeManager(galaxy, content);
+
+        SectorRuntime home = firstManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Empty(home.Entities.Query<DynamicColliderComponent>());
+
+        SectorRuntime firstSector = firstManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Entity[] firstAsteroids = firstSector.Entities.Query<DynamicColliderComponent>()
+            .OrderBy(entity => entity.Name, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(AsteroidFieldService.AsteroidsPerSector, firstAsteroids.Length);
+        Assert.All(firstAsteroids, asteroid =>
+        {
+            Assert.Equal("asteroid_small", asteroid.PrototypeId);
+            Assert.Equal(firstSector.Id, asteroid.GetComponent<SectorComponent>().Id);
+            Assert.Contains(asteroid.Id, firstSector.Sectors.GetEntityIds(firstSector.Id));
+            Assert.True(asteroid.GetComponent<DynamicColliderComponent>().Colliders.Count > 0);
+            Assert.True(float.IsFinite(asteroid.GetComponent<TransformComponent>().Position.Length()));
+        });
+
+        for (int i = 0; i < firstAsteroids.Length; i++)
+        for (int j = i + 1; j < firstAsteroids.Length; j++)
+        {
+            float distance = Vector3.Distance(
+                firstAsteroids[i].GetComponent<TransformComponent>().Position,
+                firstAsteroids[j].GetComponent<TransformComponent>().Position);
+            Assert.True(distance >= 24f, $"Астероиды {i} и {j} слишком близко: {distance}.");
+        }
+
+        var secondManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime sameSeedSector = secondManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Vector3[] firstPositions = firstAsteroids
+            .Select(entity => entity.GetComponent<TransformComponent>().Position)
+            .ToArray();
+        Vector3[] secondPositions = sameSeedSector.Entities.Query<DynamicColliderComponent>()
+            .OrderBy(entity => entity.Name, StringComparer.Ordinal)
+            .Select(entity => entity.GetComponent<TransformComponent>().Position)
+            .ToArray();
+        Assert.Equal(firstPositions, secondPositions);
+
+        SectorRuntime differentSector = secondManager.GetOrCreate(GalaxyRegistry.NegativeXSectorId);
+        Vector3[] differentPositions = differentSector.Entities.Query<DynamicColliderComponent>()
+            .OrderBy(entity => entity.Name, StringComparer.Ordinal)
+            .Select(entity => entity.GetComponent<TransformComponent>().Position)
+            .ToArray();
+        Assert.NotEqual(firstPositions[0], differentPositions[0]);
+    }
+
+    [Fact]
     public void SectorRuntimeManager_RejectsUnknownSectorAndForeignRuntime()
     {
         GameContent content = ContentLoader.Load();
