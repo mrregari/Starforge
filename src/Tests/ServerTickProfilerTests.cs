@@ -36,7 +36,7 @@ public sealed class ServerTickProfilerTests
         Assert.Equal(50d, report.Value.P99Milliseconds);
         Assert.Equal(50d, report.Value.MaximumMilliseconds);
         Assert.Equal(3, report.Value.OverBudgetTicks);
-        Assert.Equal(300, report.Value.AverageAllocatedBytesPerTick);
+        Assert.Equal(300L, report.Value.AverageAllocatedBytesPerTick);
         Assert.Equal(2, report.Value.ConnectedClients);
         Assert.Equal(1, report.Value.ActiveSectors);
         Assert.Equal(3, report.Value.LoadedSectors);
@@ -68,7 +68,7 @@ public sealed class ServerTickProfilerTests
         Assert.Equal(3, reports[1].FirstTick);
         Assert.Equal(4, reports[1].LastTick);
         Assert.Equal(0, reports[1].OverBudgetTicks);
-        Assert.Equal(64, reports[1].AverageAllocatedBytesPerTick);
+        Assert.Equal(64L, reports[1].AverageAllocatedBytesPerTick);
     }
 
     [Fact]
