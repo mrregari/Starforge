@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
@@ -16,6 +17,10 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private ShipPropulsionStats _cachedPropulsionStats;
     private ShipThruster[] _cachedThrusters = [];
     private ShipActuatorInstance[] _cachedActuators = [];
+    private ReadOnlyCollection<ShipActuatorInstance> _cachedActuatorView =
+        Array.AsReadOnly(Array.Empty<ShipActuatorInstance>());
+    private readonly HashSet<long> _cachedActuatorIds = [];
+    private readonly List<long> _staleActuatorIds = [];
     private float _cachedPowerOutput;
     private float _cachedNonThrusterPowerDemand;
     private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = new();
@@ -92,7 +97,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     public IReadOnlyList<ShipActuatorInstance> GetActuators()
     {
         _ = GetPropulsionStats();
-        return Array.AsReadOnly(_cachedActuators);
+        return _cachedActuatorView;
     }
 
     /// <summary>
@@ -200,7 +205,35 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         _cachedPowerOutput = _cachedPropulsionStats.PowerOutput;
         _cachedNonThrusterPowerDemand = ToFiniteFloat(nonThrusterPowerDemand);
         _cachedThrusters = thrusters.ToArray();
+
+        // Состав и приоритеты модулей меняются только при обновлении GeometryRevision.
+        // Сортируем один раз здесь, а не в каждом fixed tick симуляции.
+        actuators.Sort(static (first, second) =>
+        {
+            int comparison = first.Priority.CompareTo(second.Priority);
+            return comparison != 0
+                ? comparison
+                : first.InstanceId.CompareTo(second.InstanceId);
+        });
         _cachedActuators = actuators.ToArray();
+        _cachedActuatorView = Array.AsReadOnly(_cachedActuators);
+
+        // Состояния уже удалённых/отсоединённых исполнительных модулей очищаются
+        // при смене геометрии, а не в горячем цикле allocator.
+        _cachedActuatorIds.Clear();
+        foreach (ShipActuatorInstance actuator in _cachedActuators)
+            _cachedActuatorIds.Add(actuator.InstanceId);
+
+        _staleActuatorIds.Clear();
+        foreach (long runtimeId in _actuatorRuntimeStates.Keys)
+        {
+            if (!_cachedActuatorIds.Contains(runtimeId))
+                _staleActuatorIds.Add(runtimeId);
+        }
+
+        foreach (long staleId in _staleActuatorIds)
+            _actuatorRuntimeStates.Remove(staleId);
+
         _cachedGeometryRevision = revision;
         return _cachedPropulsionStats;
     }
