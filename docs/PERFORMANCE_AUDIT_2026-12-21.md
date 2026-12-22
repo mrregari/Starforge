@@ -90,3 +90,12 @@ The existing tick profiler also averages dynamic collision counters across the s
 Each sector retains the exact `DynamicShipCollisionSystem` instance registered in its ECS runner. `TcpGameServer.Update` reads these counters immediately after that sector's existing system update and sums them. It does not query entities a second time or construct per-tick diagnostic collections. Inactive sectors contribute nothing; a server update with no connected clients records zero collision work.
 
 The values shown in `physics_avg` are per-tick averages over the report window. They make it possible to distinguish high tick cost with few collision candidates from high cost caused by a dense contact scene.
+
+
+## Actuator hot-path caching added in PR #173
+
+The allocator's actuator order is stable until the ship structure's `GeometryRevision` changes. PR #173 now sorts the cached actuator array once during propulsion-cache rebuild (`Priority`, then `InstanceId`) and reuses a single read-only view. Stale per-actuator runtime states are pruned on that same rebuild, rather than using a per-tick LINQ scan and temporary `HashSet`/array.
+
+The allocator now receives the already ordered array directly. Its two brake-force `Where().Sum()` passes are straightforward indexed loops. The force, torque, power-budget, response smoothing and angular-momentum equations are unchanged. Tests assert deterministic priority/ID order and reuse of the cached read-only view; PR CI passed 473/473 tests and all four release publish jobs.
+
+This does not remove all allocator allocations: the per-tick command list and one command object per actuator remain. They should be measured in the `[perf]` logs before deciding whether a reusable command workspace is worthwhile. No FPS or millisecond improvement is claimed without runtime measurements.
