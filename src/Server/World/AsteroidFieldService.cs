@@ -25,10 +25,13 @@ public static class AsteroidFieldService
         if (runtime.Id == GalaxyRegistry.HomeSectorId)
             return 0;
 
-        if (runtime.Entities.Query<DynamicColliderComponent>().Any())
+        if (runtime.Entities.All.Any(entity =>
+            string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)))
+        {
             return 0;
+        }
 
-        var random = new DeterministicRandom(unchecked((ulong)runtime.Descriptor.Seed));
+        var random = new DeterministicRandom(CreateSeed(runtime.Descriptor));
         var positions = new List<Vector3>(AsteroidsPerSector);
         int spawned = 0;
 
@@ -65,6 +68,20 @@ public static class AsteroidFieldService
         }
 
         return spawned;
+    }
+
+    private static ulong CreateSeed(SectorDescriptor descriptor)
+    {
+        const ulong offset = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong seed = unchecked((ulong)descriptor.Seed) ^ offset;
+        foreach (byte value in descriptor.Id.Value.ToByteArray())
+        {
+            seed ^= value;
+            seed *= prime;
+        }
+
+        return seed;
     }
 
     private static Vector3 FindPosition(ref DeterministicRandom random, IReadOnlyList<Vector3> existing)
