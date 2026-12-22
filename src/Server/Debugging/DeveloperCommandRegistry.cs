@@ -1,6 +1,7 @@
 using Engine.Entities;
 using GameShared.Debugging;
 using GameShared.World;
+using Starforge.Server.Diagnostics;
 
 namespace Starforge.Server.Debugging;
 
@@ -48,7 +49,8 @@ public readonly record struct DeveloperCommandContext(
     long ControlledEntityId,
     int ConnectedClients,
     int LoadedSectors,
-    int ActiveSectors);
+    int ActiveSectors,
+    ServerDynamicCollisionMetrics DynamicCollisionMetrics = default);
 
 /// <summary>
 /// Серверный реестр диагностических команд. Обработчики получают только контекст чтения:
@@ -64,12 +66,23 @@ public sealed class DeveloperCommandRegistry
     public DeveloperCommandRegistry()
     {
         Register("help", _ =>
-            "Доступные команды: help, status, arena, spawnship, arena_reset. Изменяющие команды доступны только в Home Sector.");
+            "Доступные команды: help, status, physics, arena, spawnship, arena_reset. Изменяющие команды доступны только в Home Sector.");
 
         Register("status", context =>
             $"PlayerId={context.PlayerId:D}; mode={(context.IsBuilderMode ? "Builder" : "Gameplay")}; " +
             $"sector={context.SectorId}; entity={context.ControlledEntityId}; " +
             $"clients={context.ConnectedClients}; sectors={context.ActiveSectors}/{context.LoadedSectors} active/loaded.");
+
+        Register("physics", context =>
+        {
+            ServerDynamicCollisionMetrics metrics = context.DynamicCollisionMetrics;
+            return $"Последний серверный тик: bodies={metrics.BodyCount}; " +
+                   $"broadphaseChecks={metrics.BroadphaseCandidateChecks}; " +
+                   $"broadphasePairs={metrics.BroadphasePairs}; " +
+                   $"narrowphaseTests={metrics.NarrowphaseTests}; " +
+                   $"resolvedContacts={metrics.ResolvedContacts}; " +
+                   $"sweptContacts={metrics.SweptContacts}.";
+        });
 
         Register("arena", context =>
             context.IsHomeSector
