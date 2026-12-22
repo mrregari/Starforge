@@ -99,3 +99,11 @@ The allocator's actuator order is stable until the ship structure's `GeometryRev
 The allocator now receives the already ordered array directly. Its two brake-force `Where().Sum()` passes are straightforward indexed loops. The force, torque, power-budget, response smoothing and angular-momentum equations are unchanged. Tests assert deterministic priority/ID order and reuse of the cached read-only view; PR CI passed 473/473 tests and all four release publish jobs.
 
 This does not remove all allocator allocations: the per-tick command list and one command object per actuator remain. They should be measured in the `[perf]` logs before deciding whether a reusable command workspace is worthwhile. No FPS or millisecond improvement is claimed without runtime measurements.
+
+## Simulation membership snapshots added after PR #173
+
+The server connection set changes only when an authenticated client is activated or disconnected, and both operations already run under `_simulationLock`. `TcpGameServer` now rebuilds its connection array at those two boundaries and reuses the same array in every simulation tick instead of calling `_clients.Values.ToArray()` at 60 Hz.
+
+Likewise, `SectorRuntimeManager` now rebuilds its active-runtime array only when a player attaches, detaches, or moves between sectors. `ActiveRuntimeCount` becomes an O(1) array-length read, while the simulation iterates a `ReadOnlySpan<SectorRuntime>` without a LINQ iterator. The active set and order are still drawn from the same concurrent runtime collection; only the refresh time changes. Sector runtime tests cover empty, single-active, moved, and fully inactive states.
+
+This removes repeated connection-array copies and active-sector scans/iterator creation from the tick path. It does not establish a wall-clock or FPS gain; the next useful step remains collecting the server's real `[perf]` windows and checking the remaining actuator command-list allocations before attempting object reuse.

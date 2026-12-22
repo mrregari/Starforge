@@ -62,6 +62,9 @@ public sealed class TcpGameServer(
     private readonly TcpListener _listener = new(address, port);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ConcurrentDictionary<long, ClientConnection> _clients = new();
+    // Rebuilt only on client activation/disconnect under _simulationLock.
+    // The 60 Hz simulation loop can reuse this stable snapshot without allocating an array each tick.
+    private ClientConnection[] _connectionSnapshot = [];
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaximumConcurrentConnections, MaximumConcurrentConnections);
     private readonly SemaphoreSlim _handshakeSlots = new(MaximumConcurrentHandshakes, MaximumConcurrentHandshakes);
@@ -757,6 +760,7 @@ public sealed class TcpGameServer(
                 if (!_clients.TryAdd(clientId, connection))
                     throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
 
+                _connectionSnapshot = _clients.Values.ToArray();
                 _sectorRuntimes.AttachPlayer(gameplayRuntime);
             }
 
@@ -1038,7 +1042,8 @@ public sealed class TcpGameServer(
             SectorSnapshot? finalSectorSnapshot = null;
             lock (_simulationLock)
             {
-                _clients.TryRemove(clientId, out _);
+                if (_clients.TryRemove(clientId, out _))
+                    _connectionSnapshot = _clients.Values.ToArray();
                 if (connection is not null)
                 {
                     if (_builderRoomStore is not null)
@@ -1147,7 +1152,7 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             LastDynamicCollisionMetrics = default;
-            ClientConnection[] connections = _clients.Values.ToArray();
+            ClientConnection[] connections = _connectionSnapshot;
             if (connections.Length == 0)
                 return;
 
