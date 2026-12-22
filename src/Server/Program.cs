@@ -9,6 +9,7 @@ using GameShared.World;
 using Starforge.Server.Networking;
 using Starforge.Server.Security;
 using Starforge.Server.World;
+using Starforge.Server.Diagnostics;
 using Starforge.Server.Debugging;
 
 var content = ContentLoader.Load();
@@ -185,8 +186,8 @@ Console.WriteLine("Сервер запущен. Остановка: Ctrl+C" +
 var tickProfiler = new ServerTickProfiler(report =>
 {
     Console.WriteLine(FormattableString.Invariant(
-        $"[perf] ticks={report.FirstTick}-{report.LastTick} " +
-        $"clients={report.ConnectedClients} sectors={report.ActiveSectors}/{report.LoadedSectors} " +
+        $"[perf] ticks={report.FirstTick}-{report.LastTick} clients={report.ConnectedClients} " +
+        $"sectors={report.ActiveSectors}/{report.LoadedSectors} " +
         $"update_ms p50/p95/p99/max={report.P50Milliseconds:F2}/{report.P95Milliseconds:F2}/{report.P99Milliseconds:F2}/{report.MaximumMilliseconds:F2} " +
         $"over_16.67ms={report.OverBudgetTicks}/{report.SampleCount} " +
         $"alloc_avg={report.AverageAllocatedBytesPerTick / 1024d:F1} KiB/tick"));
