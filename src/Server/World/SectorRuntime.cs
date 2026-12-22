@@ -187,14 +187,19 @@ public sealed class SectorRuntimeManager
         try
         {
             var runtime = new SectorRuntime(descriptor, _content);
-            if (_snapshotStore is not null)
+            SectorSnapshot? snapshot = _snapshotStore is null
+                ? null
+                : await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
+            if (snapshot is not null)
             {
-                SectorSnapshot? snapshot = await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
-                if (snapshot is not null)
-                {
-                    SectorSnapshotService.Restore(snapshot, runtime, _content);
-                    runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
-                }
+                SectorSnapshotService.Restore(snapshot, runtime, _content);
+                runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+            }
+            else
+            {
+                // Initial content is generated only for a sector without a durable snapshot.
+                // An existing empty/depleted snapshot must never trigger automatic respawning.
+                AsteroidFieldService.Initialize(runtime);
             }
 
             return runtime;
