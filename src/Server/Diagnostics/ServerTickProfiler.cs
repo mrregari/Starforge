@@ -15,7 +15,13 @@ public readonly record struct ServerTickPerformanceReport(
     long AverageAllocatedBytesPerTick,
     int ConnectedClients,
     int ActiveSectors,
-    int LoadedSectors);
+    int LoadedSectors,
+    double AverageDynamicBodies,
+    double AverageBroadphaseCandidateChecks,
+    double AverageBroadphasePairs,
+    double AverageNarrowphaseTests,
+    double AverageResolvedContacts,
+    double AverageSweptContacts);
 
 /// <summary>
 /// Собирает время и managed allocations серверного Update без выделений памяти на каждом тике.
@@ -36,6 +42,12 @@ public sealed class ServerTickProfiler
     private int _sampleCount;
     private int _overBudgetTickCount;
     private long _firstTick;
+    private long _totalDynamicBodies;
+    private long _totalBroadphaseCandidateChecks;
+    private long _totalBroadphasePairs;
+    private long _totalNarrowphaseTests;
+    private long _totalResolvedContacts;
+    private long _totalSweptContacts;
 
     public ServerTickProfiler(
         Action<ServerTickPerformanceReport> onWindowCompleted,
@@ -63,7 +75,8 @@ public sealed class ServerTickProfiler
         long simulationTick,
         int connectedClients,
         int activeSectors,
-        int loadedSectors)
+        int loadedSectors,
+        ServerDynamicCollisionMetrics collisionMetrics = default)
     {
         if (elapsedTimestampTicks < 0)
             throw new ArgumentOutOfRangeException(nameof(elapsedTimestampTicks));
@@ -73,6 +86,15 @@ public sealed class ServerTickProfiler
             throw new ArgumentOutOfRangeException(nameof(simulationTick));
         if (connectedClients < 0 || activeSectors < 0 || loadedSectors < 0)
             throw new ArgumentOutOfRangeException(nameof(connectedClients));
+        if (collisionMetrics.BodyCount < 0
+            || collisionMetrics.BroadphaseCandidateChecks < 0
+            || collisionMetrics.BroadphasePairs < 0
+            || collisionMetrics.NarrowphaseTests < 0
+            || collisionMetrics.ResolvedContacts < 0
+            || collisionMetrics.SweptContacts < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(collisionMetrics));
+        }
 
         if (_sampleCount == 0)
             _firstTick = simulationTick;
@@ -81,6 +103,13 @@ public sealed class ServerTickProfiler
         _allocationSamples[_sampleCount] = allocatedBytes;
         if (elapsedTimestampTicks > _budgetTimestampTicks)
             _overBudgetTickCount++;
+
+        _totalDynamicBodies += collisionMetrics.BodyCount;
+        _totalBroadphaseCandidateChecks += collisionMetrics.BroadphaseCandidateChecks;
+        _totalBroadphasePairs += collisionMetrics.BroadphasePairs;
+        _totalNarrowphaseTests += collisionMetrics.NarrowphaseTests;
+        _totalResolvedContacts += collisionMetrics.ResolvedContacts;
+        _totalSweptContacts += collisionMetrics.SweptContacts;
 
         _sampleCount++;
         if (_sampleCount < _durationSamples.Length)
@@ -114,10 +143,22 @@ public sealed class ServerTickProfiler
             AverageAllocatedBytesPerTick: totalAllocatedBytes / _sampleCount,
             ConnectedClients: connectedClients,
             ActiveSectors: activeSectors,
-            LoadedSectors: loadedSectors);
+            LoadedSectors: loadedSectors,
+            AverageDynamicBodies: _totalDynamicBodies / (double)_sampleCount,
+            AverageBroadphaseCandidateChecks: _totalBroadphaseCandidateChecks / (double)_sampleCount,
+            AverageBroadphasePairs: _totalBroadphasePairs / (double)_sampleCount,
+            AverageNarrowphaseTests: _totalNarrowphaseTests / (double)_sampleCount,
+            AverageResolvedContacts: _totalResolvedContacts / (double)_sampleCount,
+            AverageSweptContacts: _totalSweptContacts / (double)_sampleCount);
 
         _sampleCount = 0;
         _overBudgetTickCount = 0;
+        _totalDynamicBodies = 0;
+        _totalBroadphaseCandidateChecks = 0;
+        _totalBroadphasePairs = 0;
+        _totalNarrowphaseTests = 0;
+        _totalResolvedContacts = 0;
+        _totalSweptContacts = 0;
         _onWindowCompleted(report);
     }
 

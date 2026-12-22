@@ -28,6 +28,7 @@ public sealed class SectorRuntimeTests
         Assert.NotSame(home, destination);
         Assert.NotSame(home.Entities, destination.Entities);
         Assert.NotSame(home.Systems, destination.Systems);
+        Assert.NotSame(home.DynamicShipCollision, destination.DynamicShipCollision);
         Assert.Equal(2, runtimes.LoadedRuntimeCount);
 
         runtimes.AttachPlayer(home);

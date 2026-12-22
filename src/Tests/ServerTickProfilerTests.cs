@@ -24,7 +24,14 @@ public sealed class ServerTickProfilerTests
                 simulationTick: index + 1,
                 connectedClients: 2,
                 activeSectors: 1,
-                loadedSectors: 3);
+                loadedSectors: 3,
+                collisionMetrics: new ServerDynamicCollisionMetrics(
+                    10 + index,
+                    20 + index,
+                    2 + index,
+                    3 + index,
+                    1 + index,
+                    index));
         }
 
         Assert.NotNull(report);
@@ -40,6 +47,12 @@ public sealed class ServerTickProfilerTests
         Assert.Equal(2, report.Value.ConnectedClients);
         Assert.Equal(1, report.Value.ActiveSectors);
         Assert.Equal(3, report.Value.LoadedSectors);
+        Assert.Equal(12d, report.Value.AverageDynamicBodies);
+        Assert.Equal(22d, report.Value.AverageBroadphaseCandidateChecks);
+        Assert.Equal(4d, report.Value.AverageBroadphasePairs);
+        Assert.Equal(5d, report.Value.AverageNarrowphaseTests);
+        Assert.Equal(3d, report.Value.AverageResolvedContacts);
+        Assert.Equal(2d, report.Value.AverageSweptContacts);
     }
 
     [Fact]

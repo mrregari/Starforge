@@ -75,3 +75,18 @@ The server tick loop now measures the synchronous `TcpGameServer.Update` call fo
 Sampling uses preallocated buffers and does not create per-tick arrays or LINQ pipelines. Sorting and console output happen once per completed window. Unit tests cover percentile selection, budget counting, allocation averages, partial-window behavior and reset between windows.
 
 This is runtime observability, not an FPS benchmark. The measurement covers the synchronous server Update call on its tick thread; it does not include OS sleep, GPU/client rendering, or allocations on background networking tasks. Real results still need to be collected by launching the server with active players and inspecting its `[perf]` log lines.
+
+
+## Collision counters added in PR #171
+
+The existing tick profiler also averages dynamic collision counters across the same 300-step window, summed over active sector runtimes:
+
+- dynamic body count;
+- sweep-and-prune candidate checks (both swept and end-pose passes);
+- overlapping broadphase pairs;
+- convex narrowphase tests;
+- resolved manifolds and swept contacts.
+
+Each sector retains the exact `DynamicShipCollisionSystem` instance registered in its ECS runner. `TcpGameServer.Update` reads these counters immediately after that sector's existing system update and sums them. It does not query entities a second time or construct per-tick diagnostic collections. Inactive sectors contribute nothing; a server update with no connected clients records zero collision work.
+
+The values shown in `physics_avg` are per-tick averages over the report window. They make it possible to distinguish high tick cost with few collision candidates from high cost caused by a dense contact scene.

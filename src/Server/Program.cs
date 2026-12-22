@@ -187,7 +187,7 @@ var tickProfiler = new ServerTickProfiler(report =>
 {
     Console.WriteLine(string.Create(
         System.Globalization.CultureInfo.InvariantCulture,
-        $"[perf] ticks={report.FirstTick}-{report.LastTick} clients={report.ConnectedClients} sectors={report.ActiveSectors}/{report.LoadedSectors} update_ms p50/p95/p99/max={report.P50Milliseconds:F2}/{report.P95Milliseconds:F2}/{report.P99Milliseconds:F2}/{report.MaximumMilliseconds:F2} over_16.67ms={report.OverBudgetTicks}/{report.SampleCount} alloc_avg={report.AverageAllocatedBytesPerTick / 1024d:F1} KiB/tick"));
+        $"[perf] ticks={report.FirstTick}-{report.LastTick} clients={report.ConnectedClients} sectors={report.ActiveSectors}/{report.LoadedSectors} update_ms p50/p95/p99/max={report.P50Milliseconds:F2}/{report.P95Milliseconds:F2}/{report.P99Milliseconds:F2}/{report.MaximumMilliseconds:F2} over_16.67ms={report.OverBudgetTicks}/{report.SampleCount} alloc_avg={report.AverageAllocatedBytesPerTick / 1024d:F1} KiB/tick physics_avg bodies={report.AverageDynamicBodies:F1} broadphase_checks={report.AverageBroadphaseCandidateChecks:F1} pairs={report.AverageBroadphasePairs:F1} narrowphase={report.AverageNarrowphaseTests:F1} contacts={report.AverageResolvedContacts:F1} swept={report.AverageSweptContacts:F1}"));
 });
 
 while (!shutdown.IsCancellationRequested)
@@ -208,7 +208,8 @@ while (!shutdown.IsCancellationRequested)
             loop.Tick + 1,
             networkServer.ConnectedClientCount,
             networkServer.ActiveSectorRuntimeCount,
-            networkServer.LoadedSectorRuntimeCount);
+            networkServer.LoadedSectorRuntimeCount,
+            networkServer.LastDynamicCollisionMetrics);
     });
     last = now;
     Thread.Sleep(1);
