@@ -1754,8 +1754,8 @@ public sealed class TcpGameServer(
             SenderPlayerId: sender.PlayerId,
             SentAtUtc: DateTimeOffset.UtcNow);
 
-        // The sender's runtime is the sector scope. Runtime membership and connection snapshots
-        // are stable under this lock, and the same authenticated event is queued for every peer.
+        // Runtime отправителя задаёт границы сектора. Под блокировкой членство соединений
+        // стабильно, поэтому каждый игрок сектора получает одно и то же авторитетное сообщение.
         lock (_simulationLock)
         {
             foreach (ClientConnection recipient in _connectionSnapshot)
