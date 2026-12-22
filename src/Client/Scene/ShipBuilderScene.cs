@@ -183,6 +183,7 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
+    private readonly HashSet<long> _pendingMiningRequests = [];
     private readonly HashSet<long> _pendingChatRequests = [];
     private readonly List<ChatLine> _chatHistory = new(80);
     private BlockStructure? _weaponCountStructure;
@@ -241,7 +242,7 @@ public sealed class ShipBuilderScene
         PrintStats();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
-        Console.WriteLine("Полёт: мышь — направление носа; WASD — движение; X/Z — крен.");
+        Console.WriteLine("Полёт: мышь — направление носа; WASD — движение; X/Z — крен. E — добыча астероида под прицелом.");
         Console.WriteLine("Маневровые двигатели и тяга распределяются автоматически.");
         Console.WriteLine("F3 открывает тестовую арену; из другого сектора F3 сначала вернёт корабль домой.");
         Console.WriteLine("Обычные переходы между секторами временно отключены.");
@@ -1155,6 +1156,7 @@ public sealed class ShipBuilderScene
 
         // Всегда поглощаем F, но UI-поля не должны случайно управлять кораблём или стрелять.
         bool fireKeyPressed = input.ConsumeFire();
+        bool mineKeyPressed = input.ConsumeMineAsteroid();
         if (Mode == ClientGameMode.Gameplay
             && !uiWantsMouse
             && !uiWantsKeyboard
@@ -1164,6 +1166,11 @@ public sealed class ShipBuilderScene
         }
 
         FindTarget();
+        if (mineKeyPressed && Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse && !uiWantsKeyboard)
+        {
+            MineAsteroidAtAim();
+        }
     }
 
     private void ApplyNetworkMessages()
@@ -1176,6 +1183,7 @@ public sealed class ShipBuilderScene
             if (message.Type == NetworkMessageTypes.ConnectionClosed)
             {
                 _pendingWeaponRequests.Clear();
+                _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
                 AppendChatLine(DateTimeOffset.UtcNow, "SERVER", $"Соединение потеряно: {message.Message}");
                 SetCombatFeedback($"СОЕДИНЕНИЕ ПОТЕРЯНО: {message.Message}", accepted: false, durationSeconds: 6f);
@@ -1200,6 +1208,8 @@ public sealed class ShipBuilderScene
                     AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
 
                 if (_pendingWeaponRequests.Remove(message.RequestId))
+                    SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
+                if (_pendingMiningRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 else if (message.RequestId == 0
                     && message.Message.Contains("Ваш корабль уничтожен", StringComparison.Ordinal))
@@ -4453,6 +4463,67 @@ public sealed class ShipBuilderScene
         _structures.Add(Ship);
         if (_networkClient is null && Mode == ClientGameMode.Gameplay)
             _structures.Add(Drone);
+    }
+
+    private void MineAsteroidAtAim()
+    {
+        if (_networkClient is null)
+        {
+            SetCombatFeedback("ДОБЫЧА ДОСТУПНА В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        Vector3 direction = _interactionRayDirection;
+        float directionLengthSquared = direction.LengthSquared();
+        if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-8f)
+        {
+            SetCombatFeedback("НЕКОРРЕКТНОЕ НАПРАВЛЕНИЕ ПРИЦЕЛА", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        direction = Vector3.Normalize(direction);
+        const float maximumAimDistance = 80f;
+        long targetId = 0;
+        float bestProjection = float.PositiveInfinity;
+        foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+        {
+            EntityTransformState state = entity.Current;
+            if (!string.Equals(state.PrototypeId, "asteroid_small", StringComparison.Ordinal))
+                continue;
+
+            Vector3 offset = state.Position.ToVector3() - _interactionRayOrigin;
+            float projection = Vector3.Dot(offset, direction);
+            if (!float.IsFinite(projection) || projection <= 0f || projection > maximumAimDistance
+                || projection >= bestProjection)
+            {
+                continue;
+            }
+
+            Vector3 closestPoint = _interactionRayOrigin + direction * projection;
+            float scale = Math.Max(Math.Abs(state.Scale.X), Math.Max(Math.Abs(state.Scale.Y), Math.Abs(state.Scale.Z)));
+            float hitRadius = Math.Clamp(scale * 1.8f + 0.5f, 1.5f, 4f);
+            if (Vector3.DistanceSquared(closestPoint, state.Position.ToVector3()) > hitRadius * hitRadius)
+                continue;
+
+            targetId = state.EntityId;
+            bestProjection = projection;
+        }
+
+        if (targetId == 0)
+        {
+            SetCombatFeedback("АСТЕРОИД НЕ ПОПАЛ В ПРИЦЕЛ — НАВЕДИТЕСЬ НА КАМЕНЬ И НАЖМИТЕ E", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (_networkClient.SendMineAsteroid(targetId, out long requestId))
+        {
+            _pendingMiningRequests.Add(requestId);
+            SetCombatFeedback("ЗАПРОС ДОБЫЧИ ОТПРАВЛЕН — ОЖИДАНИЕ СЕРВЕРА", accepted: true, durationSeconds: 2f);
+        }
+        else
+        {
+            SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС ДОБЫЧИ", accepted: false, durationSeconds: 3f);
+        }
     }
 
     private void Fire()

@@ -33,7 +33,13 @@ public sealed record SectorEntitySnapshot(
     ShipControlSnapshot? Control,
     ShipStructureSnapshot? Structure = null,
     Guid? ShipId = null,
-    Guid? OwnerPlayerId = null);
+    Guid? OwnerPlayerId = null,
+    AsteroidSnapshot? Asteroid = null,
+    CargoSnapshot? Cargo = null);
+
+public sealed record AsteroidSnapshot(string ResourceId, int MaximumReserve, int RemainingReserve);
+public sealed record CargoResourceSnapshot(string ResourceId, int Amount);
+public sealed record CargoSnapshot(int Capacity, CargoResourceSnapshot[] Resources);
 
 public readonly record struct Vector3Snapshot(float X, float Y, float Z)
 {
@@ -89,7 +95,9 @@ public static class SectorSnapshotService
     public const int FourthVersion = 4;
     public const int FifthVersion = 5;
     public const int SixthVersion = 6;
-    public const int CurrentVersion = 7;
+    public const int SeventhVersion = 7;
+    public const int EighthVersion = 8;
+    public const int CurrentVersion = EighthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -147,7 +155,9 @@ public static class SectorSnapshotService
                     and not ShipBlockComponent
                     and not ShipStructureComponent
                     and not ShipOwnershipComponent
-                    and not DynamicColliderComponent)
+                    and not DynamicColliderComponent
+                    and not AsteroidComponent
+                    and not ShipCargoComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
@@ -202,6 +212,26 @@ public static class SectorSnapshotService
                 ownerPlayerId = ownership.OwnerPlayerId;
             }
 
+            AsteroidSnapshot? asteroid = null;
+            if (entity.TryGetComponent(out AsteroidComponent? asteroidComponent) && asteroidComponent is not null)
+            {
+                asteroid = new AsteroidSnapshot(
+                    asteroidComponent.ResourceId,
+                    asteroidComponent.MaximumReserve,
+                    asteroidComponent.RemainingReserve);
+            }
+
+            CargoSnapshot? cargo = null;
+            if (entity.TryGetComponent(out ShipCargoComponent? cargoComponent) && cargoComponent is not null)
+            {
+                cargo = new CargoSnapshot(
+                    cargoComponent.Capacity,
+                    cargoComponent.Resources
+                        .OrderBy(resource => resource.Key, StringComparer.Ordinal)
+                        .Select(resource => new CargoResourceSnapshot(resource.Key, resource.Value))
+                        .ToArray());
+            }
+
             entities.Add(new SectorEntitySnapshot(
                 entity.Id,
                 entity.PrototypeId,
@@ -211,7 +241,9 @@ public static class SectorSnapshotService
                 control,
                 structure,
                 shipId,
-                ownerPlayerId));
+                ownerPlayerId,
+                asteroid,
+                cargo));
         }
 
         var snapshot = new SectorSnapshot(
@@ -299,6 +331,29 @@ public static class SectorSnapshotService
             if (entitySnapshot.ShipId is Guid shipId && entitySnapshot.OwnerPlayerId is Guid ownerPlayerId)
                 entity.SetComponent(new ShipOwnershipComponent(shipId, ownerPlayerId));
 
+            if (entitySnapshot.Asteroid is { } asteroid)
+            {
+                entity.SetComponent(new AsteroidComponent(
+                    asteroid.ResourceId,
+                    asteroid.MaximumReserve,
+                    asteroid.RemainingReserve));
+            }
+            else if (snapshot.Version < EighthVersion
+                && string.Equals(entitySnapshot.PrototypeId, "asteroid_small", StringComparison.Ordinal))
+            {
+                // v7 and older snapshots stored only asteroid transforms/physics.
+                // Give their existing asteroids the initial reserve once, then v8 persists it.
+                entity.SetComponent(new AsteroidComponent());
+            }
+
+            if (entitySnapshot.Cargo is { } cargo)
+            {
+                entity.SetComponent(new ShipCargoComponent(
+                    cargo.Capacity,
+                    cargo.Resources.Select(resource =>
+                        new KeyValuePair<string, int>(resource.ResourceId, resource.Amount))));
+            }
+
             entity.SetComponent(new SectorComponent(runtime.Id));
             runtime.Sectors.Register(entity, runtime.Id);
         }
@@ -313,6 +368,7 @@ public static class SectorSnapshotService
             && snapshot.Version != FourthVersion
             && snapshot.Version != FifthVersion
             && snapshot.Version != SixthVersion
+            && snapshot.Version != SeventhVersion
             && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
                 $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion}, {SixthVersion} и {CurrentVersion}.");
@@ -380,6 +436,51 @@ public static class SectorSnapshotService
                 {
                     throw new InvalidDataException("Снимок содержит некорректную или повторную идентичность корабля/владельца.");
                 }
+            }
+
+            if (snapshot.Version < EighthVersion && (entity.Asteroid is not null || entity.Cargo is not null))
+                throw new InvalidDataException("Старая версия снимка не может содержать состояние руды или грузового отсека.");
+
+            if (entity.Asteroid is { } asteroidState)
+            {
+                if (!string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)
+                    || !AsteroidComponent.IsValidResourceId(asteroidState.ResourceId)
+                    || asteroidState.MaximumReserve <= 0
+                    || asteroidState.MaximumReserve > 1_000_000_000
+                    || asteroidState.RemainingReserve < 0
+                    || asteroidState.RemainingReserve > asteroidState.MaximumReserve)
+                {
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный запас или прототип астероида.");
+                }
+            }
+
+            if (entity.Cargo is { } cargoState)
+            {
+                if (cargoState.Capacity <= 0
+                    || cargoState.Capacity > ShipCargoComponent.MaximumCapacity
+                    || cargoState.Resources is null
+                    || cargoState.Resources.Length > ShipCargoComponent.MaximumResourceKinds
+                    || entity.Structure is null)
+                {
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный грузовой отсек.");
+                }
+
+                var resourceIds = new HashSet<string>(StringComparer.Ordinal);
+                long cargoUnits = 0;
+                foreach (CargoResourceSnapshot resource in cargoState.Resources)
+                {
+                    if (resource is null
+                        || !AsteroidComponent.IsValidResourceId(resource.ResourceId)
+                        || resource.Amount <= 0
+                        || !resourceIds.Add(resource.ResourceId))
+                    {
+                        throw new InvalidDataException($"Сущность {entity.Id} содержит повторный или некорректный ресурс в трюме.");
+                    }
+                    cargoUnits += resource.Amount;
+                }
+
+                if (cargoUnits > cargoState.Capacity)
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит груз сверх вместимости отсека.");
             }
 
             if (entity.Structure is { } structure)
