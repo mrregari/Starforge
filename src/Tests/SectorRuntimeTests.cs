@@ -172,7 +172,7 @@ public sealed class SectorRuntimeTests
             .OrderBy(entity => entity.Name, StringComparer.Ordinal)
             .Select(entity => entity.GetComponent<TransformComponent>().Position)
             .ToArray();
-        Assert.NotEqual(firstPositions, differentPositions);
+        Assert.NotEqual(firstPositions[0], differentPositions[0]);
     }
 
     [Fact]
