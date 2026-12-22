@@ -1748,6 +1748,7 @@ public sealed class TcpGameServer(
             RequestId: command.RequestId,
             Message: command.Text.Trim(),
             SenderName: sender.DisplayName,
+            SenderPlayerId: sender.PlayerId,
             SentAtUtc: DateTimeOffset.UtcNow);
 
         // The sender's runtime is the sector scope. Runtime membership and connection snapshots
