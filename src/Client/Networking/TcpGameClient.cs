@@ -620,6 +620,25 @@ public sealed class TcpGameClient : IDisposable
         return false;
     }
 
+    /// <summary>Отправляет текст в секторный чат и возвращает идентификатор запроса.</summary>
+    public bool SendChatMessage(string text, out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || string.IsNullOrWhiteSpace(text))
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var message = new ClientChatMessage(
+            NetworkMessageTypes.ChatMessage,
+            requestId,
+            text.Trim());
+        if (message.IsValid && _outgoing.Writer.TryWrite(message))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);

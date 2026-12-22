@@ -747,7 +747,7 @@ public sealed class TcpGameServer(
             lock (_simulationLock)
             {
                 connection = new ClientConnection(
-                    client, activeTransport ?? tlsStream!, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId);
+                    client, activeTransport ?? tlsStream!, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId, request.UserName);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
@@ -801,6 +801,24 @@ public sealed class TcpGameServer(
                             Accepted: false,
                             Message: "Превышен лимит частоты команд; попробуйте позже."), serverToken);
                     }
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.ChatMessage)
+                {
+                    ClientChatMessage? chat = JsonSerializer.Deserialize<ClientChatMessage>(line, JsonOptions);
+                    if (chat is null || !chat.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: chat?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: $"Сообщение чата должно содержать от 1 до {ClientChatMessage.MaximumTextLength} символов без управляющих символов."),
+                            serverToken);
+                        continue;
+                    }
+
+                    BroadcastSectorChat(connection, chat);
                     continue;
                 }
 
@@ -1721,6 +1739,33 @@ public sealed class TcpGameServer(
 
         if (deployedShip)
             BroadcastRemoteShipGeometry(sender);
+    }
+
+    private void BroadcastSectorChat(ClientConnection sender, ClientChatMessage command)
+    {
+        var chatEvent = new ServerMessage(
+            NetworkMessageTypes.ChatMessage,
+            RequestId: command.RequestId,
+            Message: command.Text.Trim(),
+            SenderName: sender.DisplayName,
+            SentAtUtc: DateTimeOffset.UtcNow);
+
+        // The sender's runtime is the sector scope. Runtime membership and connection snapshots
+        // are stable under this lock, and the same authenticated event is queued for every peer.
+        lock (_simulationLock)
+        {
+            foreach (ClientConnection recipient in _connectionSnapshot)
+            {
+                if (!ReferenceEquals(recipient.Runtime, sender.Runtime))
+                    continue;
+
+                if (recipient.TryQueueSend(chatEvent))
+                    continue;
+
+                Console.WriteLine($"Отключение клиента {recipient.PlayerId}: переполнена очередь секторного чата.");
+                recipient.Dispose();
+            }
+        }
     }
 
     private async Task ProcessDeveloperCommandAsync(
@@ -3818,6 +3863,7 @@ public sealed class TcpGameServer(
         private readonly TokenBucket _snapshotBudget = new(4d, 8d);
         private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
         private readonly TokenBucket _developerCommandBudget = new(1d, 5d);
+        private readonly TokenBucket _chatBudget = new(1.5d, 5d);
         private ShipControlState? _pendingShipInput;
         private long _lastShipInputSequence;
         private int _disposed;
@@ -3831,7 +3877,8 @@ public sealed class TcpGameServer(
             BlockStructure builderWorld,
             SectorRuntime runtime,
             long controlledEntityId,
-            Guid playerId)
+            Guid playerId,
+            string userName)
         {
             _client = client;
             _transport = transport;
@@ -3843,6 +3890,10 @@ public sealed class TcpGameServer(
             Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             ControlledEntityId = controlledEntityId;
             PlayerId = playerId == Guid.Empty ? throw new ArgumentException("PlayerId не может быть пустым.", nameof(playerId)) : playerId;
+            string displayName = new string(userName.Where(static character => !char.IsControl(character)).Take(24).ToArray()).Trim();
+            DisplayName = displayName.Length == 0
+                ? "Pilot-" + playerId.ToString("N")[..8]
+                : displayName;
             LastSentBlocks = new Block[builderWorld.Grid.BlockCount];
             _ = SendLoopAsync(_sendShutdown.Token);
         }
@@ -3856,6 +3907,7 @@ public sealed class TcpGameServer(
         public EntityManager Entities => Runtime.Entities;
         public long ControlledEntityId { get; }
         public Guid PlayerId { get; }
+        public string DisplayName { get; }
         public Block[] LastSentBlocks { get; }
         public long Revision { get; set; }
         public long EntityRevision { get; set; }
@@ -3881,6 +3933,9 @@ public sealed class TcpGameServer(
 
             if (messageType == NetworkMessageTypes.DeveloperCommand)
                 return _developerCommandBudget.TryConsume();
+
+            if (messageType == NetworkMessageTypes.ChatMessage)
+                return _chatBudget.TryConsume();
 
             if (IsBuilderMode && messageType is
                 NetworkMessageTypes.PlaceBlock or
