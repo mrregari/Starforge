@@ -316,6 +316,10 @@ public sealed class ShipBuilderScene
 
             foreach (SpatialBlock block in Ship.EnumerateSpatialBlocks())
             {
+                // Legacy grid blocks also have spatial collision mirrors; they were counted above.
+                if (Ship.IsLegacySpatialBlock(block.InstanceId))
+                    continue;
+
                 if (block.Block.Id == weapon.Id)
                     _cachedWeaponModuleCount++;
             }
