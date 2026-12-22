@@ -807,6 +807,25 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.MineAsteroid)
+                {
+                    ClientAsteroidMiningCommand? miningCommand =
+                        JsonSerializer.Deserialize<ClientAsteroidMiningCommand>(line, JsonOptions);
+                    if (miningCommand is null || !miningCommand.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: miningCommand?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: "Запрос добычи содержит некорректный идентификатор астероида."),
+                            serverToken);
+                        continue;
+                    }
+
+                    await ProcessAsteroidMiningCommandAsync(connection, miningCommand, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ChatMessage)
                 {
                     ClientChatMessage? chat = JsonSerializer.Deserialize<ClientChatMessage>(line, JsonOptions);
@@ -2021,6 +2040,7 @@ public sealed class TcpGameServer(
 
         forward = Vector3.Normalize(forward);
         Entity asteroid = sender.Entities.Spawn("asteroid_small");
+        asteroid.SetComponent(new AsteroidComponent());
         try
         {
             asteroid.Name = $"[DEV] Collision Test Asteroid {asteroid.Id}";
@@ -2117,6 +2137,125 @@ public sealed class TcpGameServer(
         // Остальные команды меняют личную верфь и получают обычный WorldDelta.
         if (accepted && command.Type != NetworkMessageTypes.DamageBlock)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessAsteroidMiningCommandAsync(
+        ClientConnection sender,
+        ClientAsteroidMiningCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+        lock (_simulationLock)
+            accepted = TryExecuteAsteroidMiningCommand(sender, command, out message);
+
+        if (accepted)
+            sender.Revision++;
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+    }
+
+    private bool TryExecuteAsteroidMiningCommand(
+        ClientConnection sender,
+        ClientAsteroidMiningCommand command,
+        out string message)
+    {
+        const float miningRange = 24f;
+        const int unitsPerCommand = 25;
+
+        if (sender.IsBuilderMode)
+        {
+            message = "Добыча отключена в приватной строительной комнате.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            || ship is null
+            || !IsOwnedBy(ship, sender.PlayerId)
+            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
+            || shipTransform is null
+            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+            || shipStructure is null
+            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+        {
+            message = "Добыча отклонена: активный корабль не найден или не принадлежит игроку.";
+            return false;
+        }
+
+        // На текущем этапе оружейный лазерный блок также служит базовым добывающим инструментом.
+        if (!HasWeaponModule(shipStructure.Structure))
+        {
+            message = "Добыча отклонена: на корабле нет лазерного модуля block_weapon.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(command.AsteroidEntityId, out Entity? asteroidEntity)
+            || asteroidEntity is null
+            || !asteroidEntity.TryGetComponent<AsteroidComponent>(out AsteroidComponent? asteroid)
+            || asteroid is null
+            || !asteroidEntity.TryGetComponent<TransformComponent>(out TransformComponent? asteroidTransform)
+            || asteroidTransform is null
+            || !sender.Runtime.Sectors.TryGetSector(asteroidEntity.Id, out SectorId asteroidSector)
+            || asteroidSector != shipSector)
+        {
+            message = "Добыча отклонена: астероид не найден в текущем секторе или уже удалён.";
+            return false;
+        }
+
+        if (!IsFinite(shipTransform.Position)
+            || !IsFinite(asteroidTransform.Position)
+            || Vector3.DistanceSquared(shipTransform.Position, asteroidTransform.Position) > miningRange * miningRange)
+        {
+            message = $"Астероид вне дальности добычи ({miningRange:0} м).";
+            return false;
+        }
+
+        if (asteroid.RemainingReserve <= 0)
+        {
+            sender.Entities.Remove(asteroidEntity.Id);
+            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
+            message = "Астероид истощён и удалён.";
+            return false;
+        }
+
+        if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo) || cargo is null)
+        {
+            cargo = new ShipCargoComponent();
+            ship.SetComponent(cargo);
+        }
+
+        int requestedUnits = Math.Min(unitsPerCommand, cargo.FreeCapacity);
+        if (requestedUnits <= 0)
+        {
+            message = $"Грузовой отсек заполнен ({cargo.UsedCapacity}/{cargo.Capacity}).";
+            return false;
+        }
+
+        int extracted = asteroid.Extract(requestedUnits);
+        int acceptedUnits = cargo.AddResource(asteroid.ResourceId, extracted);
+        if (acceptedUnits != extracted)
+            throw new InvalidOperationException("Грузовой отсек изменился во время атомарной добычи.");
+
+        bool depleted = asteroid.RemainingReserve == 0;
+        if (depleted)
+        {
+            sender.Entities.Remove(asteroidEntity.Id);
+            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
+        }
+
+        string resourceName = asteroid.ResourceId switch
+        {
+            "iron_ore" => "железной руды",
+            _ => asteroid.ResourceId
+        };
+        message = $"Добыто {acceptedUnits} ед. {resourceName}. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}."
+            + (depleted ? " Астероид полностью истощён и удалён." : $" Остаток астероида: {asteroid.RemainingReserve}/{asteroid.MaximumReserve}.");
+        return acceptedUnits > 0;
     }
 
     private async Task ProcessBatchCommandAsync(
@@ -3951,6 +4090,7 @@ public sealed class TcpGameServer(
         private readonly TokenBucket _messageBudget = new(120d, 240d);
         private readonly TokenBucket _builderEditBudget = new(8d, 16d);
         private readonly TokenBucket _damageBudget = new(2d, 4d);
+        private readonly TokenBucket _miningBudget = new(0.5d, 2d);
         private readonly TokenBucket _snapshotBudget = new(4d, 8d);
         private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
         private readonly TokenBucket _developerCommandBudget = new(1d, 5d);
@@ -4021,6 +4161,9 @@ public sealed class TcpGameServer(
 
             if (messageType == NetworkMessageTypes.DamageBlock)
                 return _damageBudget.TryConsume();
+
+            if (messageType == NetworkMessageTypes.MineAsteroid)
+                return _miningBudget.TryConsume();
 
             if (messageType == NetworkMessageTypes.DeveloperCommand)
                 return _developerCommandBudget.TryConsume();

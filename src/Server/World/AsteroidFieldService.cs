@@ -42,6 +42,10 @@ public static class AsteroidFieldService
 
             Entity asteroid = runtime.Entities.Spawn("asteroid_small");
             asteroid.Name = $"Астероид {index + 1:00}";
+            asteroid.SetComponent(new AsteroidComponent(
+                AsteroidComponent.DefaultResourceId,
+                AsteroidComponent.DefaultMaximumReserve,
+                AsteroidComponent.DefaultMaximumReserve));
 
             TransformComponent transform = asteroid.GetComponent<TransformComponent>();
             transform.Position = position;

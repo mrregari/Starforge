@@ -894,6 +894,64 @@ public sealed class SectorPersistenceTests
         Assert.DoesNotContain(snapshot.Entities, entity => entity.Id == wreck.Id);
     }
 
+    [Fact]
+    public void SectorSnapshotV8_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
+    {
+        (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
+        Entity ship = Assert.Single(source.Entities.All);
+        ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+        ship.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), Guid.NewGuid()));
+
+        var cargo = new ShipCargoComponent(200);
+        Assert.Equal(75, cargo.AddResource(AsteroidComponent.DefaultResourceId, 75));
+        ship.SetComponent(cargo);
+
+        Entity asteroid = source.Entities.Spawn("asteroid_small");
+        asteroid.GetComponent<TransformComponent>().Position = new Vector3(100f, 0f, 0f);
+        asteroid.SetComponent(new AsteroidComponent("iron_ore", 100, 37));
+        asteroid.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(asteroid, source.Id);
+
+        SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        Assert.Equal(SectorSnapshotService.EighthVersion, captured.Version);
+
+        SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(captured));
+        SectorEntitySnapshot asteroidState = Assert.Single(decoded.Entities.Where(entity => entity.Id == asteroid.Id));
+        Assert.Equal(new AsteroidSnapshot("iron_ore", 100, 37), asteroidState.Asteroid);
+        SectorEntitySnapshot shipState = Assert.Single(decoded.Entities.Where(entity => entity.Id == ship.Id));
+        Assert.Equal(200, shipState.Cargo!.Capacity);
+        Assert.Equal(75, Assert.Single(shipState.Cargo.Resources).Amount);
+
+        var destinationManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime destination = destinationManager.GetOrCreate(source.Id);
+        SectorSnapshotService.Restore(decoded, destination, content);
+
+        AsteroidComponent restoredAsteroid = Assert.Single(destination.Entities.Query<AsteroidComponent>());
+        Assert.Equal(37, restoredAsteroid.RemainingReserve);
+        ShipCargoComponent restoredCargo = Assert.Single(destination.Entities.Query<ShipCargoComponent>());
+        Assert.Equal(75, restoredCargo.Resources["iron_ore"]);
+
+        // Снимки v7 не содержали остаток руды: существующий asteroid_small получает
+        // начальный запас при миграции, а грузовой отсек появляется после первой добычи.
+        SectorSnapshot legacyV7 = captured with
+        {
+            Version = SectorSnapshotService.SeventhVersion,
+            Entities = captured.Entities
+                .Select(entity => entity with { Asteroid = null, Cargo = null })
+                .ToArray()
+        };
+        SectorSnapshot decodedV7 = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(legacyV7));
+        var legacyManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime legacyDestination = legacyManager.GetOrCreate(source.Id);
+        SectorSnapshotService.Restore(decodedV7, legacyDestination, content);
+
+        AsteroidComponent migratedAsteroid = Assert.Single(legacyDestination.Entities.Query<AsteroidComponent>());
+        Assert.Equal(AsteroidComponent.DefaultMaximumReserve, migratedAsteroid.RemainingReserve);
+        Assert.Empty(legacyDestination.Entities.Query<ShipCargoComponent>());
+    }
+
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()
     {
         GameContent content = ContentLoader.Load();

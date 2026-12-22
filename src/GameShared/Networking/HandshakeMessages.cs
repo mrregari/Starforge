@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 31;
+    public const int Version = 32;
 }
 
 public static class NetworkMessageTypes
@@ -44,6 +44,7 @@ public static class NetworkMessageTypes
     public const string AuthenticationProof = "authenticationProof";
     public const string DeveloperCommand = "developerCommand";
     public const string ChatMessage = "chatMessage";
+    public const string MineAsteroid = "mineAsteroid";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -103,6 +104,14 @@ public sealed record ClientDeveloperCommand(string Type, long RequestId, string 
         && !string.IsNullOrWhiteSpace(Command)
         && Command.Length <= 256
         && Command.All(character => !char.IsControl(character));
+}
+
+/// <summary>Запрос добычи астероида. Количество и содержимое добычи определяет сервер.</summary>
+public sealed record ClientAsteroidMiningCommand(string Type, long RequestId, long AsteroidEntityId)
+{
+    public bool IsValid => Type == NetworkMessageTypes.MineAsteroid
+        && RequestId > 0
+        && AsteroidEntityId > 0;
 }
 
 /// <summary>Запрос текста секторного чата. Имя отправителя назначает только сервер.</summary>

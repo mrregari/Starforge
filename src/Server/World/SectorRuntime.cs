@@ -196,9 +196,9 @@ public sealed class SectorRuntimeManager
                 runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
 
                 // Snapshot v7 marks that initial asteroid generation has been applied.
-                // Older snapshots predate asteroid fields, so migrate them once. A v7
-                // empty snapshot is authoritative and must never respawn depleted content.
-                if (snapshot.Version < SectorSnapshotService.CurrentVersion
+                // Only v1-v6 predate asteroid fields. A v7 or v8 empty snapshot is
+                // authoritative and must never respawn depleted content.
+                if (snapshot.Version < SectorSnapshotService.SeventhVersion
                     && !runtime.Entities.All.Any(entity =>
                         string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)))
                 {

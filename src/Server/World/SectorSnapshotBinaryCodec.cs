@@ -145,6 +145,29 @@ public static class SectorSnapshotBinaryCodec
                             writer.Write(entity.OwnerPlayerId!.Value.ToByteArray());
                         }
                     }
+
+                    if (snapshot.Version >= SectorSnapshotService.EighthVersion)
+                    {
+                        writer.Write(entity.Asteroid is not null);
+                        if (entity.Asteroid is { } asteroid)
+                        {
+                            WriteString(writer, asteroid.ResourceId);
+                            writer.Write(asteroid.MaximumReserve);
+                            writer.Write(asteroid.RemainingReserve);
+                        }
+
+                        writer.Write(entity.Cargo is not null);
+                        if (entity.Cargo is { } cargo)
+                        {
+                            writer.Write(cargo.Capacity);
+                            writer.Write(cargo.Resources.Length);
+                            foreach (CargoResourceSnapshot resource in cargo.Resources)
+                            {
+                                WriteString(writer, resource.ResourceId);
+                                writer.Write(resource.Amount);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -180,6 +203,7 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.FourthVersion
                     && version != SectorSnapshotService.FifthVersion
                     && version != SectorSnapshotService.SixthVersion
+                    && version != SectorSnapshotService.SeventhVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -318,8 +342,39 @@ public static class SectorSnapshotBinaryCodec
                         ownerPlayerId = new Guid(ReadExact(reader, 16));
                     }
 
+                    AsteroidSnapshot? asteroid = null;
+                    CargoSnapshot? cargo = null;
+                    if (version >= SectorSnapshotService.EighthVersion)
+                    {
+                        if (ReadBoolean(reader))
+                        {
+                            asteroid = new AsteroidSnapshot(
+                                ReadString(reader),
+                                reader.ReadInt32(),
+                                reader.ReadInt32());
+                        }
+
+                        if (ReadBoolean(reader))
+                        {
+                            int capacity = reader.ReadInt32();
+                            int resourceCount = reader.ReadInt32();
+                            if (resourceCount < 0 || resourceCount > ShipCargoComponent.MaximumResourceKinds)
+                                throw new InvalidDataException("Количество типов ресурсов в трюме недопустимо.");
+
+                            var resources = new CargoResourceSnapshot[resourceCount];
+                            for (int resourceIndex = 0; resourceIndex < resourceCount; resourceIndex++)
+                            {
+                                resources[resourceIndex] = new CargoResourceSnapshot(
+                                    ReadString(reader),
+                                    reader.ReadInt32());
+                            }
+                            cargo = new CargoSnapshot(capacity, resources);
+                        }
+                    }
+
                     entities[i] = new SectorEntitySnapshot(
-                        id, prototypeId, entityName, transform, physics, control, structure, shipId, ownerPlayerId);
+                        id, prototypeId, entityName, transform, physics, control, structure,
+                        shipId, ownerPlayerId, asteroid, cargo);
                 }
 
                 if (buffer.Position != buffer.Length)

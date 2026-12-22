@@ -232,6 +232,66 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task AsteroidMining_UsesServerTargetAndStoresOreInShipCargo()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(
+            developerKey: developerKey,
+            withWeaponModule: true);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        // Добыча разрешена только после публикации корабля из личной Builder-комнаты.
+        await peer.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage publishResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(publishResult.Accepted, publishResult.Message);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9301,
+            Command: "spawnasteroid"));
+        ServerMessage spawnResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9301,
+            NetworkTimeout);
+        Assert.True(spawnResult.Accepted, spawnResult.Message);
+
+        ServerMessage asteroidDelta = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
+            NetworkTimeout);
+        long asteroidId = Assert.Single(
+            asteroidDelta.Entities!.Where(entity => entity.PrototypeId == "asteroid_small")).EntityId;
+
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9302,
+            AsteroidEntityId: asteroidId));
+        ServerMessage firstMiningResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9302,
+            NetworkTimeout);
+        Assert.True(firstMiningResult.Accepted, firstMiningResult.Message);
+        Assert.Contains("Добыто 25 ед.", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Трюм: 25/500", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9303,
+            AsteroidEntityId: asteroidId));
+        ServerMessage secondMiningResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9303,
+            NetworkTimeout);
+        Assert.True(secondMiningResult.Accepted, secondMiningResult.Message);
+        Assert.Contains("Трюм: 50/500", secondMiningResult.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task WeaponFire_DamagesAnotherPlayersShipAndReplicatesTheHit()
     {
         using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);

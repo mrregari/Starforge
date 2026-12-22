@@ -644,6 +644,25 @@ public sealed class TcpGameClient : IDisposable
         return false;
     }
 
+    /// <summary>Запрашивает добычу астероида; количество руды клиент передать не может.</summary>
+    public bool SendMineAsteroid(long asteroidEntityId, out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || asteroidEntityId <= 0)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var message = new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            requestId,
+            asteroidEntityId);
+        if (message.IsValid && _outgoing.Writer.TryWrite(message))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);

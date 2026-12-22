@@ -142,6 +142,8 @@ public sealed class SectorRuntimeTests
         {
             Assert.Equal("asteroid_small", asteroid.PrototypeId);
             Assert.Equal(firstSector.Id, asteroid.GetComponent<SectorComponent>().Id);
+            Assert.Equal(AsteroidComponent.DefaultResourceId, asteroid.GetComponent<AsteroidComponent>().ResourceId);
+            Assert.Equal(AsteroidComponent.DefaultMaximumReserve, asteroid.GetComponent<AsteroidComponent>().RemainingReserve);
             Assert.Contains(asteroid.Id, firstSector.Sectors.GetEntityIds(firstSector.Id));
             Assert.True(asteroid.GetComponent<DynamicColliderComponent>().Colliders.Count > 0);
             Assert.True(float.IsFinite(asteroid.GetComponent<TransformComponent>().Position.Length()));
