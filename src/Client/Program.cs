@@ -1064,7 +1064,7 @@ static unsafe void Run(string[] args)
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         // В полёте скрываем системную стрелку, но оставляем абсолютную позицию мыши.
         // Экранное перекрестие рисуется отдельно и следует за указателем.
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_HIDDEN;
 
