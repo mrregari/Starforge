@@ -16,7 +16,8 @@ public sealed class ChatProtocolTests
     [InlineData(0, "Hello")]
     [InlineData(42, "")]
     [InlineData(42, "   ")]
-    [InlineData(42, "line one\\nline two")]
+    [InlineData(42, "line one\nline two")]
+    [InlineData(42, "line one\tline two")]
     public void ClientChatMessage_RejectsInvalidRequest(long requestId, string text)
     {
         var message = new ClientChatMessage(NetworkMessageTypes.ChatMessage, requestId, text);
