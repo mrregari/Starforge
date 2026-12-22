@@ -135,7 +135,7 @@ public static class SectorSnapshotBinaryCodec
                         }
                     }
 
-                    if (snapshot.Version >= SectorSnapshotService.CurrentVersion)
+                    if (snapshot.Version >= SectorSnapshotService.SixthVersion)
                     {
                         bool hasOwnership = entity.ShipId.HasValue;
                         writer.Write(hasOwnership);
@@ -179,6 +179,7 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.ThirdVersion
                     && version != SectorSnapshotService.FourthVersion
                     && version != SectorSnapshotService.FifthVersion
+                    && version != SectorSnapshotService.SixthVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -311,7 +312,7 @@ public static class SectorSnapshotBinaryCodec
 
                     Guid? shipId = null;
                     Guid? ownerPlayerId = null;
-                    if (version >= SectorSnapshotService.CurrentVersion && ReadBoolean(reader))
+                    if (version >= SectorSnapshotService.SixthVersion && ReadBoolean(reader))
                     {
                         shipId = new Guid(ReadExact(reader, 16));
                         ownerPlayerId = new Guid(ReadExact(reader, 16));
