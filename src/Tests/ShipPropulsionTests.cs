@@ -264,6 +264,7 @@ public sealed class ShipPropulsionTests
                   role: "AttitudeThruster"
                   maxThrust: "18"
                   powerDraw: "5"
+                  priority: "9"
             """;
         const string vectoringPrototype = """
             id: block_vectoring_engine
@@ -279,6 +280,7 @@ public sealed class ShipPropulsionTests
                   maxThrust: "90"
                   maxGimbalAngleDegrees: "18"
                   powerDraw: "16"
+                  priority: "7"
             """;
         const string brakePrototype = """
             id: block_brake_thruster
@@ -293,6 +295,7 @@ public sealed class ShipPropulsionTests
                   role: "BrakeThruster"
                   maxThrust: "60"
                   powerDraw: "9"
+                  priority: "3"
             """;
         const string wheelPrototype = """
             id: block_reaction_wheel
@@ -309,6 +312,7 @@ public sealed class ShipPropulsionTests
                   torqueDirection: "0,1,0"
                   maxAngularMomentum: "140"
                   powerDraw: "7"
+                  priority: "7"
             """;
         const string maneuveringPrototype = """
             id: block_maneuvering_thruster
@@ -323,6 +327,7 @@ public sealed class ShipPropulsionTests
                   role: "ManeuveringThruster"
                   maxThrust: "36"
                   powerDraw: "8"
+                  priority: "5"
             """;
 
         var prototypes = new PrototypeManager();
@@ -361,6 +366,16 @@ public sealed class ShipPropulsionTests
         IReadOnlyList<ShipActuatorInstance> actuators = component.GetActuators();
 
         Assert.Equal(6, actuators.Count);
+        Assert.Same(actuators, component.GetActuators());
+        for (int index = 1; index < actuators.Count; index++)
+        {
+            ShipActuatorInstance previous = actuators[index - 1];
+            ShipActuatorInstance current = actuators[index];
+            Assert.True(
+                previous.Priority < current.Priority
+                || (previous.Priority == current.Priority && previous.InstanceId <= current.InstanceId),
+                $"Actuators must be cached in priority/ID order. Previous={previous}, current={current}.");
+        }
         Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.MainEngine);
         Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.ManeuveringThruster);
         Assert.Contains(actuators, actuator => actuator.Role == ShipActuatorRole.AttitudeThruster);
