@@ -1901,13 +1901,13 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        int existingTestShips = sender.Entities
+        int existingTestEntities = sender.Entities
             .Query<DeveloperSpawnedEntityComponent>()
             .Take(MaximumDeveloperSpawnedEntitiesPerSector)
             .Count();
-        if (existingTestShips >= MaximumDeveloperSpawnedEntitiesPerSector)
+        if (existingTestEntities >= MaximumDeveloperSpawnedEntitiesPerSector)
         {
-            message = $"Достигнут лимит временных тестовых кораблей ({MaximumDeveloperSpawnedEntitiesPerSector}). Выполните arena_reset.";
+            message = $"Достигнут лимит временных тестовых сущностей ({MaximumDeveloperSpawnedEntitiesPerSector}). Выполните arena_reset.";
             return false;
         }
 
