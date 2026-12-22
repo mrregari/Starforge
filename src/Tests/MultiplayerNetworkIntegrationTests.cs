@@ -58,7 +58,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Text: $"Hello from pilot {index + 1}!"));
             }
 
-            Guid[] expectedSenderIds = peers.Select(peer => peer.Handshake.PlayerId).Order().ToArray();
+            Guid[] expectedSenderIds = peers.Select(peer => peer.Handshake.PlayerId).ToArray();
+            Guid[] sortedExpectedSenderIds = expectedSenderIds.Order().ToArray();
 
             foreach (TestPeer peer in peers)
             {
@@ -73,10 +74,10 @@ public sealed class MultiplayerNetworkIntegrationTests
                     received.Add(chat);
                 }
 
-                Assert.Equal(expectedSenderIds, received.Select(message => message.SenderPlayerId!.Value).Order().ToArray());
+                Assert.Equal(sortedExpectedSenderIds, received.Select(message => message.SenderPlayerId!.Value).Order().ToArray());
                 foreach (ServerMessage chat in received)
                 {
-                    int senderIndex = Array.FindIndex(expectedSenderIds, id => id == chat.SenderPlayerId);
+                    int senderIndex = Array.IndexOf(expectedSenderIds, chat.SenderPlayerId!.Value);
                     Assert.InRange(senderIndex, 0, peers.Count - 1);
                     Assert.Equal(sharedRequestId, chat.RequestId);
                     Assert.True(chat.Accepted);
