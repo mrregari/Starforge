@@ -19,6 +19,7 @@ using GameShared.Networking;
 using GameShared.Systems;
 using GameShared.World;
 using Starforge.Server.World;
+using Starforge.Server.Diagnostics;
 using Starforge.Server.Security;
 using Starforge.Server.Debugging;
 
@@ -101,6 +102,7 @@ public sealed class TcpGameServer(
     public long EntityReplicationPassCount => Interlocked.Read(ref _entityReplicationPassCount);
     public long EntityDeltaMessageCount => Interlocked.Read(ref _entityDeltaMessageCount);
     public long AppliedShipInputCount => Interlocked.Read(ref _appliedShipInputCount);
+    public ServerDynamicCollisionMetrics LastDynamicCollisionMetrics { get; private set; }
 
     public int ConnectedIdentityCount
     {
@@ -1144,6 +1146,7 @@ public sealed class TcpGameServer(
 
         lock (_simulationLock)
         {
+            LastDynamicCollisionMetrics = default;
             ClientConnection[] connections = _clients.Values.ToArray();
             if (connections.Length == 0)
                 return;
@@ -1172,6 +1175,7 @@ public sealed class TcpGameServer(
                 }
             }
 
+            ServerDynamicCollisionMetrics collisionMetrics = default;
             try
             {
                 // Каждый активный сектор обновляет только собственный ECS-контекст.
@@ -1179,11 +1183,15 @@ public sealed class TcpGameServer(
                 foreach (SectorRuntime runtime in _sectorRuntimes.ActiveRuntimes)
                 {
                     runtime.Systems.Update(runtime.Entities, deltaSeconds);
+                    collisionMetrics = collisionMetrics.Add(runtime.DynamicShipCollision);
                     runtime.Sectors.Update(runtime.Entities);
                 }
+
+                LastDynamicCollisionMetrics = collisionMetrics;
             }
             catch (Exception exception)
             {
+                LastDynamicCollisionMetrics = collisionMetrics;
                 LastSimulationException = exception;
                 Console.WriteLine($"Ошибка ECS-симуляции сектора: {exception}");
                 return;
