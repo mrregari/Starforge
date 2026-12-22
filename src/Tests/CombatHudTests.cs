@@ -31,19 +31,18 @@ public sealed class CombatHudTests
         ushort weaponId = content.Blocks.Get("block_weapon").Id;
         Assert.Equal(4, scene.WeaponModuleCount);
 
-        bool removedWeapon = false;
-        for (int z = 0; z < scene.Ship.Grid.SizeZ && !removedWeapon; z++)
-        for (int y = 0; y < scene.Ship.Grid.SizeY && !removedWeapon; y++)
-        for (int x = 0; x < scene.Ship.Grid.SizeX && !removedWeapon; x++)
+        long weaponInstanceId = 0;
+        foreach (SpatialBlock block in scene.Ship.EnumerateSpatialBlocks())
         {
-            if (scene.Ship.Grid.GetBlock(x, y, z).Id != weaponId)
-                continue;
-
-            Assert.Equal(DamageOutcome.Destroyed, scene.Ship.DamageBlock(x, y, z, int.MaxValue));
-            removedWeapon = true;
+            if (scene.Ship.IsLegacySpatialBlock(block.InstanceId) && block.Block.Id == weaponId)
+            {
+                weaponInstanceId = block.InstanceId;
+                break;
+            }
         }
 
-        Assert.True(removedWeapon);
+        Assert.NotEqual(0, weaponInstanceId);
+        Assert.True(scene.Ship.TryRemoveSpatialBlock(weaponInstanceId));
         Assert.Equal(3, scene.WeaponModuleCount);
     }
 }
