@@ -1091,7 +1091,7 @@ public sealed class ShipBuilderScene
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
         bool placeClicked = input.ConsumePlaceClick(out bool placeSelectGroup, out bool placeAddToSelection);
-        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && !uiWantsKeyboard && placeClicked)
         {
             switch (ActiveTool)
             {
