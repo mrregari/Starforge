@@ -1799,7 +1799,8 @@ public sealed class TcpGameServer(
                     sender.ControlledEntityId,
                     _clients.Count,
                     _sectorRuntimes.LoadedRuntimeCount,
-                    _sectorRuntimes.ActiveRuntimeCount);
+                    _sectorRuntimes.ActiveRuntimeCount,
+                    LastDynamicCollisionMetrics);
 
                 accepted = TryExecuteDeveloperCommand(sender, command.Command, context, out message);
             }
