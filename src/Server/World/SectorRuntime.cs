@@ -194,11 +194,19 @@ public sealed class SectorRuntimeManager
             {
                 SectorSnapshotService.Restore(snapshot, runtime, _content);
                 runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
+
+                // Snapshot v7 marks that initial asteroid generation has been applied.
+                // Older snapshots predate asteroid fields, so migrate them once. A v7
+                // empty snapshot is authoritative and must never respawn depleted content.
+                if (snapshot.Version < SectorSnapshotService.CurrentVersion
+                    && !runtime.Entities.All.Any(entity =>
+                        string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)))
+                {
+                    AsteroidFieldService.Initialize(runtime);
+                }
             }
             else
             {
-                // Initial content is generated only for a sector without a durable snapshot.
-                // An existing empty/depleted snapshot must never trigger automatic respawning.
                 AsteroidFieldService.Initialize(runtime);
             }
 
