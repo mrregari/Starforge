@@ -318,16 +318,20 @@ public static class ShipBuilderUi
             ImGui.Text(weaponModules > 0
                 ? $"WEAPONS  {weaponModules} MODULE(S) INSTALLED"
                 : "WEAPONS  NONE — SHIP IS UNARMED");
-            ImGui.Text(scene.IsNetworked
-                ? scene.WeaponCommandPending
-                    ? "FIRE CONTROL  WAITING FOR SERVER"
-                    : "FIRE CONTROL  SERVER AUTHORITATIVE"
-                : "FIRE CONTROL  LOCAL TEST MODE");
+            if (!scene.IsNetworked)
+                ImGui.Text("FIRE CONTROL  LOCAL TEST MODE"u8);
+            else if (scene.WeaponCommandPending)
+                ImGui.Text("FIRE CONTROL  WAITING FOR SERVER"u8);
+            else
+                ImGui.Text("FIRE CONTROL  SERVER AUTHORITATIVE"u8);
 
             if (scene.HasCombatFeedback)
             {
                 ImGui.Separator();
-                ImGui.Text(scene.CombatFeedbackAccepted ? "COMBAT FEEDBACK / CONFIRMED" : "COMBAT FEEDBACK / WARNING");
+                if (scene.CombatFeedbackAccepted)
+                    ImGui.Text("COMBAT FEEDBACK / CONFIRMED"u8);
+                else
+                    ImGui.Text("COMBAT FEEDBACK / WARNING"u8);
                 ImGui.TextWrapped(scene.CombatFeedbackText);
             }
         }

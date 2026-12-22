@@ -1,4 +1,5 @@
 using Engine.Structures;
+using Engine.World;
 using GameShared.Content;
 using Starforge.Client;
 using Xunit;
