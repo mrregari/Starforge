@@ -527,4 +527,5 @@ public sealed record ServerMessage(
     SpatialBlockState[]? SpatialBlocks = null,
     RemoteShipGeometryDelta[]? RemoteShipDeltas = null,
     string? SenderName = null,
+    Guid? SenderPlayerId = null,
     DateTimeOffset? SentAtUtc = null);
