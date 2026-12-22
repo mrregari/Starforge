@@ -1,5 +1,6 @@
 using GameShared.World;
 using Starforge.Server.Debugging;
+using Starforge.Server.Diagnostics;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -15,7 +16,8 @@ public sealed class DeveloperCommandRegistryTests
             ControlledEntityId: 42,
             ConnectedClients: 3,
             LoadedSectors: 5,
-            ActiveSectors: 2);
+            ActiveSectors: 2,
+            DynamicCollisionMetrics: new ServerDynamicCollisionMetrics(12, 34, 5, 6, 7, 8));
 
     [Fact]
     public void EmptyDeveloperAllowList_DisablesDeveloperAccessByDefault()
@@ -51,7 +53,7 @@ public sealed class DeveloperCommandRegistryTests
 
         Assert.True(registry.TryExecute("help", CreateContext(), out string response));
 
-        Assert.Contains("help, status, arena, spawnship, arena_reset", response);
+        Assert.Contains("help, status, physics, arena, spawnship, arena_reset", response);
         Assert.Contains("Home Sector", response, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -66,6 +68,22 @@ public sealed class DeveloperCommandRegistryTests
         Assert.Contains("mode=Builder", response);
         Assert.Contains("clients=3", response);
         Assert.Contains("sectors=2/5", response);
+    }
+
+    [Fact]
+    public void PhysicsCommand_ReportsAuthoritativeLastTickCollisionCounters()
+    {
+        var registry = new DeveloperCommandRegistry();
+
+        Assert.True(registry.TryExecute("physics", CreateContext(), out string response));
+
+        Assert.Contains("bodies=12", response);
+        Assert.Contains("broadphaseChecks=34", response);
+        Assert.Contains("broadphasePairs=5", response);
+        Assert.Contains("narrowphaseTests=6", response);
+        Assert.Contains("resolvedContacts=7", response);
+        Assert.Contains("sweptContacts=8", response);
+        Assert.Contains("последний серверный тик", response, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
