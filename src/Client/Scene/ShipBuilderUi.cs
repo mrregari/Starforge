@@ -51,7 +51,8 @@ public static class ShipBuilderUi
 
         if (scene.Mode == ClientGameMode.Gameplay
             && scene.HasAimCursorPosition
-            && !DeveloperConsoleVisible)
+            && !DeveloperConsoleVisible
+            && !ImGui.GetIO().WantCaptureMouse)
             DrawGameplayCrosshair(scene.AimCursorPosition);
     }
 
