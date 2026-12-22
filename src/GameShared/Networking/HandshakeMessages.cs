@@ -8,7 +8,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 30;
+    public const int Version = 31;
 }
 
 public static class NetworkMessageTypes
@@ -43,6 +43,7 @@ public static class NetworkMessageTypes
     public const string AuthenticationChallenge = "authenticationChallenge";
     public const string AuthenticationProof = "authenticationProof";
     public const string DeveloperCommand = "developerCommand";
+    public const string ChatMessage = "chatMessage";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -102,6 +103,19 @@ public sealed record ClientDeveloperCommand(string Type, long RequestId, string 
         && !string.IsNullOrWhiteSpace(Command)
         && Command.Length <= 256
         && Command.All(character => !char.IsControl(character));
+}
+
+/// <summary>Запрос текста секторного чата. Имя отправителя назначает только сервер.</summary>
+public sealed record ClientChatMessage(string Type, long RequestId, string Text)
+{
+    public const int MaximumTextLength = 240;
+
+    public bool IsValid => Type == NetworkMessageTypes.ChatMessage
+        && RequestId > 0
+        && Text is not null
+        && Text.Length is > 0 and <= MaximumTextLength
+        && !string.IsNullOrWhiteSpace(Text)
+        && Text.All(static character => !char.IsControl(character));
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
@@ -511,4 +525,7 @@ public sealed record ServerMessage(
     SectorId? ControlledSectorId = null,
     SectorCoordinates? ControlledSectorCoordinates = null,
     SpatialBlockState[]? SpatialBlocks = null,
-    RemoteShipGeometryDelta[]? RemoteShipDeltas = null);
+    RemoteShipGeometryDelta[]? RemoteShipDeltas = null,
+    string? SenderName = null,
+    Guid? SenderPlayerId = null,
+    DateTimeOffset? SentAtUtc = null);

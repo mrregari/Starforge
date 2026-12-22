@@ -1059,13 +1059,12 @@ static unsafe void Run(string[] args)
         }
 
         bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
-        bool uiWantsMouse = isLoginMenu || developerConsoleOpen
-            || (scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse);
+        bool uiWantsMouse = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse;
         bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         // В полёте скрываем системную стрелку, но оставляем абсолютную позицию мыши.
         // Экранное перекрестие рисуется отдельно и следует за указателем.
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_HIDDEN;
 

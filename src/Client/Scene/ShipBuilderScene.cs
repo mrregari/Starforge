@@ -17,6 +17,9 @@ using GameShared.World;
 
 namespace Starforge.Client;
 
+/// <summary>Одна строка авторитетного секторного чата.</summary>
+public sealed record ChatLine(DateTimeOffset SentAtUtc, string SenderName, string Text);
+
 /// <summary>Активный инструмент личной верфи.</summary>
 public enum ShipBuilderTool
 {
@@ -180,6 +183,8 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
+    private readonly HashSet<long> _pendingChatRequests = [];
+    private readonly List<ChatLine> _chatHistory = new(80);
     private BlockStructure? _weaponCountStructure;
     private long _weaponCountGeometryRevision = -1;
     private int _cachedWeaponModuleCount;
@@ -329,6 +334,7 @@ public sealed class ShipBuilderScene
     }
 
     public bool IsNetworked => _networkClient is not null;
+    public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
     public string CombatFeedbackText => HasCombatFeedback ? _combatFeedbackText : string.Empty;
@@ -860,7 +866,9 @@ public sealed class ShipBuilderScene
                 _shipAimController.Reset(Ship.Transform.Rotation);
             }
 
-            ShipControlState movementInput = input.GetShipControlState();
+            ShipControlState movementInput = uiWantsKeyboard
+                ? ShipControlState.Neutral
+                : input.GetShipControlState();
 
             // Мышь свободна. Новое мировое направление фиксируется только при движении
             // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
@@ -1083,7 +1091,7 @@ public sealed class ShipBuilderScene
         // ЛКМ устанавливает блок. Удаление выполняется отдельной клавишей Delete,
         // чтобы ПКМ можно было использовать для вращения строительной камеры.
         bool placeClicked = input.ConsumePlaceClick(out bool placeSelectGroup, out bool placeAddToSelection);
-        if (Mode == ClientGameMode.Builder && !uiWantsMouse && placeClicked)
+        if (Mode == ClientGameMode.Builder && !uiWantsMouse && !uiWantsKeyboard && placeClicked)
         {
             switch (ActiveTool)
             {
@@ -1145,16 +1153,14 @@ public sealed class ShipBuilderScene
             }
         }
 
-        // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
-        if (Mode == ClientGameMode.Gameplay)
+        // Всегда поглощаем F, но UI-поля не должны случайно управлять кораблём или стрелять.
+        bool fireKeyPressed = input.ConsumeFire();
+        if (Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse
+            && !uiWantsKeyboard
+            && (placeClicked | fireKeyPressed))
         {
-            bool fire = placeClicked | input.ConsumeFire();
-            if (fire)
-                Fire();
-        }
-        else
-        {
-            input.ConsumeFire();
+            Fire();
         }
 
         FindTarget();
@@ -1170,13 +1176,29 @@ public sealed class ShipBuilderScene
             if (message.Type == NetworkMessageTypes.ConnectionClosed)
             {
                 _pendingWeaponRequests.Clear();
+                _pendingChatRequests.Clear();
+                AppendChatLine(DateTimeOffset.UtcNow, "SERVER", $"Соединение потеряно: {message.Message}");
                 SetCombatFeedback($"СОЕДИНЕНИЕ ПОТЕРЯНО: {message.Message}", accepted: false, durationSeconds: 6f);
                 Console.WriteLine(message.Message);
                 continue;
             }
 
+            if (message.Type == NetworkMessageTypes.ChatMessage)
+            {
+                if (message.SenderPlayerId == _networkClient.PlayerId)
+                    _pendingChatRequests.Remove(message.RequestId);
+                AppendChatLine(
+                    message.SentAtUtc ?? DateTimeOffset.UtcNow,
+                    string.IsNullOrWhiteSpace(message.SenderName) ? "UNKNOWN" : message.SenderName,
+                    message.Message);
+                continue;
+            }
+
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (_pendingChatRequests.Remove(message.RequestId) && !message.Accepted)
+                    AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
+
                 if (_pendingWeaponRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 else if (message.RequestId == 0
@@ -4501,6 +4523,26 @@ public sealed class ShipBuilderScene
 
         if (structure == Ship && outcome != DamageOutcome.None)
             PrintStats();
+    }
+
+    public bool SendChatMessage(string text)
+    {
+        if (_networkClient is null || !_networkClient.SendChatMessage(text, out long requestId))
+        {
+            AppendChatLine(DateTimeOffset.UtcNow, "SERVER", "Не удалось отправить сообщение. Проверьте текст и подключение.");
+            return false;
+        }
+
+        _pendingChatRequests.Add(requestId);
+        return true;
+    }
+
+    private void AppendChatLine(DateTimeOffset sentAtUtc, string senderName, string text)
+    {
+        if (_chatHistory.Count >= 80)
+            _chatHistory.RemoveAt(0);
+
+        _chatHistory.Add(new ChatLine(sentAtUtc, senderName, text));
     }
 
     private void SetCombatFeedback(string message, bool accepted, float durationSeconds)
