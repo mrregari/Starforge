@@ -43,7 +43,8 @@ def build_readme(kind: str, rid: str) -> str:
 
 Без STARFORGE_SERVER_ACCESS_PASSWORD клиентам потребуется доверенный TLS-сертификат (CA).
 Для публичного сервера настройте публичный DNS и доступность TCP/80 для ACME HTTP-01.
-Полная инструкция по TLS: https://github.com/mrregari/Starforge/blob/master/docs/ACME_TLS.md
+Полная инструкция по развёртыванию находится в docs/DEDICATED_SERVER.md внутри архива.
+Дополнительные детали TLS: https://github.com/mrregari/Starforge/blob/master/docs/ACME_TLS.md
 Не публикуйте сервер в интернете без предварительной настройки TLS и доступа.
 Останавливайте сервер через Ctrl+C, чтобы корректно сохранить состояние.
 """
@@ -80,6 +81,12 @@ def main() -> None:
             if path.is_file():
                 archive.write(path, path.relative_to(source).as_posix())
         archive.writestr("README.txt", build_readme(args.kind, args.rid))
+
+        if args.kind == "Server":
+            repository_root = Path(__file__).resolve().parents[2]
+            server_guide = repository_root / "docs" / "DEDICATED_SERVER.md"
+            if server_guide.is_file():
+                archive.write(server_guide, "docs/DEDICATED_SERVER.md")
 
     if archive_path.stat().st_size == 0:
         raise SystemExit("Создан пустой архив.")
