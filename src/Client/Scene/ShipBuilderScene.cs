@@ -179,6 +179,13 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingBuilderHistory = [];
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
+    private readonly HashSet<long> _pendingWeaponRequests = [];
+    private BlockStructure? _weaponCountStructure;
+    private long _weaponCountGeometryRevision = -1;
+    private int _cachedWeaponModuleCount;
+    private float _combatFeedbackTimer;
+    private string _combatFeedbackText = string.Empty;
+    private bool _combatFeedbackAccepted;
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
@@ -266,6 +273,62 @@ public sealed class ShipBuilderScene
 
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
+
+    /// <summary>Текущее и максимальное суммарное здоровье активной конструкции.</summary>
+    public int HullHealth => Math.Max(0, Ship.Stats.TotalHealth);
+    public int HullMaxHealth => Math.Max(0, Ship.Stats.MaxHealth);
+
+    /// <summary>Здоровье ядра; максимум берётся из прототипа даже после уничтожения ядра.</summary>
+    public int CoreHealth
+    {
+        get
+        {
+            Block core = Ship.Grid.GetBlock(Ship.Core.X, Ship.Core.Y, Ship.Core.Z);
+            return core.IsAir ? 0 : core.Health;
+        }
+    }
+
+    public int CoreMaxHealth => _registry.DefaultCore.GetMaximumHealth(BlockDimensions.Unit);
+
+    /// <summary>Количество модулей оружия; кэш пересчитывается только при изменении геометрии.</summary>
+    public int WeaponModuleCount
+    {
+        get
+        {
+            long revision = Ship.GeometryRevision;
+            if (ReferenceEquals(_weaponCountStructure, Ship)
+                && _weaponCountGeometryRevision == revision)
+                return _cachedWeaponModuleCount;
+
+            _weaponCountStructure = Ship;
+            _weaponCountGeometryRevision = revision;
+            _cachedWeaponModuleCount = 0;
+            if (!_registry.TryGet(WeaponPrototype, out BlockDefinition weapon))
+                return 0;
+
+            for (int z = 0; z < Ship.Grid.SizeZ; z++)
+            for (int y = 0; y < Ship.Grid.SizeY; y++)
+            for (int x = 0; x < Ship.Grid.SizeX; x++)
+            {
+                if (Ship.Grid.GetBlock(x, y, z).Id == weapon.Id)
+                    _cachedWeaponModuleCount++;
+            }
+
+            foreach (SpatialBlock block in Ship.EnumerateSpatialBlocks())
+            {
+                if (block.Block.Id == weapon.Id)
+                    _cachedWeaponModuleCount++;
+            }
+
+            return _cachedWeaponModuleCount;
+        }
+    }
+
+    public bool IsNetworked => _networkClient is not null;
+    public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
+    public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
+    public string CombatFeedbackText => HasCombatFeedback ? _combatFeedbackText : string.Empty;
+    public bool CombatFeedbackAccepted => _combatFeedbackAccepted;
 
     /// <summary>Экранная позиция мирового направления прицеливания после проекции в текущую камеру.</summary>
     public (float X, float Y) AimCursorPosition { get; private set; }
@@ -754,6 +817,8 @@ public sealed class ShipBuilderScene
         // Сначала применяем серверный snapshot. При переходе между секторами
         // он содержит новую принадлежность корабля и актуальное ECS-состояние.
         ApplyNetworkMessages();
+        if (float.IsFinite(deltaSeconds) && deltaSeconds > 0f)
+            _combatFeedbackTimer = Math.Max(0f, _combatFeedbackTimer - Math.Clamp(deltaSeconds, 0f, 0.25f));
 
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
             entity.Advance(deltaSeconds);
@@ -1100,12 +1165,22 @@ public sealed class ShipBuilderScene
         {
             if (message.Type == NetworkMessageTypes.ConnectionClosed)
             {
+                _pendingWeaponRequests.Clear();
+                SetCombatFeedback($"СОЕДИНЕНИЕ ПОТЕРЯНО: {message.Message}", accepted: false, durationSeconds: 6f);
                 Console.WriteLine(message.Message);
                 continue;
             }
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (_pendingWeaponRequests.Remove(message.RequestId))
+                    SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
+                else if (message.RequestId == 0
+                    && message.Message.Contains("Ваш корабль уничтожен", StringComparison.Ordinal))
+                    SetCombatFeedback(
+                        "КОРАБЛЬ УНИЧТОЖЕН — НАЖМИТЕ B, ЧТОБЫ ВЕРНУТЬСЯ В ЛИЧНУЮ ВЕРФЬ",
+                        accepted: false,
+                        durationSeconds: 8f);
                 if (_pendingDeveloperCommandRequests.Remove(message.RequestId))
                 {
                     DeveloperCommandFeedback = (message.Accepted ? "OK: " : "ОТКЛОНЕНО: ") + message.Message;
@@ -4360,22 +4435,34 @@ public sealed class ShipBuilderScene
         // Клиент отправляет только направление прицела; наличие цели и попадание не доверяются клиенту.
         if (_networkClient is not null)
         {
-            if (Mode == ClientGameMode.Gameplay
-                && !_networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection))
+            if (Mode == ClientGameMode.Gameplay)
             {
-                Console.WriteLine("Не удалось отправить выстрел серверу.");
+                if (_networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection, out long requestId))
+                {
+                    _pendingWeaponRequests.Add(requestId);
+                    SetCombatFeedback("ВЫСТРЕЛ ОТПРАВЛЕН — ОЖИДАНИЕ ОТВЕТА СЕРВЕРА", accepted: true, durationSeconds: 2f);
+                }
+                else
+                {
+                    SetCombatFeedback("ВЫСТРЕЛ НЕ ОТПРАВЛЕН: ОЧЕРЕДЬ СЕТИ НЕДОСТУПНА", accepted: false, durationSeconds: 3f);
+                    Console.WriteLine("Не удалось отправить выстрел серверу.");
+                }
             }
             return;
         }
 
         if (IsSpatialTargetActive)
         {
+            SetCombatFeedback("ПОПАДАНИЕ В OBB-БЛОКИ В ЛОКАЛЬНОМ РЕЖИМЕ ПОКА НЕ ПОДДЕРЖИВАЕТСЯ", accepted: false, durationSeconds: 3f);
             Console.WriteLine("Попадание в свободный spatial-блок пока не поддерживает локальное боевое повреждение.");
             return;
         }
 
         if (_targetStructure is null)
+        {
+            SetCombatFeedback("ПРОМАХ: ЦЕЛЬ НЕ ОБНАРУЖЕНА", accepted: false, durationSeconds: 2.5f);
             return;
+        }
 
         var structure = _targetStructure;
         var hit = _target;
@@ -4391,17 +4478,32 @@ public sealed class ShipBuilderScene
         {
             case DamageOutcome.Damaged:
                 int left = structure.Grid.GetBlock(hit.X, hit.Y, hit.Z).Health;
+                SetCombatFeedback($"ПОПАДАНИЕ: {blockName} — {left}/{definition?.MaxHealth ?? 0} HP", accepted: true, durationSeconds: 3f);
                 Console.WriteLine($"Попадание: {structure.Name}, {blockName}: {left}/{definition?.MaxHealth}");
                 break;
             case DamageOutcome.Destroyed:
+                SetCombatFeedback($"БЛОК УНИЧТОЖЕН: {blockName}", accepted: true, durationSeconds: 3f);
                 Console.WriteLine($"Уничтожен блок: {structure.Name}, {blockName}");
                 if (structure.IsDestroyed)
+                {
+                    SetCombatFeedback("ЯДРО УНИЧТОЖЕНО — КОРАБЛЬ ПОТЕРЯН", accepted: false, durationSeconds: 8f);
                     Console.WriteLine($"{structure.Name} разрушен: мостик уничтожен");
+                }
+                break;
+            case DamageOutcome.None:
+                SetCombatFeedback("ПРОМАХ: В ЦЕЛИ НЕТ ПОВРЕЖДАЕМОГО БЛОКА", accepted: false, durationSeconds: 2.5f);
                 break;
         }
 
         if (structure == Ship && outcome != DamageOutcome.None)
             PrintStats();
+    }
+
+    private void SetCombatFeedback(string message, bool accepted, float durationSeconds)
+    {
+        _combatFeedbackText = message;
+        _combatFeedbackAccepted = accepted;
+        _combatFeedbackTimer = Math.Clamp(durationSeconds, 0.1f, 15f);
     }
 
     private void PrintStats()

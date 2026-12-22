@@ -37,7 +37,7 @@ public static class ShipBuilderUi
         if (scene.Mode == ClientGameMode.Builder)
             DrawBuilder(scene, viewportWidth, viewportHeight);
         else
-            DrawGameplay(scene);
+            DrawGameplay(scene, viewportWidth, viewportHeight);
 
         if (DeveloperConsoleVisible)
             DeveloperConsoleUi.Draw(scene, viewportWidth, viewportHeight);
@@ -241,7 +241,7 @@ public static class ShipBuilderUi
         ImGui.End();
     }
 
-    private static void DrawGameplay(ShipBuilderScene scene)
+    private static void DrawGameplay(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {
         ImGui.SetNextWindowPos(new float2(16, 16), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(340, 210), ImGuiCond.FirstUseEver);
@@ -300,6 +300,36 @@ public static class ShipBuilderUi
             }
             ImGui.Text("ACTIVE BLOCKS PULSE ORANGE ON SHIP");
             ImGui.Text("CLIENT-SIDE ESTIMATE, NOT SERVER TELEMETRY");
+        }
+        ImGui.End();
+
+        ImGui.SetNextWindowPos(
+            new float2(Math.Max(16, viewportWidth - 350), Math.Max(16, viewportHeight - 174)),
+            ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(334, 158), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("STARFORGE / COMBAT STATUS"u8))
+        {
+            ImGui.Text("HULL INTEGRITY"u8);
+            ImGui.Text($"HULL   {scene.HullHealth} / {scene.HullMaxHealth} HP");
+            ImGui.Text($"CORE   {scene.CoreHealth} / {scene.CoreMaxHealth} HP");
+            ImGui.Separator();
+
+            int weaponModules = scene.WeaponModuleCount;
+            ImGui.Text(weaponModules > 0
+                ? $"WEAPONS  {weaponModules} MODULE(S) INSTALLED"
+                : "WEAPONS  NONE — SHIP IS UNARMED");
+            ImGui.Text(scene.IsNetworked
+                ? scene.WeaponCommandPending
+                    ? "FIRE CONTROL  WAITING FOR SERVER"
+                    : "FIRE CONTROL  SERVER AUTHORITATIVE"
+                : "FIRE CONTROL  LOCAL TEST MODE");
+
+            if (scene.HasCombatFeedback)
+            {
+                ImGui.Separator();
+                ImGui.Text(scene.CombatFeedbackAccepted ? "COMBAT FEEDBACK / CONFIRMED" : "COMBAT FEEDBACK / WARNING");
+                ImGui.TextWrapped(scene.CombatFeedbackText);
+            }
         }
         ImGui.End();
 

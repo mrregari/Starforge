@@ -624,6 +624,10 @@ public sealed class TcpGameClient : IDisposable
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
         TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);
 
+    /// <summary>Отправляет выстрел и возвращает RequestId для сопоставления ответа сервера с HUD.</summary>
+    public bool SendDamage(Vector3 origin, Vector3 direction, out long requestId) =>
+        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0, out requestId);
+
     /// <summary>Отправляет серверу новое состояние органов управления кораблём.</summary>
     public bool SendShipInput(ShipControlState input)
     {
@@ -660,22 +664,35 @@ public sealed class TcpGameClient : IDisposable
     public bool TryDequeueMessage(out ServerMessage message) =>
         _incoming.Reader.TryRead(out message!);
 
-    private bool TrySend(string type, Vector3 origin, Vector3 direction, ushort blockId)
+    private bool TrySend(string type, Vector3 origin, Vector3 direction, ushort blockId) =>
+        TrySend(type, origin, direction, blockId, out _);
+
+    private bool TrySend(
+        string type,
+        Vector3 origin,
+        Vector3 direction,
+        ushort blockId,
+        out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested
             || !IsFinite(origin)
             || !IsFinite(direction)
             || direction.LengthSquared() < 1e-8f)
             return false;
 
+        requestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientCommand(
             type,
-            Interlocked.Increment(ref _nextRequestId),
+            requestId,
             origin.X, origin.Y, origin.Z,
             direction.X, direction.Y, direction.Z,
             blockId);
+        if (_outgoing.Writer.TryWrite(command))
+            return true;
 
-        return _outgoing.Writer.TryWrite(command);
+        requestId = 0;
+        return false;
     }
 
     private async Task SendLoopAsync(CancellationToken cancellationToken)
