@@ -338,7 +338,8 @@ public static class SectorSnapshotService
                     asteroid.MaximumReserve,
                     asteroid.RemainingReserve));
             }
-            else if (string.Equals(entitySnapshot.PrototypeId, "asteroid_small", StringComparison.Ordinal))
+            else if (snapshot.Version < EighthVersion
+                && string.Equals(entitySnapshot.PrototypeId, "asteroid_small", StringComparison.Ordinal))
             {
                 // v7 and older snapshots stored only asteroid transforms/physics.
                 // Give their existing asteroids the initial reserve once, then v8 persists it.
