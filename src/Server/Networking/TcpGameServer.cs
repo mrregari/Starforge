@@ -747,7 +747,7 @@ public sealed class TcpGameServer(
             lock (_simulationLock)
             {
                 connection = new ClientConnection(
-                    client, activeTransport ?? tlsStream!, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId, request.UserName);
+                    client, activeTransport ?? tlsStream!, reader, writer, gameplayWorld, builderWorld, gameplayRuntime, scout.Id, identity.PlayerId, account?.UserName ?? request.UserName);
 
                 // Сначала ставим начальные сообщения в очередь и только затем делаем клиента
                 // видимым общему циклу репликации — так delta не обгонит его snapshot.
