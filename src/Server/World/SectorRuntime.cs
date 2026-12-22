@@ -85,6 +85,7 @@ public sealed class SectorRuntimeManager
     private readonly ConcurrentDictionary<SectorId, Lazy<Task<SectorRuntime>>> _loadingCandidates = new();
     private readonly SemaphoreSlim _sectorLoadSlots = new(4, 4);
     private readonly ConcurrentDictionary<SectorId, SemaphoreSlim> _snapshotSaveLocks = new();
+    private volatile SectorRuntime[] _activeRuntimeSnapshot = [];
 
     public SectorRuntimeManager(
         GalaxyRegistry galaxy,
@@ -99,32 +100,14 @@ public sealed class SectorRuntimeManager
     public bool PersistenceEnabled => _snapshotStore is not null;
     public int LoadedRuntimeCount => _runtimes.Count;
 
-    public int ActiveRuntimeCount
-    {
-        get
-        {
-            int count = 0;
-            foreach (SectorRuntime runtime in _runtimes.Values)
-            {
-                if (runtime.IsActive)
-                    count++;
-            }
+    /// <summary>Количество секторов с игроками; обновляется при изменении членства.</summary>
+    public int ActiveRuntimeCount => _activeRuntimeSnapshot.Length;
 
-            return count;
-        }
-    }
-
-    public IEnumerable<SectorRuntime> ActiveRuntimes
-    {
-        get
-        {
-            foreach (SectorRuntime runtime in _runtimes.Values)
-            {
-                if (runtime.IsActive)
-                    yield return runtime;
-            }
-        }
-    }
+    /// <summary>
+    /// Неизменяемый для вызывающего snapshot активных runtime. ReadOnlySpan позволяет
+    /// перебирать его в tick loop без LINQ iterator и без выделения памяти.
+    /// </summary>
+    public ReadOnlySpan<SectorRuntime> ActiveRuntimes => _activeRuntimeSnapshot;
 
     public IEnumerable<SectorRuntime> LoadedRuntimes => _runtimes.Values;
 
@@ -311,12 +294,14 @@ public sealed class SectorRuntimeManager
     {
         EnsureOwned(runtime);
         runtime.AttachPlayer();
+        RefreshActiveRuntimeSnapshot();
     }
 
     public void DetachPlayer(SectorRuntime runtime)
     {
         EnsureOwned(runtime);
         runtime.DetachPlayer();
+        RefreshActiveRuntimeSnapshot();
     }
 
     /// <summary>Атомарно переносит активность игрока между двумя уже загруженными runtime.</summary>
@@ -333,6 +318,14 @@ public sealed class SectorRuntimeManager
 
         destination.AttachPlayer();
         source.DetachPlayer();
+        RefreshActiveRuntimeSnapshot();
+    }
+
+    private void RefreshActiveRuntimeSnapshot()
+    {
+        _activeRuntimeSnapshot = _runtimes.Values
+            .Where(static runtime => runtime.IsActive)
+            .ToArray();
     }
 
     private void EnsureOwned(SectorRuntime runtime)

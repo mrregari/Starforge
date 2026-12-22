@@ -21,6 +21,7 @@ public sealed class SectorRuntimeTests
         SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Assert.Equal(1, runtimes.LoadedRuntimeCount);
         Assert.Equal(0, runtimes.ActiveRuntimeCount);
+        Assert.Empty(runtimes.ActiveRuntimes.ToArray());
         Assert.False(home.IsActive);
         Assert.Empty(home.Entities.All);
 
@@ -36,17 +37,23 @@ public sealed class SectorRuntimeTests
         Assert.True(home.IsActive);
         Assert.Equal(2, home.ConnectedPlayerCount);
         Assert.Equal(1, runtimes.ActiveRuntimeCount);
+        Assert.Equal(new[] { home }, runtimes.ActiveRuntimes.ToArray());
 
         runtimes.MovePlayer(home, destination);
         Assert.Equal(1, home.ConnectedPlayerCount);
         Assert.Equal(1, destination.ConnectedPlayerCount);
         Assert.Equal(2, runtimes.ActiveRuntimeCount);
+        SectorRuntime[] activeAfterMove = runtimes.ActiveRuntimes.ToArray();
+        Assert.Equal(2, activeAfterMove.Length);
+        Assert.Contains(home, activeAfterMove);
+        Assert.Contains(destination, activeAfterMove);
 
         runtimes.DetachPlayer(home);
         runtimes.DetachPlayer(destination);
         Assert.False(home.IsActive);
         Assert.False(destination.IsActive);
         Assert.Equal(0, runtimes.ActiveRuntimeCount);
+        Assert.Empty(runtimes.ActiveRuntimes.ToArray());
         Assert.Equal(2, runtimes.LoadedRuntimeCount);
     }
 
