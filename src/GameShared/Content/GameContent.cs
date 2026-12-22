@@ -23,11 +23,17 @@ public sealed class GameContent(
 
     /// <summary>Создаёт набор базовых систем симуляции в правильном порядке.</summary>
     public EntitySystemRunner CreateSystemRunner(bool enableDebugArenaCollision = false) =>
-        CreateSystemRunner(enableDebugArenaCollision, out _);
+        CreateSystemRunner(enableDebugArenaCollision, out _, out _);
 
     public EntitySystemRunner CreateSystemRunner(
         bool enableDebugArenaCollision,
-        out StaticBoxCollisionSystem? debugArenaCollisionSystem)
+        out StaticBoxCollisionSystem? debugArenaCollisionSystem) =>
+        CreateSystemRunner(enableDebugArenaCollision, out debugArenaCollisionSystem, out _);
+
+    public EntitySystemRunner CreateSystemRunner(
+        bool enableDebugArenaCollision,
+        out StaticBoxCollisionSystem? debugArenaCollisionSystem,
+        out DynamicShipCollisionSystem dynamicShipCollisionSystem)
     {
         var runner = new EntitySystemRunner();
         var physicsStep = new PhysicsStepContext();
@@ -39,7 +45,8 @@ public sealed class GameContent(
         if (debugArenaCollisionSystem is not null)
             runner.Add(debugArenaCollisionSystem);
 
-        runner.Add(new DynamicShipCollisionSystem(physicsStep));
+        dynamicShipCollisionSystem = new DynamicShipCollisionSystem(physicsStep);
+        runner.Add(dynamicShipCollisionSystem);
         return runner;
     }
 }
