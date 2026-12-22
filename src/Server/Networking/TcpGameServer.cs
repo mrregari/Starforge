@@ -1865,6 +1865,17 @@ public sealed class TcpGameServer(
             return TrySpawnDeveloperShip(sender, context, out message);
         }
 
+        if (parts[0].Equals("spawnasteroid", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length != 1)
+            {
+                message = "Использование: spawnasteroid";
+                return false;
+            }
+
+            return TrySpawnDeveloperAsteroid(sender, context, out message);
+        }
+
         if (parts[0].Equals("arena_reset", StringComparison.OrdinalIgnoreCase))
         {
             if (parts.Length != 1)
@@ -1957,6 +1968,81 @@ public sealed class TcpGameServer(
         }
 
         message = $"Создан тестовый корабль #{testShip.Id}: он движется к вашему кораблю для проверки столкновений.";
+        return true;
+    }
+
+    private bool TrySpawnDeveloperAsteroid(
+        ClientConnection sender,
+        DeveloperCommandContext context,
+        out string message)
+    {
+        if (!context.IsHomeSector)
+        {
+            message = "Тестовый астероид можно создать только в Home Sector.";
+            return false;
+        }
+
+        int existingTestEntities = sender.Entities
+            .Query<DeveloperSpawnedEntityComponent>()
+            .Take(MaximumDeveloperSpawnedEntitiesPerSector)
+            .Count();
+        if (existingTestEntities >= MaximumDeveloperSpawnedEntitiesPerSector)
+        {
+            message = $"Достигнут лимит временных тестовых сущностей ({MaximumDeveloperSpawnedEntitiesPerSector}). Выполните arena_reset.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? controlledShip)
+            || controlledShip is null
+            || !controlledShip.TryGetComponent<TransformComponent>(out TransformComponent? sourceTransform)
+            || sourceTransform is null)
+        {
+            message = "Не удалось найти текущий корабль для размещения тестового астероида.";
+            return false;
+        }
+
+        Quaternion rotation = sourceTransform.Rotation;
+        float rotationLength = rotation.LengthSquared();
+        if (!float.IsFinite(rotationLength) || rotationLength < 1e-8f
+            || !IsFinite(sourceTransform.Position))
+        {
+            message = "Текущий корабль содержит некорректный Transform.";
+            return false;
+        }
+
+        rotation = Quaternion.Normalize(rotation);
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, rotation);
+        float forwardLength = forward.LengthSquared();
+        if (!IsFinite(forward) || !float.IsFinite(forwardLength) || forwardLength < 1e-8f)
+        {
+            message = "Не удалось вычислить направление тестового корабля.";
+            return false;
+        }
+
+        forward = Vector3.Normalize(forward);
+        Entity asteroid = sender.Entities.Spawn("asteroid_small");
+        try
+        {
+            asteroid.Name = $"[DEV] Collision Test Asteroid {asteroid.Id}";
+            asteroid.AddComponent(new DeveloperSpawnedEntityComponent());
+
+            TransformComponent transform = asteroid.GetComponent<TransformComponent>();
+            transform.Position = sourceTransform.Position + forward * 22f;
+            transform.Rotation = rotation;
+
+            PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
+            physics.LinearVelocity = -forward * 5f;
+            physics.AngularVelocity = Vector3.Zero;
+
+            sender.Runtime.Sectors.Register(asteroid, sender.Runtime.Id);
+        }
+        catch
+        {
+            sender.Entities.Remove(asteroid.Id);
+            throw;
+        }
+
+        message = $"Создан тестовый астероид #{asteroid.Id}: он движется к вашему кораблю для проверки динамической коллизии.";
         return true;
     }
 
