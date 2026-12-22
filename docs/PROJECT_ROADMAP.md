@@ -1,7 +1,7 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 22 декабря 2026.  
-**Актуальный master:** `61f491e6bf61c1b10c08bca89fb0fc23dd0369e9` (PR #171 влит). PR #144 добавил временные collision-test корабли (`spawnship` / `arena_reset`), PR #168 — локальный dedicated server из клиента, ESC как отмену действия, пакеты `Game` и `Server` и синхронизацию арены с серверной коллизией; PR #169 — sweep-and-prune; PR #170 — rolling server tick profiler; PR #171 — агрегированные physics counters. После PR #171: .NET CI — 473/473 теста; все четыре release-пакета Game/Server для Linux/Windows успешно собраны.  
+**Актуальный master:** `b29c93105b01d0a546d81ba7e19453ea2006e7df` (PR #173 влит). PR #144 добавил временные collision-test корабли (`spawnship` / `arena_reset`), PR #168 — local singleplayer server / ESC cancellation / arena collision toggle и пакеты `Game` / `Server`; PR #169 — sweep-and-prune; PR #170 — rolling server tick profiler; PR #171 — агрегированные physics counters; PR #173 — кэширование порядка actuator и удаление лишней работы из allocator hot path. После PR #173: .NET CI — 473/473 теста; все четыре release-пакета Game/Server для Linux/Windows успешно собраны.  
 **Проверка производительности:** каждые 300 тиков сервер пишет p50/p95/p99/max времени Update, количество тиков выше 16,67 мс, managed allocations на тик, клиентов/секторов и средние collision counters активных секторов. Реальные пользовательские замеры и ручной Vulkan smoke test пока не выполнены.
 **Границы проверки:** CI не заменяет ручной запуск Vulkan-клиента и проверку управления/верфи.
 **Документация:** PR #32 в master.  
@@ -13,7 +13,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. В master входят базовая авторитетная физика, динамические контакты с многоточечными manifold, sweep-and-prune broadphase, тестовый полигон, инструменты разработчика и серверная performance telemetry; PR #144, #168–#171 влиты. Для актуального состояния всегда ориентироваться на SHA master в шапке, а не на исторические контрольные точки ниже.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. В master входят базовая авторитетная физика, dynamic broadphase, серверная performance telemetry и кэширование actuator hot path; PR #144, #168–#171 и #173 влиты. Для актуального состояния всегда ориентироваться на SHA master в шапке, а не на исторические контрольные точки ниже.
 
 ---
 
@@ -54,7 +54,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `61f491e6bf61c1b10c08bca89fb0fc23dd0369e9`. В master находятся многоточечные contact manifolds и итерационный solver (PR #132), developer test-spawn/reset (PR #144), local singleplayer server / ESC cancellation / arena collision toggle (PR #168), sweep-and-prune dynamic broadphase (PR #169), rolling server tick profiler (PR #170) и агрегированные dynamic collision metrics (PR #171). Последняя проверка CI — 473/473 теста; все четыре Game/Server release-пакета успешно собраны для Linux/Windows.
+Проверенная кодовая база: `master` на commit `b29c93105b01d0a546d81ba7e19453ea2006e7df`. В master находятся многоточечные contact manifolds и итерационный solver (PR #132), developer test-spawn/reset (PR #144), local singleplayer server / ESC cancellation / arena collision toggle (PR #168), sweep-and-prune dynamic broadphase (PR #169), rolling server tick profiler (PR #170), dynamic collision metrics (PR #171) и кэширование actuator order/state pruning вне fixed tick (PR #173). Последняя проверка CI — 473/473 теста; все четыре Game/Server release-пакета успешно собраны для Linux/Windows.
 
 ## Уже реализовано
 
@@ -500,6 +500,7 @@ Starforge — многопользовательская космическая 
 - PR #169 (уже в master) добавил sweep-and-prune по X, повторное использование contact manifold без изменения тел после CCD, счётчик кандидатов и тест на 96 разреженных тел. CI: 469/469 тестов, все четыре Game/Server publish jobs успешны.
 - PR #170 (в master) добавил серверное окно из 300 измерений: p50/p95/p99/max времени networkServer.Update, over-budget ticks, managed allocations на тик и число клиентов/секторов. Unit tests проверяют процентили, бюджет, allocations и сброс окна.
 - PR #171 (в master) расширил окно средними collision counters: динамические тела, проверенные broadphase кандидаты, broadphase пары, narrowphase, разрешённые контакты и swept contacts. Чтение счётчиков идёт напрямую из уже обновлённой системы каждого активного сектора; отдельного обхода ECS и аллокаций на тик нет.
+- PR #173 (в master) перенёс сортировку actuator-модулей и очистку stale runtime states из fixed tick в пересборку кэша по GeometryRevision; read-only view теперь также кэшируется. В allocator заменены два LINQ brake-force прохода обычными индексными циклами. Временный список команд и объекты команд пока ещё создаются на каждом шаге и остаются предметом будущего allocation-профиля.
 - Это runtime observability, а не синтетический benchmark: FPS и абсолютную скорость на машине пользователя будем оценивать по фактическим логам.
 
 # 7. Правила совместной разработки
@@ -745,7 +746,7 @@ Ghost preview для legacy Place/Move/Rotate/Paste сохраняется. PR #
 - `DynamicColliderComponent` пока не входит в формат sector snapshot. Поэтому штатный asteroid spawner нельзя считать готовым только на основании существующего прототипа `asteroid_small`; сначала нужно реализовать и протестировать его сохранение/восстановление либо явно определить астероиды как процедурно восстанавливаемые объекты.
 - Отсоединённые части корабля по-прежнему не превращаются в самостоятельные динамические сущности. Это остаётся более крупным этапом после завершения воспроизводимого тестового стенда.
 
-**Следующий технический приоритет после PR #171:** провести ручной Vulkan smoke test `singleplayer` + `spawnship` → collision → `arena_reset`; сохранить несколько строк `[perf]` при простое и столкновениях; затем перейти к серверной телеметрии импульса, энергии удара и применённого урона. Не начинать adaptive voxel fracture раньше, чем готов жизненный цикл отделённых частей и динамических коллайдеров.
+**Следующий технический приоритет после PR #173:** когда пользователь будет готов, получить строки `[perf]` в простое и при столкновениях; по p95/p99 и allocations решить, требуется ли дальнейшая оптимизация command workspace. Затем провести ручной Vulkan smoke test `singleplayer` + `spawnship` → collision → `arena_reset` и добавить физическую телеметрию импульса/энергии/урона. Не начинать adaptive voxel fracture раньше, чем готов жизненный цикл отделённых частей и динамических коллайдеров.
 
 
 ---
