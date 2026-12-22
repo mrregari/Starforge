@@ -442,13 +442,14 @@ public static class SectorSnapshotService
 
             if (entity.Asteroid is { } asteroidState)
             {
-                if (!AsteroidComponent.IsValidResourceId(asteroidState.ResourceId)
+                if (!string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)
+                    || !AsteroidComponent.IsValidResourceId(asteroidState.ResourceId)
                     || asteroidState.MaximumReserve <= 0
                     || asteroidState.MaximumReserve > 1_000_000_000
                     || asteroidState.RemainingReserve < 0
                     || asteroidState.RemainingReserve > asteroidState.MaximumReserve)
                 {
-                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный запас астероида.");
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный запас или прототип астероида.");
                 }
             }
 

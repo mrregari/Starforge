@@ -4,6 +4,7 @@ using System.Numerics;
 using GameShared.World;
 using Engine.Parameters;
 using Engine.Structures;
+using GameShared.Components;
 
 namespace Starforge.Server.World;
 
