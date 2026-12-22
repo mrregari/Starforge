@@ -267,7 +267,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
             NetworkTimeout);
         long asteroidId = Assert.Single(
-            asteroidDelta.Entities!.Where(entity => entity.PrototypeId == "asteroid_small")).EntityId;
+            asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
 
         await peer.SendAsync(new ClientAsteroidMiningCommand(
             NetworkMessageTypes.MineAsteroid,

@@ -917,9 +917,9 @@ public sealed class SectorPersistenceTests
 
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(
             SectorSnapshotBinaryCodec.Serialize(captured));
-        SectorEntitySnapshot asteroidState = Assert.Single(decoded.Entities.Where(entity => entity.Id == asteroid.Id));
+        SectorEntitySnapshot asteroidState = Assert.Single(decoded.Entities, entity => entity.Id == asteroid.Id);
         Assert.Equal(new AsteroidSnapshot("iron_ore", 100, 37), asteroidState.Asteroid);
-        SectorEntitySnapshot shipState = Assert.Single(decoded.Entities.Where(entity => entity.Id == ship.Id));
+        SectorEntitySnapshot shipState = Assert.Single(decoded.Entities, entity => entity.Id == ship.Id);
         Assert.Equal(200, shipState.Cargo!.Capacity);
         Assert.Equal(75, Assert.Single(shipState.Cargo.Resources).Amount);
 
@@ -927,9 +927,11 @@ public sealed class SectorPersistenceTests
         SectorRuntime destination = destinationManager.GetOrCreate(source.Id);
         SectorSnapshotService.Restore(decoded, destination, content);
 
-        AsteroidComponent restoredAsteroid = Assert.Single(destination.Entities.Query<AsteroidComponent>());
+        Entity restoredAsteroidEntity = Assert.Single(destination.Entities.Query<AsteroidComponent>());
+        AsteroidComponent restoredAsteroid = restoredAsteroidEntity.GetComponent<AsteroidComponent>();
         Assert.Equal(37, restoredAsteroid.RemainingReserve);
-        ShipCargoComponent restoredCargo = Assert.Single(destination.Entities.Query<ShipCargoComponent>());
+        Entity restoredCargoEntity = Assert.Single(destination.Entities.Query<ShipCargoComponent>());
+        ShipCargoComponent restoredCargo = restoredCargoEntity.GetComponent<ShipCargoComponent>();
         Assert.Equal(75, restoredCargo.Resources["iron_ore"]);
 
         // Снимки v7 не содержали остаток руды: существующий asteroid_small получает
@@ -947,7 +949,8 @@ public sealed class SectorPersistenceTests
         SectorRuntime legacyDestination = legacyManager.GetOrCreate(source.Id);
         SectorSnapshotService.Restore(decodedV7, legacyDestination, content);
 
-        AsteroidComponent migratedAsteroid = Assert.Single(legacyDestination.Entities.Query<AsteroidComponent>());
+        Entity migratedAsteroidEntity = Assert.Single(legacyDestination.Entities.Query<AsteroidComponent>());
+        AsteroidComponent migratedAsteroid = migratedAsteroidEntity.GetComponent<AsteroidComponent>();
         Assert.Equal(AsteroidComponent.DefaultMaximumReserve, migratedAsteroid.RemainingReserve);
         Assert.Empty(legacyDestination.Entities.Query<ShipCargoComponent>());
     }
