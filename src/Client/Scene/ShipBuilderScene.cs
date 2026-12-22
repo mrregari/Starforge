@@ -866,7 +866,9 @@ public sealed class ShipBuilderScene
                 _shipAimController.Reset(Ship.Transform.Rotation);
             }
 
-            ShipControlState movementInput = input.GetShipControlState();
+            ShipControlState movementInput = uiWantsKeyboard
+                ? ShipControlState.Neutral
+                : input.GetShipControlState();
 
             // Мышь свободна. Новое мировое направление фиксируется только при движении
             // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
@@ -1151,16 +1153,14 @@ public sealed class ShipBuilderScene
             }
         }
 
-        // В игровом мире ЛКМ или F — выстрел. В редакторе эти действия не наносят урон.
-        if (Mode == ClientGameMode.Gameplay)
+        // Всегда поглощаем F, но UI-поля не должны случайно управлять кораблём или стрелять.
+        bool fireKeyPressed = input.ConsumeFire();
+        if (Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse
+            && !uiWantsKeyboard
+            && (placeClicked | fireKeyPressed))
         {
-            bool fire = placeClicked | input.ConsumeFire();
-            if (fire)
-                Fire();
-        }
-        else
-        {
-            input.ConsumeFire();
+            Fire();
         }
 
         FindTarget();
