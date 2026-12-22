@@ -122,12 +122,19 @@ sudo chown -R starforge:starforge /opt/starforge /var/lib/starforge
 sudo chown -R starforge:starforge /opt/starforge
 ```
 
-Создай `/etc/starforge/server.env`. Для закрытого LAN-сервера:
+Создай каталог конфигурации и файл `/etc/starforge/server.env`. Для закрытого LAN-сервера:
+
+```bash
+sudo install -d -m 0755 /etc/starforge
+sudo nano /etc/starforge/server.env
+```
+
+Содержимое для закрытого LAN-сервера:
 
 ```ini
 STARFORGE_DATA_DIR=/var/lib/starforge/data
 STARFORGE_BIND_ADDRESS=0.0.0.0
-STARFORGE_SERVER_ACCESS_PASSWORD=ЗАМЕНИ_НА_УНИКАЛЬНЫЙ_СЕКРЕТ_10_128_СИМВОЛОВ
+STARFORGE_SERVER_ACCESS_PASSWORD="ЗАМЕНИ_НА_УНИКАЛЬНЫЙ_СЕКРЕТ_10_128_СИМВОЛОВ"
 ```
 
 Защити файл с секретом от чтения посторонними:
@@ -137,7 +144,7 @@ sudo chown root:root /etc/starforge/server.env
 sudo chmod 600 /etc/starforge/server.env
 ```
 
-Для публичного TLS вместо строки `STARFORGE_SERVER_ACCESS_PASSWORD` укажи `STARFORGE_ACME_DOMAIN` и `STARFORGE_ACME_EMAIL`. Не включай одновременно публичный CA-режим и общий пароль доступа. Если для ACME используется собственный HTTP webroot, добавь `STARFORGE_ACME_WEBROOT`.
+Для публичного TLS вместо строки `STARFORGE_SERVER_ACCESS_PASSWORD` укажи `STARFORGE_ACME_DOMAIN` и `STARFORGE_ACME_EMAIL`. Выбирай один режим доверия: публичный CA или закрытый доступ по общему паролю. В unit ниже служба работает без root-прав, поэтому для ACME используй существующий Nginx/Caddy с `STARFORGE_ACME_WEBROOT` (либо отдельно и осознанно настрой право привязки TCP/80). Каталог webroot должен быть доступен Starforge на запись, а HTTP-серверу — на чтение.
 
 Создай `/etc/systemd/system/starforge.service`:
 
