@@ -228,6 +228,72 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Blocks is { Length: > 0 },
             NetworkTimeout);
         Assert.NotEmpty(ownerDamage.Blocks!);
+
+        // Ещё два попадания снимают оставшиеся 20 HP корпуса, следующие шесть уничтожают ядро (60 HP).
+        // Пауза держит частоту ниже серверного token bucket (2 выстрела/с, burst 4).
+        for (int shot = 0; shot < 8; shot++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(550));
+            long requestId = 9200 + shot;
+            await first.SendAsync(new ClientCommand(
+                NetworkMessageTypes.DamageBlock,
+                RequestId: requestId,
+                OriginX: 0f,
+                OriginY: 2f,
+                OriginZ: 0f,
+                DirectionX: -1f,
+                DirectionY: 0f,
+                DirectionZ: 0f,
+                BlockId: 0));
+
+            ServerMessage followUpShot = await first.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == requestId,
+                NetworkTimeout);
+            Assert.True(followUpShot.Accepted, followUpShot.Message);
+        }
+
+        ServerMessage destroyedNotice = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.Message.Contains("Ваш корабль уничтожен", StringComparison.Ordinal),
+            NetworkTimeout);
+        Assert.True(destroyedNotice.Accepted);
+
+        ServerMessage targetDespawn = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemovedEntityIds?.Contains(secondShipId) == true,
+            NetworkTimeout);
+        Assert.Contains(secondShipId, targetDespawn.RemovedEntityIds!);
+
+        // Владелец открывает свою Builder-комнату и публикует новый корпус.
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Builder));
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage builderOpened = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.Message.Contains("верфь", StringComparison.OrdinalIgnoreCase),
+            NetworkTimeout);
+        Assert.True(builderOpened.Accepted, builderOpened.Message);
+
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        ServerMessage recoveredWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        Assert.NotEmpty(recoveredWorld.Blocks!);
+        ServerMessage recoveryResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.Message.Contains("Корабль опубликован", StringComparison.Ordinal),
+            NetworkTimeout);
+        Assert.True(recoveryResult.Accepted, recoveryResult.Message);
+
+        // Та же ECS-сущность возвращается в сектор, наблюдатель снова получает её геометрию.
+        ServerMessage recoveredRemote = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemoteShips?.Any(remote => remote.EntityId == secondShipId && remote.Blocks.Length >= 3) == true,
+            NetworkTimeout);
+        RemoteShipState recoveredShip = Assert.Single(
+            recoveredRemote.RemoteShips!.Where(remote => remote.EntityId == secondShipId));
+        Assert.Equal(3, recoveredShip.Blocks.Length);
     }
 
     [Fact]

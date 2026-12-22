@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Text.Json;
 using Engine.Entities;
 using Engine.Prototypes;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
@@ -12,6 +13,33 @@ namespace Starforge.Tests;
 
 public sealed class EntityRuntimeTests
 {
+    [Fact]
+    public void ShipControlSystem_FreezesDestroyedShipAndClearsInput()
+    {
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+        BlockStructure structure = StarterShipFactory.Create(content.Blocks);
+        ship.SetComponent(new ShipStructureComponent(structure));
+
+        PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
+        physics.LinearVelocity = new Vector3(4f, -2f, 1f);
+        physics.AngularVelocity = new Vector3(0.5f, 0.25f, -0.75f);
+        ShipControlComponent control = ship.GetComponent<ShipControlComponent>();
+        control.SetInput(new ShipControlState(Throttle: 1f, Pitch: 0.5f, Yaw: -0.25f, Roll: 0.75f));
+
+        Assert.Equal(
+            DamageOutcome.Destroyed,
+            structure.DamageBlock(structure.Core.X, structure.Core.Y, structure.Core.Z, int.MaxValue));
+        Assert.True(structure.IsDestroyed);
+
+        new ShipControlSystem().Update(entities, 1f / 60f);
+
+        Assert.Equal(ShipControlState.Neutral, control.Input);
+        Assert.Equal(Vector3.Zero, physics.LinearVelocity);
+        Assert.Equal(Vector3.Zero, physics.AngularVelocity);
+    }
+
     private const string BaseShipYaml = """
         id: base_ship
         abstract: true

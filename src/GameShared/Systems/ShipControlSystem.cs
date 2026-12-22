@@ -43,6 +43,14 @@ public sealed class ShipControlSystem : IEntitySystem
             if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? attachedStructure)
                 && attachedStructure is not null)
             {
+                if (attachedStructure.Structure.IsDestroyed)
+                {
+                    control.SetInput(ShipControlState.Neutral);
+                    physics.LinearVelocity = Vector3.Zero;
+                    physics.AngularVelocity = Vector3.Zero;
+                    continue;
+                }
+
                 shipStructure = attachedStructure;
                 ShipPropulsionStats propulsion = shipStructure.GetPropulsionStats();
                 maneuveringStats = shipStructure.GetManeuveringStats();
