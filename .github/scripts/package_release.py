@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def build_readme(kind: str, rid: str) -> str:
+def build_readme(kind: str, rid: str, include_server_guide: bool = False) -> str:
     if kind == "Game":
         launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
         return f"""Starforge {("Game" if kind == "Game" else "Client")} ({rid})
@@ -23,6 +23,11 @@ def build_readme(kind: str, rid: str) -> str:
 Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
 """
     launch = "Запустите Server.exe." if rid.startswith("win-") else "Запустите ./Server."
+    guide_note = (
+        "Полная инструкция по развёртыванию находится в docs/DEDICATED_SERVER.md внутри архива."
+        if include_server_guide
+        else "Инструкция по развёртыванию: https://github.com/mrregari/Starforge/blob/master/docs/DEDICATED_SERVER.md"
+    )
     return f"""Starforge Dedicated Server ({rid})
 
 Запуск:
@@ -43,7 +48,8 @@ def build_readme(kind: str, rid: str) -> str:
 
 Без STARFORGE_SERVER_ACCESS_PASSWORD клиентам потребуется доверенный TLS-сертификат (CA).
 Для публичного сервера настройте публичный DNS и доступность TCP/80 для ACME HTTP-01.
-Полная инструкция по TLS: https://github.com/mrregari/Starforge/blob/master/docs/ACME_TLS.md
+{guide_note}
+Дополнительные детали TLS: https://github.com/mrregari/Starforge/blob/master/docs/ACME_TLS.md
 Не публикуйте сервер в интернете без предварительной настройки TLS и доступа.
 Останавливайте сервер через Ctrl+C, чтобы корректно сохранить состояние.
 """
@@ -74,12 +80,18 @@ def main() -> None:
     package_name = f"Starforge-{args.kind}-{args.rid}"
     args.output_dir.mkdir(parents=True, exist_ok=True)
     archive_path = args.output_dir / f"{package_name}.zip"
+    repository_root = Path(__file__).resolve().parents[2]
+    server_guide = repository_root / "docs" / "DEDICATED_SERVER.md"
+    include_server_guide = args.kind == "Server" and server_guide.is_file()
 
     with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
         for path in sorted(source.rglob("*")):
             if path.is_file():
                 archive.write(path, path.relative_to(source).as_posix())
-        archive.writestr("README.txt", build_readme(args.kind, args.rid))
+        archive.writestr("README.txt", build_readme(args.kind, args.rid, include_server_guide))
+
+        if include_server_guide:
+            archive.write(server_guide, "docs/DEDICATED_SERVER.md")
 
     if archive_path.stat().st_size == 0:
         raise SystemExit("Создан пустой архив.")
