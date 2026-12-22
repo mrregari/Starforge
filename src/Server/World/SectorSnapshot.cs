@@ -145,7 +145,8 @@ public static class SectorSnapshotService
                     and not ShipControlComponent
                     and not ShipBlockComponent
                     and not ShipStructureComponent
-                    and not ShipOwnershipComponent)
+                    and not ShipOwnershipComponent
+                    and not DynamicColliderComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
