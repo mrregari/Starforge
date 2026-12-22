@@ -271,7 +271,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage builderOpened = await second.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult
-                && message.Message.Contains("верфь", StringComparison.OrdinalIgnoreCase),
+                && message.Message.Contains("строительная комната", StringComparison.OrdinalIgnoreCase),
             NetworkTimeout);
         Assert.True(builderOpened.Accepted, builderOpened.Message);
 
