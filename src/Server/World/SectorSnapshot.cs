@@ -88,7 +88,8 @@ public static class SectorSnapshotService
     public const int ThirdVersion = 3;
     public const int FourthVersion = 4;
     public const int FifthVersion = 5;
-    public const int CurrentVersion = 6;
+    public const int SixthVersion = 6;
+    public const int CurrentVersion = 7;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -311,9 +312,10 @@ public static class SectorSnapshotService
             && snapshot.Version != ThirdVersion
             && snapshot.Version != FourthVersion
             && snapshot.Version != FifthVersion
+            && snapshot.Version != SixthVersion
             && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion}, {SixthVersion} и {CurrentVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -366,7 +368,7 @@ public static class SectorSnapshotService
                 throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный ShipControl.");
             }
 
-            if (snapshot.Version < CurrentVersion && (entity.ShipId is not null || entity.OwnerPlayerId is not null))
+            if (snapshot.Version < SixthVersion && (entity.ShipId is not null || entity.OwnerPlayerId is not null))
                 throw new InvalidDataException("Старая версия снимка не может содержать идентичность владельца корабля.");
 
             if (entity.ShipId.HasValue || entity.OwnerPlayerId.HasValue)
