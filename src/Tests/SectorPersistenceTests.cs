@@ -743,6 +743,40 @@ public sealed class SectorPersistenceTests
         Assert.Equal(new Vector3(1, 2, 3), parameters.Get("offset").AsVector());
     }
 
+    [Fact]
+    public void Capture_SkipsDestroyedOwnedShipAndKeepsHealthySectorEntities()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var manager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+
+        Entity wreck = runtime.Entities.Spawn("ship_scout");
+        var wreckStructure = new BlockStructure("Destroyed persistence test ship", 5, 5, 5, content.Blocks);
+        wreck.SetComponent(new ShipStructureComponent(wreckStructure));
+        wreck.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), Guid.NewGuid()));
+        wreck.SetComponent(new SectorComponent(runtime.Id));
+        runtime.Sectors.Register(wreck, runtime.Id);
+        Vector3 wreckCoreCenter = wreckStructure.CellToLocal(
+            wreckStructure.Core.X, wreckStructure.Core.Y, wreckStructure.Core.Z);
+        Assert.Equal(
+            DamageOutcome.Destroyed,
+            wreckStructure.DamageBlockFromRayScalar(
+                wreckCoreCenter - Vector3.UnitX * 2f, Vector3.UnitX, 4f, 1000f, out _));
+
+        Entity healthy = runtime.Entities.Spawn("ship_scout");
+        healthy.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+        healthy.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), Guid.NewGuid()));
+        healthy.SetComponent(new SectorComponent(runtime.Id));
+        runtime.Sectors.Register(healthy, runtime.Id);
+
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
+
+        SectorEntitySnapshot savedShip = Assert.Single(snapshot.Entities);
+        Assert.Equal(healthy.Id, savedShip.Id);
+        Assert.DoesNotContain(snapshot.Entities, entity => entity.Id == wreck.Id);
+    }
+
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()
     {
         GameContent content = ContentLoader.Load();

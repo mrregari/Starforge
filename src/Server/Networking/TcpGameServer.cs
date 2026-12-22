@@ -1484,7 +1484,7 @@ public sealed class TcpGameServer(
         bool builderMode = command.Mode == ClientGameMode.Builder;
         bool deployedShip = false;
         string? rejection = null;
-        ShipStructureSnapshot? previousGameplayStructure = null;
+        BlockStructure? previousGameplayWorld = null;
         SectorSnapshot? deploymentSnapshot = null;
 
         lock (_simulationLock)
@@ -1502,36 +1502,52 @@ public sealed class TcpGameServer(
             }
             else if (!builderMode && sender.IsBuilderMode)
             {
-                // Сначала сохраняем исходную gameplay-конструкцию для отката, затем меняем
-                // её содержимое. ShipStructureComponent ссылается на тот же объект.
-                previousGameplayStructure = SectorSnapshotService.CaptureBuilderRoom(sender.GameplayWorld);
-                deployedShip = sender.GameplayWorld.TryReplaceContentsFrom(sender.BuilderWorld);
-                if (!deployedShip)
+                // Публикуем отдельную копию чертежа. Старый gameplay-объект остаётся
+                // нетронутым до успешного сохранения и служит точкой отката даже после смерти.
+                var publishedWorld = new BlockStructure(
+                    "Gameplay",
+                    sender.BuilderWorld.Grid.SizeX,
+                    sender.BuilderWorld.Grid.SizeY,
+                    sender.BuilderWorld.Grid.SizeZ,
+                    content.Blocks);
+                if (!publishedWorld.TryReplaceContentsFrom(sender.BuilderWorld))
                 {
                     rejection = "Запуск отклонён: корабль должен содержать ядро и все блоки должны быть связаны с ним.";
                 }
                 else
                 {
+                    previousGameplayWorld = sender.GameplayWorld;
+                    sender.GameplayWorld = publishedWorld;
+                    ship.SetComponent(new ShipStructureComponent(publishedWorld));
+                    sender.IsPublishingShip = _sectorRuntimes.PersistenceEnabled;
+                    deployedShip = true;
+
                     if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? initialPhysics)
-                        && initialPhysics is not null
-                        && sender.HasSuspendedMotion)
+                        && initialPhysics is not null)
                     {
-                        // Снимок публикации должен содержать те скорости, с которыми корабль
-                        // вернётся в Gameplay, а не нулевую скорость режима Builder.
-                        initialPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
-                        initialPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                        if (sender.HasSuspendedMotion)
+                        {
+                            // Для живого корабля возвращаем сохранённую до Builder скорость.
+                            initialPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                            initialPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                        }
+                        else
+                        {
+                            // После уничтожения ядра никакая скорость старого корпуса не переносится.
+                            initialPhysics.LinearVelocity = Vector3.Zero;
+                            initialPhysics.AngularVelocity = Vector3.Zero;
+                        }
                     }
 
                     if (_sectorRuntimes.PersistenceEnabled)
                     {
                         try
                         {
-                            // Снимок хранит прежние скорости, но на время дисковой транзакции
-                            // физика останавливается, чтобы runtime не ушёл вперёд сохранённого состояния.
+                            // Сначала формируем durable snapshot с новой конструкцией и прежней
+                            // скоростью. На время дисковой транзакции физика остаётся остановленной.
                             deploymentSnapshot = SectorSnapshotService.Capture(sender.Runtime);
                             if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? publicationPhysics)
-                                && publicationPhysics is not null
-                                && sender.HasSuspendedMotion)
+                                && publicationPhysics is not null)
                             {
                                 publicationPhysics.LinearVelocity = Vector3.Zero;
                                 publicationPhysics.AngularVelocity = Vector3.Zero;
@@ -1539,29 +1555,20 @@ public sealed class TcpGameServer(
                         }
                         catch (Exception exception)
                         {
-                            BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
-                                previousGameplayStructure,
-                                content.Blocks,
-                                "Gameplay rollback");
-                            if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
-                                throw new InvalidOperationException("Не удалось откатить публикацию после ошибки создания snapshot.", exception);
-
-                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? captureRollbackPhysics)
-                                && captureRollbackPhysics is not null)
+                            sender.GameplayWorld = previousGameplayWorld;
+                            ship.SetComponent(new ShipStructureComponent(previousGameplayWorld));
+                            sender.IsPublishingShip = false;
+                            if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? rollbackPhysics)
+                                && rollbackPhysics is not null)
                             {
-                                captureRollbackPhysics.LinearVelocity = Vector3.Zero;
-                                captureRollbackPhysics.AngularVelocity = Vector3.Zero;
+                                rollbackPhysics.LinearVelocity = Vector3.Zero;
+                                rollbackPhysics.AngularVelocity = Vector3.Zero;
                             }
 
                             deployedShip = false;
                             rejection = "Публикация отменена: сервер не смог создать проверенный снимок корабля.";
                             Console.WriteLine($"Не удалось создать snapshot публикации игрока {sender.PlayerId}: {exception}");
                         }
-                    }
-                    else
-                    {
-                        sender.IsBuilderMode = false;
-                        sender.HasSuspendedMotion = false;
                     }
                 }
             }
@@ -1571,11 +1578,27 @@ public sealed class TcpGameServer(
                 if (ship!.TryGetComponent<PhysicsComponent>(out PhysicsComponent? builderPhysics)
                     && builderPhysics is not null)
                 {
-                    sender.SuspendedLinearVelocity = builderPhysics.LinearVelocity;
-                    sender.SuspendedAngularVelocity = builderPhysics.AngularVelocity;
-                    sender.HasSuspendedMotion = true;
+                    if (ship!.GetComponent<ShipStructureComponent>().Structure.IsDestroyed)
+                    {
+                        sender.SuspendedLinearVelocity = Vector3.Zero;
+                        sender.SuspendedAngularVelocity = Vector3.Zero;
+                        sender.HasSuspendedMotion = false;
+                    }
+                    else
+                    {
+                        sender.SuspendedLinearVelocity = builderPhysics.LinearVelocity;
+                        sender.SuspendedAngularVelocity = builderPhysics.AngularVelocity;
+                        sender.HasSuspendedMotion = true;
+                    }
+
                     builderPhysics.LinearVelocity = Vector3.Zero;
                     builderPhysics.AngularVelocity = Vector3.Zero;
+                }
+
+                if (ship!.TryGetComponent<ShipControlComponent>(out ShipControlComponent? builderControl)
+                    && builderControl is not null)
+                {
+                    builderControl.SetInput(ShipControlState.Neutral);
                 }
 
                 sender.IsBuilderMode = true;
@@ -1602,16 +1625,19 @@ public sealed class TcpGameServer(
             {
                 lock (_simulationLock)
                 {
-                    BlockStructure rollback = SectorSnapshotService.RestoreBuilderRoom(
-                        previousGameplayStructure!,
-                        content.Blocks,
-                        "Gameplay rollback");
-                    if (!sender.GameplayWorld.TryReplaceContentsFrom(rollback))
-                        throw new InvalidOperationException("Не удалось откатить неуспешную публикацию корабля.", exception);
+                    if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+                        || ship is null
+                        || previousGameplayWorld is null)
+                    {
+                        throw new InvalidOperationException("Не удалось восстановить исходную gameplay-сущность после ошибки сохранения.", exception);
+                    }
 
-                    if (sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-                        && ship is not null
-                        && ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? saveRollbackPhysics)
+                    // Возвращаем именно прежний объект: он может быть уничтоженным и потому
+                    // принципиально не сериализуемым, но всё ещё корректно представляет wreck.
+                    sender.GameplayWorld = previousGameplayWorld;
+                    ship.SetComponent(new ShipStructureComponent(previousGameplayWorld));
+                    sender.IsPublishingShip = false;
+                    if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? saveRollbackPhysics)
                         && saveRollbackPhysics is not null)
                     {
                         saveRollbackPhysics.LinearVelocity = Vector3.Zero;
@@ -1647,15 +1673,34 @@ public sealed class TcpGameServer(
                     throw new InvalidOperationException("Владелец корабля изменился во время публикации.");
                 }
 
+                // После смерти SectorManager уже убрал сущность из interest set. Возвращаем
+                // её туда только после успешного (или отключённого) сохранения нового корпуса.
+                if (!sender.Runtime.Sectors.TryGetSector(ship.Id, out _))
+                    sender.Runtime.Sectors.Register(ship, sender.Runtime.Id);
+
                 if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? completedPublicationPhysics)
-                    && completedPublicationPhysics is not null
-                    && sender.HasSuspendedMotion)
+                    && completedPublicationPhysics is not null)
                 {
-                    completedPublicationPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
-                    completedPublicationPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    if (sender.HasSuspendedMotion)
+                    {
+                        completedPublicationPhysics.LinearVelocity = sender.SuspendedLinearVelocity;
+                        completedPublicationPhysics.AngularVelocity = sender.SuspendedAngularVelocity;
+                    }
+                    else
+                    {
+                        completedPublicationPhysics.LinearVelocity = Vector3.Zero;
+                        completedPublicationPhysics.AngularVelocity = Vector3.Zero;
+                    }
+                }
+
+                if (ship.TryGetComponent<ShipControlComponent>(out ShipControlComponent? completedControl)
+                    && completedControl is not null)
+                {
+                    completedControl.SetInput(ShipControlState.Neutral);
                 }
 
                 sender.HasSuspendedMotion = false;
+                sender.IsPublishingShip = false;
                 sender.IsBuilderMode = false;
             }
         }
@@ -2838,7 +2883,26 @@ public sealed class TcpGameServer(
             }
         }
 
-        int replicatedClients = BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, bestTargetOwner);
+        bool targetShipDestroyed = bestStructure.Structure.IsDestroyed;
+        if (targetShipDestroyed)
+            sender.Runtime.Sectors.RemoveEntity(bestTarget.Id);
+
+        int replicatedClients = targetShipDestroyed
+            ? 0
+            : BroadcastDamagedShipSnapshot(sender.Runtime, bestTarget, bestTargetOwner);
+        if (targetShipDestroyed && bestTargetOwner is not null)
+        {
+            var destroyedNotice = new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                Accepted: true,
+                Message: "Ваш корабль уничтожен. Нажмите B, чтобы открыть личную верфь и опубликовать новый корпус.");
+            if (!bestTargetOwner.TryQueueSend(destroyedNotice))
+            {
+                Console.WriteLine($"Не удалось уведомить владельца об уничтожении корабля #{bestTarget.Id}: очередь переполнена.");
+                bestTargetOwner.Dispose();
+            }
+        }
+
         Block afterDamage = bestStructure.Structure.Grid.GetBlock(damagedHit.X, damagedHit.Y, damagedHit.Z);
         ushort previousHealth = damagedHit.Block.Health;
         ushort currentHealth = afterDamage.IsAir ? (ushort)0 : afterDamage.Health;
@@ -2947,6 +3011,7 @@ public sealed class TcpGameServer(
                 }
 
                 if (!newlyAddedIds.Contains(state.EntityId)
+                    && !IsShipPublishing(connection.Runtime, state.EntityId)
                     && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
                     && structure is not null
                     && connection.LastSentRemoteShipStates.TryGetValue(state.EntityId, out RemoteShipState? previousShip)
@@ -3279,7 +3344,8 @@ public sealed class TcpGameServer(
 
         foreach (long entityId in entityIds.Order())
         {
-            if (!currentConnection.Entities.TryGet(entityId, out Entity? entity)
+            if (IsShipPublishing(currentConnection.Runtime, entityId)
+                || !currentConnection.Entities.TryGet(entityId, out Entity? entity)
                 || entity is null
                 || !currentConnection.Runtime.Sectors.TryGetSector(entityId, out SectorId shipSector)
                 || shipSector != currentSector)
@@ -3293,6 +3359,21 @@ public sealed class TcpGameServer(
         }
 
         return snapshots.ToArray();
+    }
+
+    private bool IsShipPublishing(SectorRuntime runtime, long entityId)
+    {
+        foreach (ClientConnection connection in _connectionSnapshot)
+        {
+            if (connection.IsPublishingShip
+                && ReferenceEquals(connection.Runtime, runtime)
+                && connection.ControlledEntityId == entityId)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static RemoteShipState? TryCreateRemoteShipSnapshot(Entity entity)
@@ -3440,6 +3521,7 @@ public sealed class TcpGameServer(
         // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
         var shipsById = new Dictionary<Guid, OwnedShipLocation>();
         var staleDuplicates = new List<OwnedShipLocation>();
+        var destroyedOwnedShips = new List<OwnedShipLocation>();
         foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
         foreach (Entity entity in runtime.Entities.All)
         {
@@ -3451,14 +3533,24 @@ public sealed class TcpGameServer(
 
             if (ownership.ShipId == Guid.Empty || ownership.OwnerPlayerId == Guid.Empty
                 || !entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
-                || structure is null
-                || !runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId)
-                || sectorId != runtime.Id)
+                || structure is null)
             {
-                throw new InvalidDataException("Найден корабль с некорректной идентичностью, структурой или секторным членством.");
+                throw new InvalidDataException("Найден корабль с некорректной идентичностью или структурой.");
             }
 
             var candidate = new OwnedShipLocation(runtime, entity);
+            if (structure.Structure.IsDestroyed)
+            {
+                // Не трогаем wreck другого всё ещё подключённого игрока. Его владелец
+                // очистит сущность при своём следующем входе; собственный wreck удаляем сейчас.
+                if (ownership.OwnerPlayerId == ownerPlayerId)
+                    destroyedOwnedShips.Add(candidate);
+                continue;
+            }
+
+            if (!runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId) || sectorId != runtime.Id)
+                throw new InvalidDataException("Найден корабль с некорректным секторным членством.");
+
             if (!shipsById.TryGetValue(ownership.ShipId, out OwnedShipLocation existing))
             {
                 shipsById.Add(ownership.ShipId, candidate);
@@ -3493,6 +3585,15 @@ public sealed class TcpGameServer(
             stale.Runtime.Entities.Remove(stale.Entity.Id);
             Console.WriteLine(
                 $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
+        }
+
+        foreach (OwnedShipLocation destroyed in destroyedOwnedShips)
+        {
+            destroyed.Runtime.Sectors.RemoveEntity(destroyed.Entity.Id);
+            destroyed.Runtime.Entities.Remove(destroyed.Entity.Id);
+            Console.WriteLine(
+                $"Удалён уничтоженный корабль {destroyed.Entity.GetComponent<ShipOwnershipComponent>().ShipId}; " +
+                $"личный чертёж игрока {ownerPlayerId} сохранён отдельно в Builder.");
         }
 
         OwnedShipLocation[] ownedShips = shipsById.Values
@@ -3746,9 +3847,10 @@ public sealed class TcpGameServer(
             _ = SendLoopAsync(_sendShutdown.Token);
         }
 
-        public BlockStructure GameplayWorld { get; }
+        public BlockStructure GameplayWorld { get; set; }
         public BlockStructure BuilderWorld { get; }
         public bool IsBuilderMode { get; set; }
+        public bool IsPublishingShip { get; set; }
         public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
         public SectorRuntime Runtime { get; set; }
         public EntityManager Entities => Runtime.Entities;
