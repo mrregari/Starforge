@@ -14,6 +14,7 @@ namespace Starforge.Server.World;
 public sealed class SectorRuntime
 {
     private readonly StaticBoxCollisionSystem? _debugArenaCollisionSystem;
+    public DynamicShipCollisionSystem DynamicShipCollision { get; }
 
     internal SectorRuntime(SectorDescriptor descriptor, GameContent content)
     {
@@ -26,8 +27,10 @@ public sealed class SectorRuntime
         // В остальных секторах его коллайдеры отсутствуют.
         Systems = content.CreateSystemRunner(
             enableDebugArenaCollision: descriptor.Id == GalaxyRegistry.HomeSectorId,
-            debugArenaCollisionSystem: out StaticBoxCollisionSystem? arenaCollisionSystem);
+            debugArenaCollisionSystem: out StaticBoxCollisionSystem? arenaCollisionSystem,
+            dynamicShipCollisionSystem: out DynamicShipCollisionSystem dynamicShipCollisionSystem);
         _debugArenaCollisionSystem = arenaCollisionSystem;
+        DynamicShipCollision = dynamicShipCollisionSystem;
     }
 
     public SectorDescriptor Descriptor { get; }
