@@ -29,7 +29,7 @@ public sealed class ServerDynamicCollisionMetricsTests
         var secondCollisionSystem = new DynamicShipCollisionSystem();
         secondCollisionSystem.Update(secondSector, 1f / 60f);
 
-        ServerDynamicCollisionMetrics combined = default
+        ServerDynamicCollisionMetrics combined = default(ServerDynamicCollisionMetrics)
             .Add(firstCollisionSystem)
             .Add(secondCollisionSystem);
 
