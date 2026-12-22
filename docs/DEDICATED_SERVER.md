@@ -35,7 +35,7 @@ Linux, временно для текущей сессии терминала:
 
 ```bash
 read -rsp "Пароль доступа Starforge: " STARFORGE_SERVER_ACCESS_PASSWORD
-printf '\\n'
+printf '\n'
 export STARFORGE_SERVER_ACCESS_PASSWORD
 ./Server
 ```
