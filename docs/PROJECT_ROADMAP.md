@@ -1,8 +1,8 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 22 декабря 2026.  
-**Актуальный master:** `c775490f982e36e4d0f80e5b28ee35c4e7d585bd` (PR #170 влит). PR #144 добавил временные collision-test корабли (`spawnship` / `arena_reset`), PR #168 — локальный dedicated server из клиента, ESC как отмену действия, два вида release-пакетов (`Game` и `Server`) и синхронное переключение арены с серверной коллизией, PR #169 — sweep-and-prune dynamic broadphase. После PR #170: .NET CI — 472/472 тестов; release-публикации Linux/Windows успешны.  
-**Проверка производительности:** сервер пишет rolling tick telemetry каждые 300 шагов: p50/p95/p99/max, over-budget ticks и managed allocations. PR #171 добавляет в тот же лог средние physics counters по активным секторам: тела, candidate checks, broadphase pairs, narrowphase, contacts и swept contacts. Реальные замеры на машине пользователя и ручной Vulkan smoke test пока не выполнены.
+**Актуальный master:** `61f491e6bf61c1b10c08bca89fb0fc23dd0369e9` (PR #171 влит). PR #144 добавил временные collision-test корабли (`spawnship` / `arena_reset`), PR #168 — локальный dedicated server из клиента, ESC как отмену действия, пакеты `Game` и `Server` и синхронизацию арены с серверной коллизией; PR #169 — sweep-and-prune; PR #170 — rolling server tick profiler; PR #171 — агрегированные physics counters. После PR #171: .NET CI — 473/473 теста; все четыре release-пакета Game/Server для Linux/Windows успешно собраны.  
+**Проверка производительности:** каждые 300 тиков сервер пишет p50/p95/p99/max времени Update, количество тиков выше 16,67 мс, managed allocations на тик, клиентов/секторов и средние collision counters активных секторов. Реальные пользовательские замеры и ручной Vulkan smoke test пока не выполнены.
 **Границы проверки:** CI не заменяет ручной запуск Vulkan-клиента и проверку управления/верфи.
 **Документация:** PR #32 в master.  
 **Сетевая основа:** PR #33 в master; Release Build успешен, 81 тест пройден.  
@@ -13,7 +13,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. В master входят базовая авторитетная физика, динамические контакты с многоточечными manifold, sweep-and-prune broadphase, тестовый полигон и инструменты разработчика; PR #144, #168 и #169 влиты. Для актуального состояния всегда ориентироваться на SHA master в шапке, а не на исторические контрольные точки ниже.
+Этот документ объединяет исходный план из десяти этапов с новыми решениями по галактике, большим пространствам секторов, приватному строительству, адаптивной геометрии и постоянному MMO-миру. В master входят базовая авторитетная физика, динамические контакты с многоточечными manifold, sweep-and-prune broadphase, тестовый полигон, инструменты разработчика и серверная performance telemetry; PR #144, #168–#171 влиты. Для актуального состояния всегда ориентироваться на SHA master в шапке, а не на исторические контрольные точки ниже.
 
 ---
 
@@ -54,7 +54,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `c775490f982e36e4d0f80e5b28ee35c4e7d585bd`. В master находятся многоточечные contact manifolds и итерационный solver (PR #132), developer test-spawn/reset (PR #144), local singleplayer server / ESC cancellation / arena collision toggle (PR #168), sweep-and-prune dynamic broadphase (PR #169) и rolling server tick profiler (PR #170). Последняя проверка CI — 472/472 тестов; все четыре Game/Server release packages успешно опубликованы для Linux/Windows.
+Проверенная кодовая база: `master` на commit `61f491e6bf61c1b10c08bca89fb0fc23dd0369e9`. В master находятся многоточечные contact manifolds и итерационный solver (PR #132), developer test-spawn/reset (PR #144), local singleplayer server / ESC cancellation / arena collision toggle (PR #168), sweep-and-prune dynamic broadphase (PR #169), rolling server tick profiler (PR #170) и агрегированные dynamic collision metrics (PR #171). Последняя проверка CI — 473/473 теста; все четыре Game/Server release-пакета успешно собраны для Linux/Windows.
 
 ## Уже реализовано
 
@@ -77,7 +77,7 @@ Starforge — многопользовательская космическая 
 | Геометрия | Плоская блочная сетка и адаптивное дерево фрагментов; PR #41 сохраняет базовую сетку в snapshot v3 |
 | Adaptive voxel | Локальное subdivision, общий бюджет, учёт прочности, массы и центра масс |
 | Fracture rendering | Raycast через повреждённую геометрию, объединённый mesh, Vulkan GPU buffers |
-| Проверка | Master `c775490`: Release Build успешен, 472/472 тестов; все четыре Game/Server publish jobs для Linux/Windows успешны. Серверный лог содержит rolling perf stats; CI не запускает графический Client/Vulkan, ручная проверка остаётся отдельной задачей. |
+| Проверка | Master `61f491e`: Release Build успешен, 473/473 теста; все четыре Game/Server publish jobs для Linux/Windows успешны. Серверный лог содержит rolling timing, allocation и physics stats; CI не запускает графический Client/Vulkan, ручная проверка остаётся отдельной задачей. |
 
 ## Реализовано частично — важные ограничения
 
@@ -499,7 +499,7 @@ Starforge — многопользовательская космическая 
 - Текущий 60 Hz fixed-step и 20 Hz entity replication являются целевыми частотами, но не гарантией соблюдения budget 16,67 ms / 50 ms под нагрузкой.
 - PR #169 (уже в master) добавил sweep-and-prune по X, повторное использование contact manifold без изменения тел после CCD, счётчик кандидатов и тест на 96 разреженных тел. CI: 469/469 тестов, все четыре Game/Server publish jobs успешны.
 - PR #170 (в master) добавил серверное окно из 300 измерений: p50/p95/p99/max времени networkServer.Update, over-budget ticks, managed allocations на тик и число клиентов/секторов. Unit tests проверяют процентили, бюджет, allocations и сброс окна.
-- PR #171 расширяет окно средними collision counters: динамические тела, проверенные broadphase кандидаты, broadphase пары, narrowphase, разрешённые контакты и swept contacts. Чтение счётчиков идёт напрямую из уже обновлённой системы каждого активного сектора; отдельного обхода ECS и аллокаций на тик нет.
+- PR #171 (в master) расширил окно средними collision counters: динамические тела, проверенные broadphase кандидаты, broadphase пары, narrowphase, разрешённые контакты и swept contacts. Чтение счётчиков идёт напрямую из уже обновлённой системы каждого активного сектора; отдельного обхода ECS и аллокаций на тик нет.
 - Это runtime observability, а не синтетический benchmark: FPS и абсолютную скорость на машине пользователя будем оценивать по фактическим логам.
 
 # 7. Правила совместной разработки
