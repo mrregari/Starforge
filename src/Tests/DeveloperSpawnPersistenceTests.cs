@@ -23,10 +23,15 @@ public sealed class DeveloperSpawnPersistenceTests
         developerEntity.AddComponent(new DeveloperSpawnedEntityComponent());
         home.Sectors.Register(developerEntity, home.Id);
 
+        var developerAsteroid = home.Entities.Spawn("asteroid_small");
+        developerAsteroid.AddComponent(new DeveloperSpawnedEntityComponent());
+        home.Sectors.Register(developerAsteroid, home.Id);
+
         SectorSnapshot snapshot = SectorSnapshotService.Capture(home);
 
         SectorEntitySnapshot saved = Assert.Single(snapshot.Entities);
         Assert.Equal(persistentEntity.Id, saved.Id);
         Assert.DoesNotContain(snapshot.Entities, entity => entity.Id == developerEntity.Id);
+        Assert.DoesNotContain(snapshot.Entities, entity => entity.Id == developerAsteroid.Id);
     }
 }

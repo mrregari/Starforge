@@ -66,7 +66,7 @@ public sealed class DeveloperCommandRegistry
     public DeveloperCommandRegistry()
     {
         Register("help", _ =>
-            "Доступные команды: help, status, physics, arena, spawnship, arena_reset. Изменяющие команды доступны только в Home Sector.");
+            "Доступные команды: help, status, physics, arena, spawnship, spawnasteroid, arena_reset. Изменяющие команды доступны только в Home Sector.");
 
         Register("status", context =>
             $"PlayerId={context.PlayerId:D}; mode={(context.IsBuilderMode ? "Builder" : "Gameplay")}; " +

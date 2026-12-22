@@ -8,7 +8,7 @@ public static class DeveloperConsoleUi
 {
     private static readonly ImInputString Command = new(256, "help"u8);
     private static readonly byte[] CommandLabel = "КОМАНДА\0"u8.ToArray();
-    private static readonly byte[] CommandHint = "help / status / physics / arena\0"u8.ToArray();
+    private static readonly byte[] CommandHint = "help / status / physics / arena / spawnship / spawnasteroid / arena_reset\0"u8.ToArray();
 
     public static void Draw(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {

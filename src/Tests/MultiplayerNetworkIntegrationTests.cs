@@ -118,6 +118,53 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task DeveloperSpawnAsteroid_CanBeReplicatedAndRemovedByArenaReset()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage initialEntities = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long controlledEntityId = initialEntities.ControlledEntityId;
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9005,
+            Command: "spawnasteroid"));
+
+        ServerMessage spawnResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9005,
+            NetworkTimeout);
+        Assert.True(spawnResult.Accepted, spawnResult.Message);
+
+        ServerMessage spawned = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
+            NetworkTimeout);
+        EntityTransformState asteroid = Assert.Single(
+            spawned.Entities!.Where(entity => entity.PrototypeId == "asteroid_small"));
+        Assert.NotEqual(controlledEntityId, asteroid.EntityId);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9006,
+            Command: "arena_reset"));
+
+        ServerMessage resetResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9006,
+            NetworkTimeout);
+        Assert.True(resetResult.Accepted, resetResult.Message);
+        Assert.Contains("Удалено", resetResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage removed = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.RemovedEntityIds?.Contains(asteroid.EntityId) == true,
+            NetworkTimeout);
+        Assert.Contains(asteroid.EntityId, removed.RemovedEntityIds!);
+    }
+
+    [Fact]
     public async Task DeveloperSpawnShip_CanBeReplicatedAndRemovedByArenaReset()
     {
         using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
