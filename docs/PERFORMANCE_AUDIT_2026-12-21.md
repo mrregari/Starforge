@@ -61,3 +61,17 @@ The broadphase is still worst-case quadratic when many bodies have overlapping X
 ## Current conclusion
 
 The main avoidable scaling problem found in code review is all-pairs dynamic broadphase enumeration. PR #169 replaces the sparse-scene all-pairs scan with sweep-and-prune and removes one redundant narrowphase pass for stable discrete contacts. Code/test CI and all four release package builds passed (469/469); runtime timing improvement remains unmeasured pending an in-game/server benchmark.
+
+
+## Runtime tick telemetry prepared in PR #170
+
+The server tick loop now measures the synchronous `TcpGameServer.Update` call for each fixed simulation step. A rolling window of 300 samples (nominally five seconds at 60 Hz) reports:
+
+- p50, p95, p99 and maximum Update duration in milliseconds;
+- number of samples exceeding the 16.67 ms 60 Hz tick budget;
+- average managed bytes allocated on the server tick thread per Update;
+- connected client count and active/loaded sector counts.
+
+Sampling uses preallocated buffers and does not create per-tick arrays or LINQ pipelines. Sorting and console output happen once per completed window. Unit tests cover percentile selection, budget counting, allocation averages, partial-window behavior and reset between windows.
+
+This is runtime observability, not an FPS benchmark. The measurement covers the synchronous server Update call on its tick thread; it does not include OS sleep, GPU/client rendering, or allocations on background networking tasks. Real results still need to be collected by launching the server with active players and inspecting its `[perf]` log lines.

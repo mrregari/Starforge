@@ -9,6 +9,7 @@ using GameShared.World;
 using Starforge.Server.Networking;
 using Starforge.Server.Security;
 using Starforge.Server.World;
+using Starforge.Server.Diagnostics;
 using Starforge.Server.Debugging;
 
 var content = ContentLoader.Load();
@@ -182,14 +183,32 @@ Console.CancelKeyPress += (_, e) =>
 Console.WriteLine("Сервер запущен. Остановка: Ctrl+C" +
     (parentControlEnabled ? " или команда управляющего процесса." : string.Empty));
 
+var tickProfiler = new ServerTickProfiler(report =>
+{
+    Console.WriteLine(string.Create(
+        System.Globalization.CultureInfo.InvariantCulture,
+        $"[perf] ticks={report.FirstTick}-{report.LastTick} clients={report.ConnectedClients} sectors={report.ActiveSectors}/{report.LoadedSectors} update_ms p50/p95/p99/max={report.P50Milliseconds:F2}/{report.P95Milliseconds:F2}/{report.P99Milliseconds:F2}/{report.MaximumMilliseconds:F2} over_16.67ms={report.OverBudgetTicks}/{report.SampleCount} alloc_avg={report.AverageAllocatedBytesPerTick / 1024d:F1} KiB/tick"));
+});
+
 while (!shutdown.IsCancellationRequested)
 {
     double now = sw.Elapsed.TotalSeconds;
     loop.Advance(now - last, step =>
     {
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        long startedAt = Stopwatch.GetTimestamp();
+
         networkServer.Update((float)step);
-        if (loop.Tick % 60 == 0)
-            Console.WriteLine($"server tick {loop.Tick}");
+
+        long elapsedTicks = Stopwatch.GetTimestamp() - startedAt;
+        long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        tickProfiler.Record(
+            elapsedTicks,
+            allocatedBytes,
+            loop.Tick + 1,
+            networkServer.ConnectedClientCount,
+            networkServer.ActiveSectorRuntimeCount,
+            networkServer.LoadedSectorRuntimeCount);
     });
     last = now;
     Thread.Sleep(1);
