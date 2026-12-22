@@ -1185,7 +1185,8 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.ChatMessage)
             {
-                _pendingChatRequests.Remove(message.RequestId);
+                if (message.SenderPlayerId == _networkClient.PlayerId)
+                    _pendingChatRequests.Remove(message.RequestId);
                 AppendChatLine(
                     message.SentAtUtc ?? DateTimeOffset.UtcNow,
                     string.IsNullOrWhiteSpace(message.SenderName) ? "UNKNOWN" : message.SenderName,
