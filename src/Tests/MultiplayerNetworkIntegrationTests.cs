@@ -31,6 +31,72 @@ public sealed class MultiplayerNetworkIntegrationTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task SectorChat_BroadcastsMessagesBetweenEightAuthenticatedPlayers()
+    {
+        await using RunningServer server = RunningServer.Start();
+        var peers = new List<TestPeer>(8);
+        try
+        {
+            for (int index = 0; index < 8; index++)
+            {
+                string userName = $"chat_pilot_{index + 1:00}";
+                TestPeer peer = await TestPeer.ConnectAsync(server, userName: userName);
+                peers.Add(peer);
+                _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+            }
+
+            Assert.Equal(8, server.ConnectedClientCount);
+
+            const long firstRequestId = 9400;
+            for (int index = 0; index < peers.Count; index++)
+            {
+                await peers[index].SendAsync(new ClientChatMessage(
+                    NetworkMessageTypes.ChatMessage,
+                    RequestId: firstRequestId + index,
+                    Text: $"Hello from pilot {index + 1}!"));
+            }
+
+            // Каждый из восьми клиентов должен получить все восемь независимых сообщений,
+            // включая собственное серверное echo с аутентифицированным именем отправителя.
+            long[] expectedRequestIds = Enumerable.Range(0, 8)
+                .Select(index => firstRequestId + index)
+                .Order()
+                .ToArray();
+
+            foreach (TestPeer peer in peers)
+            {
+                var received = new List<ServerMessage>(8);
+                for (int messageIndex = 0; messageIndex < 8; messageIndex++)
+                {
+                    ServerMessage chat = await peer.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.ChatMessage
+                            && message.RequestId >= firstRequestId
+                            && message.RequestId < firstRequestId + 8,
+                        NetworkTimeout);
+                    received.Add(chat);
+                }
+
+                Assert.Equal(expectedRequestIds, received.Select(message => message.RequestId).Order().ToArray());
+                foreach (ServerMessage chat in received)
+                {
+                    int senderIndex = checked((int)(chat.RequestId - firstRequestId));
+                    Assert.True(chat.Accepted);
+                    Assert.Equal($"chat_pilot_{senderIndex + 1:00}", chat.SenderName);
+                    Assert.Equal($"Hello from pilot {senderIndex + 1}!", chat.Message);
+                    Assert.NotNull(chat.SentAtUtc);
+                    Assert.InRange(chat.SentAtUtc!.Value, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddSeconds(1));
+                }
+            }
+        }
+        finally
+        {
+            foreach (TestPeer peer in peers)
+                await peer.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task DeveloperCommand_IsExecutedForPlayerInServerAllowList()
     {
         using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -1617,9 +1683,17 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         public ServerHandshakeResponse Handshake { get; }
 
-        public static async Task<TestPeer> ConnectAsync(RunningServer server, ECDsa? identityKey = null)
+        public static async Task<TestPeer> ConnectAsync(
+            RunningServer server,
+            ECDsa? identityKey = null,
+            string? userName = null)
         {
-            TestPeer peer = await OpenAsync(server, NetworkProtocol.Version, server.Content.Hash, identityKey);
+            TestPeer peer = await OpenAsync(
+                server,
+                NetworkProtocol.Version,
+                server.Content.Hash,
+                identityKey,
+                userName: userName);
             Assert.True(peer.Handshake.Accepted, peer.Handshake.Message);
             Assert.NotEqual(Guid.Empty, peer.Handshake.PlayerId);
             return peer;
