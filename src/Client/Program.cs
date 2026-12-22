@@ -1059,8 +1059,7 @@ static unsafe void Run(string[] args)
         }
 
         bool developerConsoleOpen = ShipBuilderUi.DeveloperConsoleVisible;
-        bool uiWantsMouse = isLoginMenu || developerConsoleOpen
-            || (scene.Mode == ClientGameMode.Builder && ImGui.GetIO().WantCaptureMouse);
+        bool uiWantsMouse = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse;
         bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         // В полёте скрываем системную стрелку, но оставляем абсолютную позицию мыши.
