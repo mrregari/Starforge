@@ -53,7 +53,7 @@ public sealed class DeveloperCommandRegistryTests
 
         Assert.True(registry.TryExecute("help", CreateContext(), out string response));
 
-        Assert.Contains("help, status, physics, arena, spawnship, arena_reset", response);
+        Assert.Contains("help, status, physics, arena, spawnship, spawnasteroid, arena_reset", response);
         Assert.Contains("Home Sector", response, StringComparison.OrdinalIgnoreCase);
     }
 
