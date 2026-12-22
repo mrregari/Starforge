@@ -14,8 +14,8 @@ namespace Starforge.Client;
 public static class ShipBuilderUi
 {
     private static readonly ImInputString ChatDraft = new(1024, ""u8);
-    private static readonly byte[] ChatInputLabel = "MESSAGE\0"u8.ToArray();
-    private static readonly byte[] ChatInputHint = "Write a sector message...\0"u8.ToArray();
+    private static readonly byte[] ChatInputLabel = "СООБЩЕНИЕ\0"u8.ToArray();
+    private static readonly byte[] ChatInputHint = "Напишите сообщение...\0"u8.ToArray();
 
     public static bool DeveloperConsoleVisible { get; private set; }
 
@@ -379,7 +379,7 @@ public static class ShipBuilderUi
         float x = scene.Mode == ClientGameMode.Builder ? 278f : 16f;
         ImGui.SetNextWindowPos(new float2(x, Math.Max(16, viewportHeight - 250)), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(430, 226), ImGuiCond.FirstUseEver);
-        if (ImGui.Begin("STARFORGE / SECTOR CHAT"u8))
+        if (ImGui.Begin("STARFORGE / ЧАТ СЕКТОРА"u8))
         {
             ImGui.Text("Сообщения видны всем игрокам этого сектора.");
             ImGui.Separator();
