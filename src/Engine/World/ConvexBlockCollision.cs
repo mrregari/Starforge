@@ -768,6 +768,89 @@ public static class ConvexBlockCollision
     /// around their own world-space pivots during the same fixed step. Conservative
     /// advancement uses a relative separating-plane bound for every vertex pair.
     /// </summary>
+    private static float GetSafeSeparationAdvance(
+        ConvexBlockShape shape,
+        BlockInstanceGeometry geometry,
+        Vector3 rotationPivot,
+        Vector3 linearDisplacement,
+        Vector3 angularDisplacement,
+        Vector3 separatingNormal,
+        float obstaclePlane,
+        float tolerance)
+    {
+        float angularSpeedSquared = angularDisplacement.LengthSquared();
+        float angularSpeed = MathF.Sqrt(angularSpeedSquared);
+        Vector3 angularAxis = angularSpeed > 1e-8f
+            ? angularDisplacement / angularSpeed
+            : Vector3.Zero;
+
+        float earliestAdvance = float.PositiveInfinity;
+        for (int index = 0; index < shape.Vertices.Count; index++)
+        {
+            Vector3 point = shape.GetStructurePoint(geometry, index);
+            float gap = Vector3.Dot(point, separatingNormal) - obstaclePlane;
+            float clearance = gap - tolerance;
+            Vector3 offset = point - rotationPivot;
+
+            Vector3 velocity = linearDisplacement
+                + Vector3.Cross(angularDisplacement, offset);
+            float normalVelocity = Vector3.Dot(velocity, separatingNormal);
+
+            float normalAccelerationBound = 0f;
+            if (angularSpeedSquared > 1e-12f)
+            {
+                // For a fixed world-space normal, the rotating vertex projection is a sinusoid.
+                // Its amplitude is the projection of the vertex's offset perpendicular to the
+                // rotation axis; omega^2 * amplitude bounds its second derivative for all t.
+                Vector3 perpendicular = offset
+                    - angularAxis * Vector3.Dot(offset, angularAxis);
+                Vector3 tangent = Vector3.Cross(angularAxis, perpendicular);
+                float cosineProjection = Vector3.Dot(perpendicular, separatingNormal);
+                float sineProjection = Vector3.Dot(tangent, separatingNormal);
+                float projectionAmplitude = MathF.Sqrt(
+                    cosineProjection * cosineProjection + sineProjection * sineProjection);
+                normalAccelerationBound = angularSpeedSquared * projectionAmplitude;
+            }
+
+            float candidateAdvance;
+            if (normalAccelerationBound <= 1e-12f)
+            {
+                // No angular acceleration can close this plane. A non-negative normal velocity
+                // means this vertex cannot become the first point of contact on this axis.
+                if (normalVelocity >= -1e-8f)
+                    continue;
+
+                candidateAdvance = clearance <= 0f
+                    ? 0f
+                    : clearance / -normalVelocity;
+            }
+            else
+            {
+                if (clearance <= 0f && normalVelocity < -1e-8f)
+                {
+                    candidateAdvance = 0f;
+                }
+                else
+                {
+                    float discriminant = normalVelocity * normalVelocity
+                        + 2f * normalAccelerationBound * clearance;
+                    if (!float.IsFinite(discriminant) || discriminant < 0f)
+                        continue;
+
+                    candidateAdvance = (
+                        normalVelocity + MathF.Sqrt(discriminant))
+                        / normalAccelerationBound;
+                    if (candidateAdvance < 0f || !float.IsFinite(candidateAdvance))
+                        continue;
+                }
+            }
+
+            earliestAdvance = MathF.Min(earliestAdvance, candidateAdvance);
+        }
+
+        return earliestAdvance;
+    }
+
     private static float GetSafePairSeparationAdvance(
         ConvexBlockShape shapeA,
         BlockInstanceGeometry geometryA,
