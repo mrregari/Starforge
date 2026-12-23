@@ -708,7 +708,7 @@ public static class ConvexBlockCollision
             // Build SAT axes once for this pair of current poses and reuse them
             // for both overlap and maximum-separation queries.
             BuildCollisionAxes(shapeA, currentGeometryA, shapeB, currentGeometryB, workspace);
-            if (geometryA.Overlaps(geometryB, 0f)
+            if (currentGeometryA.Overlaps(currentGeometryB, 0f)
                 && TryGetOverlapOnAxes(
                     shapeA, currentGeometryA, shapeB, currentGeometryB, workspace.Axes,
                     out normal, out _, 0f))
