@@ -473,12 +473,32 @@ public static class ConvexBlockCollision
         out float timeOfImpact,
         out Vector3 normal,
         float tolerance = 1e-4f,
+        int maximumIterations = 128) =>
+        TrySweepRotational(
+            shapeA, geometryA, rotationPivot, linearDisplacement, angularDisplacement,
+            shapeB, geometryB, new Workspace(), out timeOfImpact, out normal,
+            tolerance, maximumIterations);
+
+    /// <summary>Rotational sweep with reusable SAT scratch buffers.</summary>
+    public static bool TrySweepRotational(
+        ConvexBlockShape shapeA,
+        BlockInstanceGeometry geometryA,
+        Vector3 rotationPivot,
+        Vector3 linearDisplacement,
+        Vector3 angularDisplacement,
+        ConvexBlockShape shapeB,
+        BlockInstanceGeometry geometryB,
+        Workspace workspace,
+        out float timeOfImpact,
+        out Vector3 normal,
+        float tolerance = 1e-4f,
         int maximumIterations = 128)
     {
         timeOfImpact = 0f;
         normal = Vector3.Zero;
         ArgumentNullException.ThrowIfNull(shapeA);
         ArgumentNullException.ThrowIfNull(shapeB);
+        ArgumentNullException.ThrowIfNull(workspace);
 
         float linearSpeed = linearDisplacement.Length();
         float angularSpeed = angularDisplacement.Length();
@@ -490,52 +510,50 @@ public static class ConvexBlockCollision
             || maximumIterations is < 1 or > 512)
             return false;
 
-        // Preserve the established linear-only fast path. TrySweep performs its own initial
-        // overlap test, so checking it here as well would run SAT twice for zero rotation.
+        // Preserve the linear-only fast path.
         if (angularSpeed <= 1e-8f)
             return TrySweep(
                 shapeA, geometryA, linearDisplacement, shapeB, geometryB,
-                out timeOfImpact, out normal, tolerance);
+                workspace, out timeOfImpact, out normal, tolerance);
 
         float radius = GetMaximumRadius(shapeA, geometryA, rotationPivot);
         float rotationalTravelBound = angularSpeed * radius;
         if (!float.IsFinite(radius) || !float.IsFinite(rotationalTravelBound))
             return false;
 
-        // A sub-millimetre angular arc is below the collision skin. Preserve the existing
-        // linear sweep fast path until rotation can move any vertex by a meaningful amount.
         if (rotationalTravelBound <= MinimumRotationalSweepTravel)
             return TrySweep(
                 shapeA, geometryA, linearDisplacement, shapeB, geometryB,
-                out timeOfImpact, out normal, tolerance);
+                workspace, out timeOfImpact, out normal, tolerance);
 
         if (TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
-                out normal, out _, tolerance: 0f))
+                workspace, out normal, out _, tolerance: 0f))
             return true;
 
-        // Reject values whose combined surface-speed bound would overflow. The actual
-        // advancement below uses the tighter normal-projection bound for each vertex.
         if (!float.IsFinite(linearSpeed + rotationalTravelBound))
             return false;
 
         float time = 0f;
         Vector3 currentNormal = Vector3.Zero;
-
         for (int iteration = 0; iteration < maximumIterations; iteration++)
         {
             BlockInstanceGeometry currentGeometry = RotateGeometryAroundPivot(
                 geometryA, rotationPivot, linearDisplacement, angularDisplacement, time);
 
-            if (TryGetOverlap(shapeA, currentGeometry, shapeB, geometryB,
-                    out normal, out _, tolerance: 0f))
+            // The same axes serve the overlap and separating-plane tests for this pose.
+            BuildCollisionAxes(shapeA, currentGeometry, shapeB, geometryB, workspace);
+            if (currentGeometry.Overlaps(geometryB, 0f)
+                && TryGetOverlapOnAxes(
+                    shapeA, currentGeometry, shapeB, geometryB, workspace.Axes,
+                    out normal, out _, 0f))
             {
                 timeOfImpact = time;
                 return true;
             }
 
-            GetMaximumSeparatingGap(
+            GetMaximumSeparatingGapOnAxes(
                 shapeA, currentGeometry, shapeB, geometryB,
-                out float separation, out currentNormal);
+                workspace.Axes, out _, out currentNormal);
 
             float remaining = 1f - time;
             if (remaining <= 1e-7f)
@@ -554,10 +572,6 @@ public static class ConvexBlockCollision
                 obstaclePlane,
                 tolerance);
 
-            // The current separating plane cannot close during the remaining interval, so
-            // the convex shapes cannot touch. This also handles rotation parallel to a floor:
-            // a global angular-speed bound would otherwise advance very slowly despite a
-            // constant vertical gap.
             if (!float.IsFinite(safeAdvance) || safeAdvance > remaining)
                 return false;
 
@@ -568,13 +582,9 @@ public static class ConvexBlockCollision
                 return true;
             }
 
-            // Each vertex gets its own normal-projection motion bound; the minimum root across
-            // vertices is a conservative lower bound on when this separating plane can close.
             time += safeAdvance * 0.8f;
         }
 
-        // Fail closed on pathological angular velocities / very thin obstacles.
-        // A small false-positive is safer than an undetected high-speed rotational tunnel.
         normal = currentNormal;
         timeOfImpact = Math.Clamp(time, 0f, 1f);
         return currentNormal != Vector3.Zero;
