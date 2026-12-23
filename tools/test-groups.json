@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "name": "ECS и runtime",
+      "classes": [
+        "EntityRuntimeTests"
+      ]
+    },
+    {
+      "name": "Идентификация игроков",
+      "classes": [
+        "PlayerIdentityRegistryTests",
+        "PlayerProfileStoreTests",
+        "PlayerAccountRegistryTests"
+      ]
+    },
+    {
+      "name": "Ключи и криптография",
+      "classes": [
+        "PlayerKeyPairStoreTests",
+        "AesGcmRecordStreamTests"
+      ]
+    },
+    {
+      "name": "TLS и сертификаты",
+      "classes": [
+        "CertificatePinTests",
+        "ServerCertificatePinStoreTests",
+        "TlsServerCertificateStoreTests",
+        "AcmeHttpChallengeServerTests"
+      ]
+    },
+    {
+      "name": "Сетевое framing",
+      "classes": [
+        "BoundedLineReaderTests"
+      ]
+    },
+    {
+      "name": "Секторный чат",
+      "classes": [
+        "ChatProtocolTests"
+      ]
+    },
+    {
+      "name": "Доступ и пароли сервера",
+      "classes": [
+        "ServerAccessPasswordServiceTests",
+        "ServerSecretStoreTests"
+      ]
+    },
+    {
+      "name": "Серверные инструменты",
+      "classes": [
+        "DeveloperCommandRegistryTests",
+        "DeveloperSpawnPersistenceTests"
+      ]
+    },
+    {
+      "name": "Galaxy и реестр секторов",
+      "classes": [
+        "GalaxyRegistryTests",
+        "SectorManagerTests"
+      ]
+    },
+    {
+      "name": "Жизненный цикл секторов",
+      "classes": [
+        "SectorRuntimeTests"
+      ]
+    },
+    {
+      "name": "Переходы между секторами",
+      "classes": [
+        "SectorTransitionTests",
+        "HomeSectorReturnTests"
+      ]
+    },
+    {
+      "name": "Сохранение секторов",
+      "classes": [
+        "SectorPersistenceTests"
+      ]
+    },
+    {
+      "name": "Геометрия мира блоков",
+      "classes": [
+        "SpatialBlockWorldTests",
+        "BlockStructureSpatialTests"
+      ]
+    },
+    {
+      "name": "Размещение блоков",
+      "classes": [
+        "SpatialBlockPlacementBuilderTests"
+      ]
+    },
+    {
+      "name": "Редактор строительства",
+      "classes": [
+        "BuilderEditorTests"
+      ]
+    },
+    {
+      "name": "Gizmo и манипуляторы",
+      "classes": [
+        "ShipBuilderGizmoMathTests"
+      ]
+    },
+    {
+      "name": "Комнаты строительства",
+      "classes": [
+        "BuilderRoomPersistenceTests"
+      ]
+    },
+    {
+      "name": "Формы и размеры блоков",
+      "classes": [
+        "BlockSizeFoundationTests",
+        "BlockShapeFoundationTests"
+      ]
+    },
+    {
+      "name": "Структура и разрушение блоков",
+      "classes": [
+        "BlockStructureFractureTests"
+      ]
+    },
+    {
+      "name": "Адаптивные воксели",
+      "classes": [
+        "AdaptiveVoxelFractureTests"
+      ]
+    },
+    {
+      "name": "Сетка и mesh вокселей",
+      "classes": [
+        "AdaptiveVoxelMeshTests",
+        "ConvexBlockMeshBuilderTests"
+      ]
+    },
+    {
+      "name": "Ввод корабля",
+      "classes": [
+        "ShipInputTests",
+        "ShipCursorSteeringTests"
+      ]
+    },
+    {
+      "name": "Прицеливание и управление",
+      "classes": [
+        "ShipAimControllerTests",
+        "ShipAimFlightIntegrationTests"
+      ]
+    },
+    {
+      "name": "Полёт и тяга",
+      "classes": [
+        "StarterShipFlightTests",
+        "ShipPropulsionTests"
+      ]
+    },
+    {
+      "name": "Маневрирование и инерция",
+      "classes": [
+        "ShipActuatorAllocationTests",
+        "ShipManeuveringProfileTests",
+        "StructureInertiaTensorTests"
+      ]
+    },
+    {
+      "name": "Камера",
+      "classes": [
+        "FollowCameraTests"
+      ]
+    },
+    {
+      "name": "Статические столкновения",
+      "classes": [
+        "StaticArenaCollisionTests",
+        "DebugTestArenaTests"
+      ]
+    },
+    {
+      "name": "Динамические столкновения и solver",
+      "classes": [
+        "DynamicShipCollisionTests",
+        "ConvexContactManifoldTests"
+      ]
+    },
+    {
+      "name": "Диагностика физики",
+      "classes": [
+        "ServerTickProfilerTests",
+        "ServerDynamicCollisionMetricsTests"
+      ]
+    },
+    {
+      "name": "Астероиды, cargo и multiplayer",
+      "classes": [
+        "AsteroidCargoComponentTests",
+        "MultiplayerNetworkIntegrationTests",
+        "RemoteShipGeometrySynchronizerTests",
+        "CombatHudTests"
+      ]
+    }
+  ]
+}
