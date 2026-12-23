@@ -280,6 +280,14 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains("Добыто 25 ед.", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Трюм: 25/500", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        ServerMessage firstCargo = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.ShipCargoSnapshot,
+            NetworkTimeout);
+        Assert.NotNull(firstCargo.Cargo);
+        Assert.True(firstCargo.Cargo!.IsValid);
+        Assert.Equal(25, Assert.Single(firstCargo.Cargo.Resources).Amount);
+        Assert.Equal("iron_ore", firstCargo.Cargo.Resources[0].ResourceId);
+
         await peer.SendAsync(new ClientAsteroidMiningCommand(
             NetworkMessageTypes.MineAsteroid,
             RequestId: 9303,
@@ -289,6 +297,13 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(secondMiningResult.Accepted, secondMiningResult.Message);
         Assert.Contains("Трюм: 50/500", secondMiningResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage secondCargo = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.ShipCargoSnapshot,
+            NetworkTimeout);
+        Assert.NotNull(secondCargo.Cargo);
+        Assert.True(secondCargo.Cargo!.IsValid);
+        Assert.Equal(50, Assert.Single(secondCargo.Cargo.Resources).Amount);
     }
 
     [Fact]
