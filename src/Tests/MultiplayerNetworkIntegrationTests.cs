@@ -237,7 +237,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         await using RunningServer server = RunningServer.Start(
             developerKey: developerKey,
-            withWeaponModule: true);
+            withMiningModule: true);
         await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
 
         _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
@@ -314,10 +314,12 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
-    public async Task AsteroidMining_IsRejectedWhenShipHasNoWeaponModule()
+    public async Task AsteroidMining_IsRejectedWhenShipHasNoMiningModule()
     {
         using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using RunningServer server = RunningServer.Start(
+            developerKey: developerKey,
+            withWeaponModule: true);
         await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
 
         _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
@@ -334,7 +336,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
 
         Assert.False(result.Accepted);
-        Assert.Contains("нет лазерного модуля", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("нет добывающего лазерного модуля", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -1662,7 +1664,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule)
+        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule, bool withMiningModule)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -1688,7 +1690,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule),
+                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule, withMiningModule),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 _accountRegistry,
@@ -1718,8 +1720,9 @@ public sealed class MultiplayerNetworkIntegrationTests
             string? persistenceDirectory = null,
             bool withPropulsionModules = false,
             ECDsa? developerKey = null,
-            bool withWeaponModule = false) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule);
+            bool withWeaponModule = false,
+            bool withMiningModule = false) =>
+            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule, withMiningModule);
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
         {
@@ -1785,7 +1788,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules, bool withWeaponModule)
+        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules, bool withWeaponModule, bool withMiningModule)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
@@ -1795,6 +1798,12 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z + 1, "block_weapon"))
             {
                 throw new InvalidOperationException("Не удалось установить тестовое оружие.");
+            }
+
+            if (withMiningModule
+                && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z - 1, "block_mining_laser"))
+            {
+                throw new InvalidOperationException("Не удалось установить тестовый добывающий лазер.");
             }
 
             if (withPropulsionModules)

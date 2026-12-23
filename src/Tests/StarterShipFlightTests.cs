@@ -16,6 +16,17 @@ public sealed class StarterShipFlightTests
         BlockStructure structure = StarterShipFactory.Create(content.Blocks);
 
         Assert.True(structure.SpatialBlocks.Count > 1);
+        ushort miningLaserId = content.Blocks.Get("block_mining_laser").Id;
+        int miningLaserCount = 0;
+        for (int z = 0; z < structure.Grid.SizeZ; z++)
+        for (int y = 0; y < structure.Grid.SizeY; y++)
+        for (int x = 0; x < structure.Grid.SizeX; x++)
+        {
+            if (structure.Grid.GetBlock(x, y, z).Id == miningLaserId)
+                miningLaserCount++;
+        }
+        Assert.Equal(4, miningLaserCount);
+        Assert.Contains(content.Blocks.Buildable, block => block.Id == miningLaserId);
         Assert.Equal(0, structure.Stats.DisconnectedCount);
         Assert.All(structure.EnumerateSpatialBlocks(), block =>
         {
