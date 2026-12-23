@@ -180,7 +180,8 @@ public static class ConvexBlockCollision
             return false;
         Span<Vector3> buffer = stackalloc Vector3[8];
         if (!TryGetContactManifold(shapeA, geometryA, shapeB, geometryB,
-                new Workspace(), buffer[..maximumContactPoints], out int count, tolerance))
+                new Workspace(), buffer[..maximumContactPoints],
+                out normal, out penetration, out int count, tolerance))
             return false;
         contactPoints = buffer[..count].ToArray();
         return true;
@@ -191,16 +192,19 @@ public static class ConvexBlockCollision
         ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
         ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
         Workspace workspace, Span<Vector3> contactPointBuffer,
-        out int contactPointCount, float tolerance = 1e-4f)
+        out Vector3 normal, out float penetration, out int contactPointCount,
+        float tolerance = 1e-4f)
     {
         ArgumentNullException.ThrowIfNull(shapeA);
         ArgumentNullException.ThrowIfNull(shapeB);
         ArgumentNullException.ThrowIfNull(workspace);
+        normal = Vector3.Zero;
+        penetration = 0f;
         contactPointCount = 0;
         if (contactPointBuffer.Length is < 1 or > 8
             || !float.IsFinite(tolerance) || tolerance < 0f
             || !TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
-                workspace, out Vector3 normal, out float penetration))
+                workspace, out normal, out penetration))
             return false;
 
         ConvexShapeFace? referenceFaceA = null;
