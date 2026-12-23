@@ -12,15 +12,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.404
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.x'
 
@@ -51,7 +51,7 @@ jobs:
 
       - name: Upload individual test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Starforge-TestResults
           path: TestResults/
@@ -72,10 +72,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.404
 
@@ -83,7 +83,7 @@ jobs:
         run: dotnet publish src/Client/Client.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained true -p:PublishReadyToRun=false -o artifacts/Starforge-Client-${{ matrix.rid }}
 
       - name: Upload demo client
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Starforge-Client-${{ matrix.rid }}
           path: artifacts/Starforge-Client-${{ matrix.rid }}/
