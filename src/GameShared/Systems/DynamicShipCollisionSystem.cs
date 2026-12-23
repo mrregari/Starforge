@@ -671,6 +671,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     second.StartPosition,
                     secondDisplacement,
                     second.AngularDisplacement,
+                    _narrowphaseWorkspace,
                     out float timeOfImpact,
                     out Vector3 normal,
                     out BlockInstanceGeometry firstImpactGeometry,
