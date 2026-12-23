@@ -9,10 +9,10 @@ public sealed class DeveloperCommandRegistryTests
 {
     private static DeveloperCommandContext CreateContext(bool isHomeSector = true) =>
         new(
-            Guid.Parse("3f4dbb8c-82e4-4f4e-a9a8-0936a1286210"),
+            Guid.Parse("3f4dbb8c-82e4-4f4e-a9a8-0936a1286210"u8),
             IsBuilderMode: true,
             IsHomeSector: isHomeSector,
-            SectorId: new SectorId(Guid.Parse("a60b31d5-bb27-4b9d-9e80-18edbe75af80")),
+            SectorId: new SectorId(Guid.Parse("a60b31d5-bb27-4b9d-9e80-18edbe75af80"u8)),
             ControlledEntityId: 42,
             ConnectedClients: 3,
             LoadedSectors: 5,

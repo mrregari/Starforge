@@ -1257,7 +1257,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
 
             var overflowClient = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
-            overflowClient.Client.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.4"), 0));
+            overflowClient.Client.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.4"u8), 0));
             await overflowClient.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
             using (overflowClient)
             using (var overflowTransport = new SslStream(
@@ -1933,7 +1933,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                     throw new EndOfStreamException("Сервер закрыл соединение до challenge.");
 
                 using JsonDocument firstMessage = JsonDocument.Parse(line);
-                if (firstMessage.RootElement.TryGetProperty("type", out JsonElement type)
+                if (firstMessage.RootElement.TryGetProperty("type"u8, out JsonElement type)
                     && type.GetString() == NetworkMessageTypes.AuthenticationChallenge)
                 {
                     ServerAuthenticationChallenge challenge =

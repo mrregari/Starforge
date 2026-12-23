@@ -223,7 +223,7 @@ public sealed class TcpGameClient : IDisposable
 
             using (JsonDocument firstResponse = JsonDocument.Parse(line))
             {
-                if (!firstResponse.RootElement.TryGetProperty("type", out JsonElement messageType)
+                if (!firstResponse.RootElement.TryGetProperty("type"u8, out JsonElement messageType)
                     || messageType.GetString() != NetworkMessageTypes.AuthenticationChallenge)
                 {
                     var rejected = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
