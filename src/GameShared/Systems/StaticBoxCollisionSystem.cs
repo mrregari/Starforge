@@ -25,6 +25,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     private readonly StaticCollider[] _obstacles;
     private readonly ConvexBlockShape _shipCollisionShape;
+    private readonly ConvexBlockCollision.Workspace _narrowphaseWorkspace = new();
 
     public StaticBoxCollisionSystem(IEnumerable<DebugArenaPrimitive>? geometry = null)
     {
@@ -198,7 +199,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             if (!ConvexBlockCollision.TryGetOverlap(
                     _shipCollisionShape, worldGeometry,
                     obstacle.Shape, obstacle.Geometry,
-                    out Vector3 normal, out float penetration))
+                    _narrowphaseWorkspace, out Vector3 normal, out float penetration))
                 continue;
 
             if (penetration >= minimumPenetration)
@@ -242,7 +243,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     _shipCollisionShape, worldGeometry,
                     transform.Position, displacement, angularDisplacement,
                     obstacle.Shape, obstacle.Geometry,
-                    out float timeOfImpact, out Vector3 normal))
+                    _narrowphaseWorkspace, out float timeOfImpact, out Vector3 normal))
                 continue;
 
             if (timeOfImpact >= earliestTime)
