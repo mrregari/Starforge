@@ -761,6 +761,11 @@ public sealed class TcpGameServer(
                     throw new IOException("Не удалось поставить начальные снимки в очередь отправки.");
                 }
 
+                // Если у сохранённого корабля уже есть груз, передаём его владельцу сразу после ECS snapshot.
+                ServerMessage? cargoSnapshot = CreateShipCargoSnapshot(connection);
+                if (cargoSnapshot is not null && !connection.TryQueueSend(cargoSnapshot))
+                    throw new IOException("Не удалось поставить снимок грузового отсека в очередь отправки.");
+
                 if (!_clients.TryAdd(clientId, connection))
                     throw new InvalidOperationException($"Повторный идентификатор клиента {clientId}.");
 
@@ -2147,8 +2152,12 @@ public sealed class TcpGameServer(
     {
         bool accepted;
         string message;
+        ServerMessage? cargoSnapshot;
         lock (_simulationLock)
+        {
             accepted = TryExecuteAsteroidMiningCommand(sender, command, out message);
+            cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
+        }
 
         if (accepted)
             sender.Revision++;
@@ -2159,6 +2168,10 @@ public sealed class TcpGameServer(
             accepted,
             message,
             sender.Revision), cancellationToken);
+
+        // Полное состояние, а не приращение: повтор/потеря запроса не может задвоить ресурсы в HUD.
+        if (cargoSnapshot is not null)
+            await sender.SendAsync(cargoSnapshot, cancellationToken);
     }
 
     private bool TryExecuteAsteroidMiningCommand(
@@ -3250,6 +3263,27 @@ public sealed class TcpGameServer(
             RemoteShips: remoteShips,
             ControlledSectorId: controlledSectorId,
             ControlledSectorCoordinates: controlledSectorCoordinates);
+    }
+
+    /// <summary>Создаёт полное состояние трюма только для аутентифицированного владельца корабля.</summary>
+    private static ServerMessage? CreateShipCargoSnapshot(ClientConnection connection)
+    {
+        if (!connection.Entities.TryGet(connection.ControlledEntityId, out Entity? ship)
+            || ship is null
+            || !IsOwnedBy(ship, connection.PlayerId)
+            || !ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo)
+            || cargo is null)
+        {
+            return null;
+        }
+
+        var state = new ShipCargoState(
+            ship.Id,
+            cargo.Capacity,
+            cargo.Resources
+                .Select(resource => new CargoResourceState(resource.Key, resource.Value))
+                .ToArray());
+        return new ServerMessage(NetworkMessageTypes.ShipCargoSnapshot, Cargo: state);
     }
 
     private ServerMessage? CreateEntityDelta(
