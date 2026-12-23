@@ -107,3 +107,39 @@ The server connection set changes only when an authenticated client is activated
 Likewise, `SectorRuntimeManager` now rebuilds its active-runtime array only when a player attaches, detaches, or moves between sectors. `ActiveRuntimeCount` becomes an O(1) array-length read, while the simulation iterates a `ReadOnlySpan<SectorRuntime>` without a LINQ iterator. The active set and order are still drawn from the same concurrent runtime collection; only the refresh time changes. Sector runtime tests cover empty, single-active, moved, and fully inactive states.
 
 This removes repeated connection-array copies and active-sector scans/iterator creation from the tick path. It does not establish a wall-clock or FPS gain; the next useful step remains collecting the server's real `[perf]` windows and checking the remaining actuator command-list allocations before attempting object reuse.
+
+## Follow-up optimization pass — 2026-12-23
+
+This section records the follow-up work after the 2026-12-21 baseline. It supersedes the older statements above about per-tick actuator command and collision-workspace allocations.
+
+### Actuator command workspace (PR #190, merged)
+
+- ShipStructureComponent now owns a reusable actuator command workspace for that ship.
+- The per-tick command list and per-actuator command objects are reused; capacity grows only when required.
+- Existing actuator ordering, power budgeting, brake limiting, response smoothing, and force/torque equations were preserved.
+- A warmed-up 256-tick allocation regression test passed with a budget of at most 64 managed bytes.
+
+### Dynamic collision workspace (PR #191, merged)
+
+- Each DynamicShipCollisionSystem owns its scratch collections and object pools; they are not shared across sector runtimes.
+- Broadphase/discrete-contact lists, pair dictionaries/sets, collision-body objects, contact-constraint objects, and local/world collider arrays are reused after warm-up.
+- Dynamic collider collection no longer materializes a LINQ projection and array every tick.
+- EntityManager.Query<TFirst,TSecond>(List<Entity>) provides a reusable-list path without a yield iterator.
+- A 96-body sparse-scene test passed after 32 warm-up ticks and 128 measured ticks with a <=64-byte managed-allocation budget.
+
+### Convex manifold and CCD workspace (PR #192, open)
+
+- ConvexBlockCollision.Workspace reuses SAT axes, edge-direction buffers, projected face polygons, clipping buffers, and selected vertex indices.
+- The new span-based manifold API writes contact points into caller-owned memory and returns normal, penetration, and point count. The old array-returning API remains for compatibility.
+- Dynamic contacts store up to four manifold points inline; per-contact Vector3[] allocations are removed from the dynamic solver.
+- Dynamic pair CCD, single-body rotational CCD, and static-arena overlap/sweep paths reuse one workspace owned by their sector-local system instance.
+- Static and dynamic collision systems now use the buffered ECS query path. Static query buffers are cleared after each step so they do not retain entity references between ticks.
+- Allocation regression coverage includes repeated face-face manifolds, persistent two-ship contact, rotational pair CCD, single-body rotational CCD, sparse broadphase, and static-arena entity gathering.
+
+### CI evidence and limits
+
+- PR #192 head 96bea4822c615e3e849f72c69ff6bb89f74fa4a1: .NET build succeeded with 0 warnings and 0 errors; 508/508 tests passed, 30/30 logical groups passed.
+- Demo Client Linux and Windows publish jobs passed.
+- Release Game/Server publish jobs passed for linux-x64 and win-x64.
+- PR #190 and #191 are merged. PR #192 remains open; its changes are not part of master yet.
+- These tests demonstrate reduced managed allocations in warmed-up scenarios. They do not establish an FPS, p50/p95/p99 tick-time, or throughput improvement. Those still require runtime [perf] samples from reproducible sparse, clustered, and dense scenarios.
