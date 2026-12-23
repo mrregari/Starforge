@@ -35,14 +35,46 @@ jobs:
         with:
           dotnet-version: 10.0.404
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - name: Restore
         run: dotnet restore AbyssalStarForge.slnx
 
       - name: Build
         run: dotnet build AbyssalStarForge.slnx --configuration Release --no-restore
 
-      - name: Test
-        run: dotnet test AbyssalStarForge.slnx --configuration Release --no-build
+      - name: Test (30 logical suites)
+        shell: bash
+        run: |
+          set +e
+          dotnet test AbyssalStarForge.slnx --configuration Release --no-build \\
+            --logger "trx;LogFileName=starforge-tests.trx" \\
+            --results-directory TestResults > test-output.log 2>&1
+          test_status=$?
+          if [ "$test_status" -ne 0 ]; then
+            cat test-output.log
+          fi
+          if [ -f TestResults/starforge-tests.trx ]; then
+            python tools/report-test-groups.py --trx TestResults/starforge-tests.trx
+            report_status=$?
+          else
+            echo "ERROR: TRX test report was not generated."
+            report_status=2
+          fi
+          if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+          exit "$report_status"
+
+      - name: Upload individual test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Starforge-Release-TestResults
+          path: TestResults/
+          if-no-files-found: ignore
+          retention-days: 14
 
   publish:
     name: Publish ${{ matrix.kind }} (${{ matrix.rid }})
