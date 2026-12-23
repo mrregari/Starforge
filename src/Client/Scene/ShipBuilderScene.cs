@@ -95,6 +95,7 @@ public sealed class ShipBuilderScene
     private long _worldRevision = -1;
     private long _entityRevision = -1;
     private long _controlledEntityId;
+    private ShipCargoState? _shipCargoState;
     private SectorId? _controlledSectorId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
@@ -269,6 +270,7 @@ public sealed class ShipBuilderScene
         _entityRevision = -1;
         _controlledEntityId = 0;
         _controlledSectorId = null;
+        _shipCargoState = null;
         RefreshActiveStructures();
     }
 
@@ -279,6 +281,13 @@ public sealed class ShipBuilderScene
 
     /// <summary>Текущий режим: обычный игровой мир или личная строительная комната.</summary>
     public ClientGameMode Mode { get; private set; }
+
+    /// <summary>Серверный снимок грузового отсека управляемого корабля.</summary>
+    public bool HasCargoSnapshot => _shipCargoState is not null;
+    public int CargoCapacity => _shipCargoState?.Capacity ?? ShipCargoComponent.DefaultCapacity;
+    public int CargoUsedCapacity => _shipCargoState?.Resources.Sum(resource => resource.Amount) ?? 0;
+    public IReadOnlyList<CargoResourceState> CargoResources =>
+        _shipCargoState?.Resources ?? Array.Empty<CargoResourceState>();
 
     /// <summary>Текущее и максимальное суммарное здоровье активной конструкции.</summary>
     public int HullHealth => Math.Max(0, Ship.Stats.TotalHealth);
@@ -1185,9 +1194,24 @@ public sealed class ShipBuilderScene
                 _pendingWeaponRequests.Clear();
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
+                _shipCargoState = null;
                 AppendChatLine(DateTimeOffset.UtcNow, "SERVER", $"Соединение потеряно: {message.Message}");
                 SetCombatFeedback($"СОЕДИНЕНИЕ ПОТЕРЯНО: {message.Message}", accepted: false, durationSeconds: 6f);
                 Console.WriteLine(message.Message);
+                continue;
+            }
+
+            if (message.Type == NetworkMessageTypes.ShipCargoSnapshot)
+            {
+                if (message.Cargo is null
+                    || !message.Cargo.IsValid
+                    || message.Cargo.EntityId != _controlledEntityId)
+                {
+                    Console.WriteLine("Отклонён снимок трюма: некорректное состояние или чужой корабль.");
+                    continue;
+                }
+
+                _shipCargoState = message.Cargo;
                 continue;
             }
 
@@ -1328,6 +1352,8 @@ public sealed class ShipBuilderScene
                 }
 
                 ApplyRemoteShipSnapshots(message.RemoteShips);
+                if (_controlledEntityId != message.ControlledEntityId)
+                    _shipCargoState = null;
                 _controlledEntityId = message.ControlledEntityId;
                 _controlledSectorId = controlledSectorId;
                 if (_pendingHomeReturn && controlledSectorId == GalaxyRegistry.HomeSectorId)
@@ -1358,6 +1384,8 @@ public sealed class ShipBuilderScene
                 {
                     foreach (long entityId in message.RemovedEntityIds)
                     {
+                        if (entityId == _controlledEntityId)
+                            _shipCargoState = null;
                         _networkEntities.Remove(entityId);
                         _remoteShipStates.Remove(entityId);
                         _remoteShipSnapshotRequests.Remove(entityId);
