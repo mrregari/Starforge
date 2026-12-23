@@ -147,14 +147,16 @@
       "classes": [
         "ShipInputTests",
         "ShipCursorSteeringTests",
-        "CombatHudTests"
+        "CombatHudTests",
+        "CursorPositionInputTests"
       ]
     },
     {
       "name": "Прицеливание и управление",
       "classes": [
         "ShipAimControllerTests",
-        "ShipAimFlightIntegrationTests"
+        "ShipAimFlightIntegrationTests",
+        "ShipAimControllerBehaviorTests"
       ]
     },
     {
