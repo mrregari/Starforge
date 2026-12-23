@@ -405,6 +405,57 @@ public sealed class ShipActuatorAllocationTests
         Assert.True(wrench.Force.Length() < 20f);
     }
 
+
+    [Fact]
+    public void ActuatorAllocator_ReusesCommandWorkspaceWithoutPerTickAllocations()
+    {
+        const string thruster = """
+            id: block_workspace_thruster
+            name: Тестовый двигатель
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "1"
+                  maxHealth: "20"
+              - type: shipActuator
+                properties:
+                  role: "ManeuveringThruster"
+                  maxThrust: "20"
+                  thrustDirection: "0,0,-1"
+                  responseTimeSeconds: "0"
+                  powerDraw: "1"
+            """;
+
+        Fixture fixture = CreateFixture(
+            100f,
+            [thruster],
+            ("block_workspace_thruster", 1, 0, 0),
+            ("block_workspace_thruster", 0, 1, 0),
+            ("block_workspace_thruster", 0, -1, 0),
+            ("block_workspace_thruster", 0, 0, 1),
+            ("block_workspace_thruster", 0, 0, -1),
+            ("block_workspace_thruster", 2, 0, 0));
+        ShipControlState input = new(1f, 0f, 0f, 0f);
+
+        // Прогреваем кеш геометрии, runtime-состояния и буфер команд до замера.
+        for (int tick = 0; tick < 32; tick++)
+            fixture.Component.SimulateActuators(input, Vector3.Zero, 1f / 60f, 100f);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int tick = 0; tick < 256; tick++)
+            fixture.Component.SimulateActuators(input, Vector3.Zero, 1f / 60f, 100f);
+        long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        Assert.InRange(
+            allocatedBytes,
+            0,
+            64);
+    }
+
     private static Fixture CreateFixture(
         float reactorPower,
         string[] actuatorPrototypes,
