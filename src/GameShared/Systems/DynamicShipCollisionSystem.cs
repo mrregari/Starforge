@@ -397,6 +397,11 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     {
         _entityBuffer.Clear();
         _bodyBuffer.Clear();
+
+        // Очищаем только использованный префикс пула: после уменьшения числа
+        // тел/контактов стоимость очистки не должна зависеть от исторического пика.
+        for (int index = 0; index < _bodyCursor; index++)
+            _bodyPool[index].Deactivate();
         _bodyCursor = 0;
 
         _sweptContactBuffer.Clear();
@@ -408,12 +413,9 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         _blockContactCandidateBuffer.Clear();
         _mergedContactPointBuffer.Clear();
         _positionCorrectionBuffer.Clear();
+        for (int index = 0; index < _constraintCount; index++)
+            _constraintBuffer[index].ClearReferences();
         _constraintCount = 0;
-
-        foreach (CollisionBody body in _bodyPool)
-            body.Deactivate();
-        foreach (ContactConstraintPoint constraint in _constraintBuffer)
-            constraint.ClearReferences();
     }
 
     private void RecordResolvedContact(
