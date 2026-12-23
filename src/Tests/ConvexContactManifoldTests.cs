@@ -38,6 +38,46 @@ public sealed class ConvexContactManifoldTests
     }
 
     [Fact]
+    public void ReusableWorkspaceBuildsManifoldsWithoutAllocationsAfterWarmup()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var first = new BlockInstanceGeometry(
+            Vector3.Zero, new BlockDimensions(new Vector3(2f)), Quaternion.Identity);
+        var second = new BlockInstanceGeometry(
+            new Vector3(1.5f, 0f, 0f), new BlockDimensions(new Vector3(2f)), Quaternion.Identity);
+        var workspace = new ConvexBlockCollision.Workspace();
+        Span<Vector3> points = stackalloc Vector3[4];
+
+        for (int i = 0; i < 32; i++)
+            Assert.True(ConvexBlockCollision.TryGetContactManifold(
+                box, first, box, second, workspace, points, out _));
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        bool allCallsSucceeded = true;
+        int finalCount = 0;
+        float checksum = 0f;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 128; i++)
+        {
+            bool hit = ConvexBlockCollision.TryGetContactManifold(
+                box, first, box, second, workspace, points, out finalCount);
+            allCallsSucceeded &= hit;
+            for (int pointIndex = 0; pointIndex < finalCount; pointIndex++)
+                checksum += points[pointIndex].X + points[pointIndex].Y + points[pointIndex].Z;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allCallsSucceeded);
+        Assert.Equal(4, finalCount);
+        Assert.True(float.IsFinite(checksum));
+        Assert.True(allocated <= 64,
+            $"Reusable manifold workspace allocated {allocated} managed bytes across 128 warmed-up calls.");
+    }
+
+    [Fact]
     public void CornerContactProducesFiniteBoundedPoints()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
