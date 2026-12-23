@@ -1,6 +1,7 @@
 using Starforge.Server.Networking;
+using Xunit;
 
-namespace Tests;
+namespace Starforge.Tests;
 
 public sealed class AuthenticationRateLimiterTests
 {
