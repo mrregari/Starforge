@@ -135,7 +135,7 @@ public static class ShipBuilderUi
             ImGui.Text("GRIDLESS BLOCK GEOMETRY"u8);
             ImGui.Text("PLACE ON SUPPORT FACE  |  NO FIXED CELL GRID"u8);
             bool matchSupportSize = scene.MatchSupportSize;
-            if (ImGui.Checkbox("MATCH SUPPORT SIZE", ref matchSupportSize))
+            if (ImGui.Checkbox("MATCH SUPPORT SIZE"u8, ref matchSupportSize))
                 scene.SetMatchSupportSize(matchSupportSize);
 
             if (scene.CanUseSpatialPlacement && scene.SelectedBlock.CanResize)
@@ -144,15 +144,15 @@ public static class ShipBuilderUi
                 float sizeX = dimensions.X;
                 float sizeY = dimensions.Y;
                 float sizeZ = dimensions.Z;
-                bool dimensionsChanged = ImGui.InputFloat("SIZE X (m)", ref sizeX)
-                    | ImGui.InputFloat("SIZE Y (m)", ref sizeY)
-                    | ImGui.InputFloat("SIZE Z (m)", ref sizeZ);
+                bool dimensionsChanged = ImGui.InputFloat("SIZE X (m)"u8, ref sizeX)
+                    | ImGui.InputFloat("SIZE Y (m)"u8, ref sizeY)
+                    | ImGui.InputFloat("SIZE Z (m)"u8, ref sizeZ);
                 if (dimensionsChanged)
                     scene.TrySetSpatialPlacementDimensions(new Vector3(sizeX, sizeY, sizeZ));
             }
             else
             {
-                ImGui.Text("BLOCK SIZE  1 x 1 x 1 m (fixed prototype)");
+                ImGui.Text("BLOCK SIZE  1 x 1 x 1 m (fixed prototype)"u8);
             }
 
             if (scene.CanResizeSelectedSpatialBlock
@@ -164,7 +164,7 @@ public static class ShipBuilderUi
                 ImGui.Separator();
                 ImGui.Text("TRANSFORM AXIS SNAP"u8);
                 float moveSnap = scene.SpatialMoveSnap;
-                if (ImGui.InputFloat("MOVE / SIZE SNAP (m)", ref moveSnap))
+                if (ImGui.InputFloat("MOVE / SIZE SNAP (m)"u8, ref moveSnap))
                     scene.SetSpatialMoveSnap(moveSnap);
                 ImGui.Text("MOVE  RED / GREEN / BLUE"u8);
                 ImGui.Text("SIZE  GOLD / MAGENTA / CYAN"u8);
@@ -238,7 +238,7 @@ public static class ShipBuilderUi
                 ImGui.Separator();
                 ImGui.Text("ROTATION SNAP"u8);
                 float rotationSnap = scene.SpatialRotationSnapDegrees;
-                if (ImGui.InputFloat("ROTATION SNAP (deg)", ref rotationSnap))
+                if (ImGui.InputFloat("ROTATION SNAP (deg)"u8, ref rotationSnap))
                     scene.SetSpatialRotationSnapDegrees(rotationSnap);
                 ImGui.Text("ARBITRARY SPATIAL ROTATION"u8);
                 ImGui.Text("GREEN GHOST = VALID  |  RED = BLOCKED"u8);
@@ -270,7 +270,7 @@ public static class ShipBuilderUi
             if (scene.DebugArenaAvailable)
             {
                 bool arenaVisible = scene.DebugArenaVisible;
-                if (ImGui.Checkbox("SHOW TEST ARENA", ref arenaVisible))
+                if (ImGui.Checkbox("SHOW TEST ARENA"u8, ref arenaVisible))
                     scene.SetDebugArenaVisible(arenaVisible);
             }
             else
@@ -279,7 +279,7 @@ public static class ShipBuilderUi
             }
 
             bool telemetryVisible = scene.DebugTelemetryVisible;
-            if (ImGui.Checkbox("SHOW PHYSICS TELEMETRY", ref telemetryVisible))
+            if (ImGui.Checkbox("SHOW PHYSICS TELEMETRY"u8, ref telemetryVisible))
                 scene.SetDebugTelemetryVisible(telemetryVisible);
         }
         ImGui.End();
@@ -298,16 +298,16 @@ public static class ShipBuilderUi
             ImGui.Text($"ROLL    {feedback.RollActivity:P0}");
             ImGui.Text($"  MAX +{limits.Roll.Positive * (180f / MathF.PI):0} / -{limits.Roll.Negative * (180f / MathF.PI):0} deg/s");
             ImGui.Separator();
-            ImGui.Text("ACTIVE ACTUATORS");
+            ImGui.Text("ACTIVE ACTUATORS"u8);
             if (feedback.ActiveActuators.Count == 0)
-                ImGui.Text("NO ENGINE OUTPUT");
+                ImGui.Text("NO ENGINE OUTPUT"u8);
             else
             {
                 foreach (ShipActuatorInfluence actuator in feedback.ActiveActuators)
                     ImGui.Text($"{actuator.Role} #{actuator.InstanceId}  {actuator.Maneuver}  {actuator.Activity:P0}");
             }
-            ImGui.Text("ACTIVE BLOCKS PULSE ORANGE ON SHIP");
-            ImGui.Text("CLIENT-SIDE ESTIMATE, NOT SERVER TELEMETRY");
+            ImGui.Text("ACTIVE BLOCKS PULSE ORANGE ON SHIP"u8);
+            ImGui.Text("CLIENT-SIDE ESTIMATE, NOT SERVER TELEMETRY"u8);
         }
         ImGui.End();
 
@@ -364,7 +364,7 @@ public static class ShipBuilderUi
             ImGui.Text($"POSITION   {position.X:0.0}, {position.Y:0.0}, {position.Z:0.0}");
             ImGui.Separator();
             ImGui.Text(scene.DebugTelemetrySource);
-            ImGui.Text("ARENA VISUALS: CLIENT-SIDE RENDER");
+            ImGui.Text("ARENA VISUALS: CLIENT-SIDE RENDER"u8);
             ImGui.Text(scene.DebugArenaServerCollisionAvailable
                 ? "OBSTACLE COLLISION: SERVER-AUTHORITATIVE"
                 : scene.DebugArenaAvailable
@@ -381,13 +381,13 @@ public static class ShipBuilderUi
         ImGui.SetNextWindowSize(new float2(430, 226), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / ЧАТ СЕКТОРА"u8))
         {
-            ImGui.Text("Сообщения видны всем игрокам этого сектора.");
+            ImGui.Text("Сообщения видны всем игрокам этого сектора."u8);
             ImGui.Separator();
 
             int firstLine = Math.Max(0, scene.ChatHistory.Count - 5);
             if (scene.ChatHistory.Count == 0)
             {
-                ImGui.Text("Пока нет сообщений. Поздоровайтесь с другими пилотами.");
+                ImGui.Text("Пока нет сообщений. Поздоровайтесь с другими пилотами."u8);
             }
             else
             {
