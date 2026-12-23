@@ -113,7 +113,7 @@ def main() -> int:
     )
 
     if failed_groups:
-        print("\\nGroups requiring attention:")
+        print("\nGroups requiring attention:")
         for name in failed_groups:
             data = stats[name]
             print(f"  - {name}: {data['passed']} passed, {data['failed']} failed, {data['other']} other")
@@ -122,12 +122,12 @@ def main() -> int:
                     print(f"      [{outcome}] {test_name}")
 
     if unmapped:
-        print(f"\\nUnmapped tests ({len(unmapped)}):")
+        print(f"\nUnmapped tests ({len(unmapped)}):")
         for test_name in unmapped:
             print(f"  [UNMAPPED] {test_name}")
 
     if empty_groups:
-        print(f"\\nEmpty groups ({len(empty_groups)}): " + ", ".join(empty_groups))
+        print(f"\nEmpty groups ({len(empty_groups)}): " + ", ".join(empty_groups))
 
     if total_failed or total_other or unmapped or empty_groups:
         return 1
