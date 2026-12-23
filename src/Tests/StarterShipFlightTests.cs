@@ -25,7 +25,7 @@ public sealed class StarterShipFlightTests
             if (structure.Grid.GetBlock(x, y, z).Id == miningLaserId)
                 miningLaserCount++;
         }
-        Assert.Equal(2, miningLaserCount);
+        Assert.Equal(4, miningLaserCount);
         Assert.Contains(content.Blocks.Buildable, block => block.Id == miningLaserId);
         Assert.Equal(0, structure.Stats.DisconnectedCount);
         Assert.All(structure.EnumerateSpatialBlocks(), block =>
