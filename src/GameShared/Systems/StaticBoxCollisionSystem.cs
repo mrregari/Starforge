@@ -26,6 +26,7 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     private readonly StaticCollider[] _obstacles;
     private readonly ConvexBlockShape _shipCollisionShape;
     private readonly ConvexBlockCollision.Workspace _narrowphaseWorkspace = new();
+    private readonly List<Entity> _entityBuffer = [];
 
     public StaticBoxCollisionSystem(IEnumerable<DebugArenaPrimitive>? geometry = null)
     {
@@ -80,8 +81,10 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         LastImpactContactNormal = Vector3.Zero;
         LastImpactContactVelocity = Vector3.Zero;
 
-        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
+        entities.Query<TransformComponent, PhysicsComponent>(_entityBuffer);
+        for (int entityIndex = 0; entityIndex < _entityBuffer.Count; entityIndex++)
         {
+            Entity entity = _entityBuffer[entityIndex];
             if (!entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? ship)
                 || ship is null)
                 continue;
@@ -176,6 +179,9 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 RemoveInwardVelocity(physics, overlap.Normal);
             }
         }
+
+        // Не удерживаем ссылки на сущности до следующего тика/выгрузки сектора.
+        _entityBuffer.Clear();
     }
 
     private bool TryFindPenetration(
