@@ -74,7 +74,20 @@ case "$command" in
     ;;
   test)
     need_dotnet
-    dotnet test "$SOLUTION" -c "$configuration"
+    test_results="$(mktemp -d)"
+    trap 'rm -rf "$test_results"' EXIT
+    set +e
+    dotnet test "$SOLUTION" -c "$configuration" \
+      --logger "trx;LogFileName=starforge-tests.trx" \
+      --results-directory "$test_results" > "$test_results/test-output.log" 2>&1
+    test_status=$?
+    if [[ "$test_status" -ne 0 ]]; then
+      cat "$test_results/test-output.log"
+    fi
+    python3 tools/report-test-groups.py --trx "$test_results/starforge-tests.trx"
+    report_status=$?
+    if [[ "$test_status" -ne 0 ]]; then exit "$test_status"; fi
+    exit "$report_status"
     ;;
   client|run)
     need_dotnet

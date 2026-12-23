@@ -26,14 +26,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.404
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
 
       - name: Restore
         run: dotnet restore AbyssalStarForge.slnx
@@ -41,8 +46,33 @@ jobs:
       - name: Build
         run: dotnet build AbyssalStarForge.slnx --configuration Release --no-restore
 
-      - name: Test
-        run: dotnet test AbyssalStarForge.slnx --configuration Release --no-build
+      - name: Test (30 logical suites)
+        shell: bash
+        run: |
+          set +e
+          dotnet test AbyssalStarForge.slnx --configuration Release --no-build --logger "trx;LogFileName=starforge-tests.trx" --results-directory TestResults > test-output.log 2>&1
+          test_status=$?
+          if [ "$test_status" -ne 0 ]; then
+            cat test-output.log
+          fi
+          if [ -f TestResults/starforge-tests.trx ]; then
+            python tools/report-test-groups.py --trx TestResults/starforge-tests.trx
+            report_status=$?
+          else
+            echo "ERROR: TRX test report was not generated."
+            report_status=2
+          fi
+          if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+          exit "$report_status"
+
+      - name: Upload individual test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Starforge-Release-TestResults
+          path: TestResults/
+          if-no-files-found: ignore
+          retention-days: 14
 
   publish:
     name: Publish ${{ matrix.kind }} (${{ matrix.rid }})
@@ -70,17 +100,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.404
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.x'
 
@@ -95,7 +125,7 @@ jobs:
         run: python .github/scripts/package_release.py --kind "${{ matrix.kind }}" --rid "${{ matrix.rid }}" --publish-dir artifacts/publish --output-dir artifacts/packages
 
       - name: Upload release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Starforge-${{ matrix.kind }}-${{ matrix.rid }}
           path: artifacts/packages/Starforge-${{ matrix.kind }}-${{ matrix.rid }}.zip
@@ -111,17 +141,17 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.x'
 
       - name: Download all platform packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: Starforge-*

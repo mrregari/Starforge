@@ -73,8 +73,17 @@ switch ($Command) {
     }
     "test" {
         Require-DotNet
-        & dotnet test $Solution -c $Argument
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $testResults = Join-Path ([System.IO.Path]::GetTempPath()) ("starforge-tests-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $testResults | Out-Null
+        $logPath = Join-Path $testResults "test-output.log"
+        & dotnet test $Solution -c $Argument --logger "trx;LogFileName=starforge-tests.trx" --results-directory $testResults *> $logPath
+        $testExit = $LASTEXITCODE
+        if ($testExit -ne 0) { Get-Content $logPath }
+        & python tools/report-test-groups.py --trx (Join-Path $testResults "starforge-tests.trx")
+        $reportExit = $LASTEXITCODE
+        Remove-Item $testResults -Recurse -Force -ErrorAction SilentlyContinue
+        if ($testExit -ne 0) { exit $testExit }
+        if ($reportExit -ne 0) { exit $reportExit }
     }
     { $_ -in "client", "run" } {
         Require-DotNet

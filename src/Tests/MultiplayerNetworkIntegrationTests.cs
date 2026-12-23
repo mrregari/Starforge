@@ -143,7 +143,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
             NetworkTimeout);
         EntityTransformState asteroid = Assert.Single(
-            spawned.Entities!.Where(entity => entity.PrototypeId == "asteroid_small"));
+            spawned.Entities!, entity => entity.PrototypeId == "asteroid_small");
         Assert.NotEqual(controlledEntityId, asteroid.EntityId);
 
         await peer.SendAsync(new ClientDeveloperCommand(
@@ -191,7 +191,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.RemoteShips?.Any(ship => ship.EntityId != controlledEntityId) == true,
             NetworkTimeout);
         long spawnedEntityId = Assert.Single(
-            spawned.Entities!.Where(entity => entity.EntityId != controlledEntityId)).EntityId;
+            spawned.Entities!, entity => entity.EntityId != controlledEntityId).EntityId;
         Assert.Contains(spawned.RemoteShips!, ship => ship.EntityId == spawnedEntityId);
 
         await peer.SendAsync(new ClientDeveloperCommand(
@@ -336,7 +336,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
             NetworkTimeout);
         RemoteShipState baselineTarget =
-            Assert.Single(joined.RemoteShips!.Where(ship => ship.EntityId == secondShipId));
+            Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
 
         await first.SendAsync(new ClientCommand(
             NetworkMessageTypes.DamageBlock,
@@ -384,7 +384,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         else
         {
             RemoteShipState updatedTarget =
-                Assert.Single(remoteDamage.RemoteShips!.Where(snapshot => snapshot.EntityId == secondShipId));
+                Assert.Single(remoteDamage.RemoteShips!, snapshot => snapshot.EntityId == secondShipId);
             bool legacyGeometryChanged =
                 !updatedTarget.Blocks.SequenceEqual(baselineTarget.Blocks);
             bool spatialGeometryChanged =
@@ -464,7 +464,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && message.RemoteShips?.Any(remote => remote.EntityId == secondShipId && remote.Blocks.Length >= 3) == true,
             NetworkTimeout);
         RemoteShipState recoveredShip = Assert.Single(
-            recoveredRemote.RemoteShips!.Where(remote => remote.EntityId == secondShipId));
+            recoveredRemote.RemoteShips!, remote => remote.EntityId == secondShipId);
         Assert.Equal(3, recoveredShip.Blocks.Length);
     }
 
