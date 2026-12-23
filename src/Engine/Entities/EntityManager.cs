@@ -82,6 +82,28 @@ public sealed class EntityManager(EntityFactory factory)
         }
     }
 
+    /// <summary>
+    /// Заполняет переиспользуемый список сущностями, содержащими оба указанных компонента.
+    /// В отличие от IEnumerable-варианта не создаёт yield-enumerator на каждом вызове.
+    /// </summary>
+    public void Query<TFirst, TSecond>(List<Entity> destination)
+        where TFirst : class, IComponent
+        where TSecond : class, IComponent
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        destination.Clear();
+
+        foreach (Entity entity in _entities.Values)
+        {
+            if (!_pendingRemovals.Contains(entity.Id)
+                && entity.HasComponent<TFirst>()
+                && entity.HasComponent<TSecond>())
+            {
+                destination.Add(entity);
+            }
+        }
+    }
+
     /// <summary>Перебирает сущности, содержащие оба указанных компонента.</summary>
     public IEnumerable<Entity> Query<TFirst, TSecond>()
         where TFirst : class, IComponent

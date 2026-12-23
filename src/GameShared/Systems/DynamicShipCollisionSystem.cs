@@ -25,6 +25,27 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     private const int ManifoldSolverIterations = 8;
     private const int MaximumManifoldPoints = 4;
 
+    // Все рабочие коллекции принадлежат одному экземпляру системы одного сектора.
+    // После прогрева они сохраняют Capacity и не создаются заново на каждом тике.
+    private readonly List<Entity> _entityBuffer = [];
+    private readonly List<CollisionBody> _bodyBuffer = [];
+    private readonly List<CollisionBody> _bodyPool = [];
+    private int _bodyCursor;
+
+    private readonly List<BodyContact> _sweptContactBuffer = [];
+    private readonly Dictionary<(long FirstId, long SecondId), CollisionContact> _initialDiscreteContactBuffer = [];
+    private readonly HashSet<(long FirstId, long SecondId)> _resolvedSweptPairBuffer = [];
+    private readonly HashSet<CollisionBody> _bodiesChangedByCcdBuffer = [];
+    private readonly List<BodyContact> _discreteContactBuffer = [];
+
+    private readonly List<BlockContactCandidate> _blockContactCandidateBuffer = [];
+    private readonly List<Vector3> _mergedContactPointBuffer = [];
+    private readonly Dictionary<CollisionBody, Vector3> _positionCorrectionBuffer = [];
+
+    // Объекты ограничений тоже переиспользуются; _constraintCount отмечает активный префикс.
+    private readonly List<ContactConstraintPoint> _constraintBuffer = [];
+    private int _constraintCount;
+
     public int LastBodyCount { get; private set; }
     public int LastBroadphasePairCount { get; private set; }
     public int LastNarrowphaseTestCount { get; private set; }
@@ -48,12 +69,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
 
         ResetDiagnostics();
+        PrepareWorkspace();
         if (deltaSeconds <= 1e-6f)
             return;
 
-        List<CollisionBody> bodies = GatherBodies(entities);
+        GatherBodies(entities);
+        List<CollisionBody> bodies = _bodyBuffer;
         LastBodyCount = bodies.Count;
-        LastCollisionShapeCount = bodies.Sum(body => body.LocalBlocks.Length);
+        for (int bodyIndex = 0; bodyIndex < bodies.Count; bodyIndex++)
+            LastCollisionShapeCount += bodies[bodyIndex].LocalBlocks.Length;
 
         // Sweep-and-prune: bodies are ordered by the minimum X of their swept
         // bounds. Once the next body's minimum is beyond this body's maximum,
@@ -67,10 +91,11 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         // Gather both CCD candidates and already-known discrete manifolds before
         // changing any body. The latter can be reused unless a CCD response moves
         // one of their members later in this step.
-        var sweptContacts = new List<BodyContact>();
-        var initialDiscreteContacts = new Dictionary<(long FirstId, long SecondId), CollisionContact>();
-        var resolvedSweptPairs = new HashSet<(long FirstId, long SecondId)>();
-        var bodiesChangedByCcd = new HashSet<CollisionBody>();
+        List<BodyContact> sweptContacts = _sweptContactBuffer;
+        Dictionary<(long FirstId, long SecondId), CollisionContact> initialDiscreteContacts =
+            _initialDiscreteContactBuffer;
+        HashSet<(long FirstId, long SecondId)> resolvedSweptPairs = _resolvedSweptPairBuffer;
+        HashSet<CollisionBody> bodiesChangedByCcd = _bodiesChangedByCcdBuffer;
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
@@ -141,7 +166,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             return comparison != 0 ? comparison : first.Entity.Id.CompareTo(second.Entity.Id);
         });
 
-        var discreteContacts = new List<BodyContact>();
+        List<BodyContact> discreteContacts = _discreteContactBuffer;
         for (int firstIndex = 0; firstIndex < bodies.Count; firstIndex++)
         {
             CollisionBody first = bodies[firstIndex];
@@ -178,6 +203,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         }
 
         SolveContactBatch(discreteContacts);
+        ReleaseFrameReferences();
     }
 
     private void SolveContactBatch(IReadOnlyList<BodyContact> contacts)
@@ -185,7 +211,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         if (contacts.Count == 0)
             return;
 
-        var constraints = new List<ContactConstraintPoint>();
+        _constraintCount = 0;
         foreach (BodyContact pair in contacts)
         {
             Vector3 firstCenterOfMass = GetWorldCenterOfMass(pair.First);
@@ -205,8 +231,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     ? -Restitution * normalSpeed
                     : 0f;
 
-                constraints.Add(new ContactConstraintPoint(
-                    pair.First, pair.Second, normal, firstArm, secondArm, restitutionTarget));
+                GetOrCreateConstraint(
+                    pair.First, pair.Second, normal, firstArm, secondArm, restitutionTarget);
             }
         }
 
@@ -215,8 +241,9 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         // constraints involving the same ship later in the same iteration.
         for (int iteration = 0; iteration < ManifoldSolverIterations; iteration++)
         {
-            foreach (ContactConstraintPoint point in constraints)
+            for (int constraintIndex = 0; constraintIndex < _constraintCount; constraintIndex++)
             {
+                ContactConstraintPoint point = _constraintBuffer[constraintIndex];
                 Vector3 relativeVelocity =
                     GetContactVelocity(point.First.Physics, point.FirstArm)
                     - GetContactVelocity(point.Second.Physics, point.SecondArm);
@@ -283,11 +310,13 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             }
         }
 
-        LastNormalImpulse += constraints.Sum(point => point.AccumulatedNormalImpulse);
+        for (int constraintIndex = 0; constraintIndex < _constraintCount; constraintIndex++)
+            LastNormalImpulse += _constraintBuffer[constraintIndex].AccumulatedNormalImpulse;
 
         // Accumulate positional correction per body and apply it once. This avoids
         // moving a middle ship repeatedly as each pair is visited.
-        var positionCorrections = new Dictionary<CollisionBody, Vector3>();
+        Dictionary<CollisionBody, Vector3> positionCorrections = _positionCorrectionBuffer;
+        positionCorrections.Clear();
         foreach (BodyContact pair in contacts)
         {
             float correctionDepth = MathF.Max(pair.Contact.Penetration - PositionSlop, 0f);
@@ -299,10 +328,12 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
             float correctionMagnitude =
                 correctionDepth * PositionCorrectionPercent / inverseMassSum;
-            AccumulateCorrection(
+            AccumulatePositionCorrection(
+                positionCorrections,
                 pair.First,
                 pair.Contact.Normal * (correctionMagnitude * inverseFirstMass));
-            AccumulateCorrection(
+            AccumulatePositionCorrection(
+                positionCorrections,
                 pair.Second,
                 -pair.Contact.Normal * (correctionMagnitude * inverseSecondMass));
         }
@@ -317,11 +348,74 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         foreach (BodyContact pair in contacts)
             RecordResolvedContact(pair.First, pair.Second, pair.Contact);
 
-        void AccumulateCorrection(CollisionBody body, Vector3 correction)
+    }
+
+    private static void AccumulatePositionCorrection(
+        Dictionary<CollisionBody, Vector3> corrections,
+        CollisionBody body,
+        Vector3 correction)
+    {
+        corrections.TryGetValue(body, out Vector3 current);
+        corrections[body] = current + correction;
+    }
+
+    private ContactConstraintPoint GetOrCreateConstraint(
+        CollisionBody first,
+        CollisionBody second,
+        Vector3 normal,
+        Vector3 firstArm,
+        Vector3 secondArm,
+        float restitutionTarget)
+    {
+        ContactConstraintPoint constraint;
+        if (_constraintCount == _constraintBuffer.Count)
         {
-            positionCorrections.TryGetValue(body, out Vector3 current);
-            positionCorrections[body] = current + correction;
+            constraint = new ContactConstraintPoint();
+            _constraintBuffer.Add(constraint);
         }
+        else
+        {
+            constraint = _constraintBuffer[_constraintCount];
+        }
+
+        constraint.Reset(first, second, normal, firstArm, secondArm, restitutionTarget);
+        _constraintCount++;
+        return constraint;
+    }
+
+    private CollisionBody GetNextBody()
+    {
+        if (_bodyCursor == _bodyPool.Count)
+            _bodyPool.Add(new CollisionBody());
+
+        return _bodyPool[_bodyCursor++];
+    }
+
+    private void PrepareWorkspace() => ReleaseFrameReferences();
+
+    private void ReleaseFrameReferences()
+    {
+        _entityBuffer.Clear();
+        _bodyBuffer.Clear();
+
+        // Очищаем только использованный префикс пула: после уменьшения числа
+        // тел/контактов стоимость очистки не должна зависеть от исторического пика.
+        for (int index = 0; index < _bodyCursor; index++)
+            _bodyPool[index].Deactivate();
+        _bodyCursor = 0;
+
+        _sweptContactBuffer.Clear();
+        _initialDiscreteContactBuffer.Clear();
+        _resolvedSweptPairBuffer.Clear();
+        _bodiesChangedByCcdBuffer.Clear();
+        _discreteContactBuffer.Clear();
+
+        _blockContactCandidateBuffer.Clear();
+        _mergedContactPointBuffer.Clear();
+        _positionCorrectionBuffer.Clear();
+        for (int index = 0; index < _constraintCount; index++)
+            _constraintBuffer[index].ClearReferences();
+        _constraintCount = 0;
     }
 
     private void RecordResolvedContact(
@@ -338,18 +432,23 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastPenetration = contact.Penetration;
     }
 
-    private List<CollisionBody> GatherBodies(EntityManager entities)
+    private void GatherBodies(EntityManager entities)
     {
-        var result = new List<CollisionBody>();
-        foreach (Entity entity in entities.Query<TransformComponent, PhysicsComponent>())
+        // EntityManager заполняет переиспользуемый список напрямую: без yield-enumerator
+        // и без промежуточного LINQ/ToArray для динамических коллайдеров.
+        entities.Query<TransformComponent, PhysicsComponent>(_entityBuffer);
+        for (int entityIndex = 0; entityIndex < _entityBuffer.Count; entityIndex++)
         {
+            Entity entity = _entityBuffer[entityIndex];
             TransformComponent transform = entity.GetComponent<TransformComponent>();
             PhysicsComponent physics = entity.GetComponent<PhysicsComponent>();
 
             float mass;
             Vector3 centerOfMass;
             StructureInertiaTensor inertia;
-            LocalBlockCollider[] localColliders;
+            LocalBlockCollider singleCollider = default;
+            IReadOnlyList<DynamicColliderShape>? dynamicColliders = null;
+            int localColliderCount;
 
             if (entity.TryGetComponent<ShipStructureComponent>(
                     out ShipStructureComponent? ship) && ship is not null)
@@ -367,12 +466,10 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     continue;
 
                 // One cached whole-ship envelope replaces the per-block collision set.
-                localColliders =
-                [
-                    new LocalBlockCollider(
-                        ConvexBlockShapeLibrary.Get(BlockShapeKind.Box),
-                        proxyGeometry)
-                ];
+                singleCollider = new LocalBlockCollider(
+                    ConvexBlockShapeLibrary.Get(BlockShapeKind.Box),
+                    proxyGeometry);
+                localColliderCount = 1;
             }
             else if (entity.TryGetComponent<DynamicColliderComponent>(
                          out DynamicColliderComponent? dynamicCollider)
@@ -381,9 +478,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 mass = dynamicCollider.Mass;
                 centerOfMass = dynamicCollider.CenterOfMass;
                 inertia = dynamicCollider.Inertia;
-                localColliders = dynamicCollider.Colliders
-                    .Select(collider => new LocalBlockCollider(collider.Shape, collider.Geometry))
-                    .ToArray();
+                dynamicColliders = dynamicCollider.Colliders;
+                localColliderCount = dynamicColliders.Count;
             }
             else
             {
@@ -391,7 +487,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 continue;
             }
 
-            if (!float.IsFinite(mass) || mass <= 1e-3f || localColliders.Length == 0)
+            if (!float.IsFinite(mass) || mass <= 1e-3f || localColliderCount == 0)
                 continue;
 
             physics.SetMass(mass);
@@ -404,23 +500,26 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 ? GetAngularDisplacement(startRotation, transform.Rotation)
                 : Vector3.Zero;
 
-            var body = new CollisionBody(
+            CollisionBody body = GetNextBody();
+            if (dynamicColliders is null)
+                body.SetSingleLocalBlock(singleCollider);
+            else
+                body.SetLocalBlocks(dynamicColliders);
+
+            body.Initialize(
                 entity,
                 transform,
                 physics,
                 mass,
                 centerOfMass,
                 inertia,
-                localColliders,
                 hasStepHistory,
                 startPosition,
                 startRotation,
                 angularDisplacement);
             body.Refresh();
-            result.Add(body);
+            _bodyBuffer.Add(body);
         }
-
-        return result;
     }
 
     private bool TryFindContact(
@@ -440,7 +539,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         out CollisionContact contact)
     {
         contact = default;
-        var candidates = new List<BlockContactCandidate>();
+        List<BlockContactCandidate> candidates = _blockContactCandidateBuffer;
+        candidates.Clear();
 
         foreach (BlockCollider firstBlock in first.Blocks)
         foreach (BlockCollider secondBlock in second.Blocks)
@@ -476,10 +576,16 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
         // A single ship-to-ship manifold must describe one dominant contact plane.
         // Keep block-pair candidates with compatible normals and merge their points.
-        BlockContactCandidate deepest = candidates
-            .OrderByDescending(candidate => candidate.Penetration)
-            .First();
-        var mergedPoints = new List<Vector3>();
+        int deepestIndex = 0;
+        for (int candidateIndex = 1; candidateIndex < candidates.Count; candidateIndex++)
+        {
+            if (candidates[candidateIndex].Penetration > candidates[deepestIndex].Penetration)
+                deepestIndex = candidateIndex;
+        }
+
+        BlockContactCandidate deepest = candidates[deepestIndex];
+        List<Vector3> mergedPoints = _mergedContactPointBuffer;
+        mergedPoints.Clear();
         float maximumPenetration = deepest.Penetration;
         foreach (BlockContactCandidate candidate in candidates)
         {
@@ -487,15 +593,21 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 continue;
 
             maximumPenetration = MathF.Max(maximumPenetration, candidate.Penetration);
-            foreach (Vector3 point in candidate.Points)
+            for (int pointIndex = 0; pointIndex < candidate.Points.Length; pointIndex++)
             {
-                if (mergedPoints.Any(existing =>
-                        Vector3.DistanceSquared(existing, point) <= 1e-4f))
+                Vector3 point = candidate.Points[pointIndex];
+                bool isDuplicate = false;
+                for (int existingIndex = 0; existingIndex < mergedPoints.Count; existingIndex++)
                 {
-                    continue;
+                    if (Vector3.DistanceSquared(mergedPoints[existingIndex], point) <= 1e-4f)
+                    {
+                        isDuplicate = true;
+                        break;
+                    }
                 }
 
-                mergedPoints.Add(point);
+                if (!isDuplicate)
+                    mergedPoints.Add(point);
             }
         }
 
@@ -585,31 +697,37 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         int maximumPoints)
     {
         if (points.Count <= maximumPoints)
-            return points.ToArray();
+        {
+            var result = new Vector3[points.Count];
+            for (int index = 0; index < points.Count; index++)
+                result[index] = points[index];
+            return result;
+        }
 
         (Vector3 axisU, Vector3 axisV) = BuildContactPlaneBasis(normal);
-        var selected = new List<int>(maximumPoints);
+        Span<int> selected = stackalloc int[MaximumManifoldPoints];
+        int selectedCount = 0;
 
-        AddExtreme(point => Vector3.Dot(point, axisU));
-        AddExtreme(point => -Vector3.Dot(point, axisU));
-        AddExtreme(point => Vector3.Dot(point, axisV));
-        AddExtreme(point => -Vector3.Dot(point, axisV));
+        AddExtreme(points, axisU, 1f, selected, ref selectedCount);
+        AddExtreme(points, axisU, -1f, selected, ref selectedCount);
+        AddExtreme(points, axisV, 1f, selected, ref selectedCount);
+        AddExtreme(points, axisV, -1f, selected, ref selectedCount);
 
-        while (selected.Count < maximumPoints)
+        while (selectedCount < maximumPoints)
         {
             int bestIndex = -1;
             float bestDistance = float.NegativeInfinity;
             for (int candidate = 0; candidate < points.Count; candidate++)
             {
-                if (selected.Contains(candidate))
+                if (ContainsIndex(selected, selectedCount, candidate))
                     continue;
 
                 float nearestDistance = float.PositiveInfinity;
-                foreach (int existing in selected)
+                for (int selectedIndex = 0; selectedIndex < selectedCount; selectedIndex++)
                 {
                     nearestDistance = MathF.Min(
                         nearestDistance,
-                        Vector3.DistanceSquared(points[candidate], points[existing]));
+                        Vector3.DistanceSquared(points[candidate], points[selected[selectedIndex]]));
                 }
 
                 if (nearestDistance <= bestDistance)
@@ -620,30 +738,49 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
             if (bestIndex < 0)
                 break;
-            selected.Add(bestIndex);
+            selected[selectedCount++] = bestIndex;
         }
 
-        return selected.Select(index => points[index]).ToArray();
+        var selectedPoints = new Vector3[selectedCount];
+        for (int index = 0; index < selectedCount; index++)
+            selectedPoints[index] = points[selected[index]];
+        return selectedPoints;
+    }
 
-        void AddExtreme(Func<Vector3, float> projection)
+    private static void AddExtreme(
+        IReadOnlyList<Vector3> points,
+        Vector3 axis,
+        float direction,
+        Span<int> selected,
+        ref int selectedCount)
+    {
+        if (selectedCount >= selected.Length)
+            return;
+
+        int bestIndex = 0;
+        float bestValue = Vector3.Dot(points[0], axis) * direction;
+        for (int index = 1; index < points.Count; index++)
         {
-            if (selected.Count >= maximumPoints)
-                return;
-
-            int bestIndex = 0;
-            float bestValue = projection(points[0]);
-            for (int index = 1; index < points.Count; index++)
-            {
-                float value = projection(points[index]);
-                if (value <= bestValue)
-                    continue;
-                bestValue = value;
-                bestIndex = index;
-            }
-
-            if (!selected.Contains(bestIndex))
-                selected.Add(bestIndex);
+            float value = Vector3.Dot(points[index], axis) * direction;
+            if (value <= bestValue)
+                continue;
+            bestValue = value;
+            bestIndex = index;
         }
+
+        if (!ContainsIndex(selected, selectedCount, bestIndex))
+            selected[selectedCount++] = bestIndex;
+    }
+
+    private static bool ContainsIndex(ReadOnlySpan<int> values, int count, int value)
+    {
+        for (int index = 0; index < count; index++)
+        {
+            if (values[index] == value)
+                return true;
+        }
+
+        return false;
     }
 
     private static (Vector3 U, Vector3 V) BuildContactPlaneBasis(Vector3 normal)
@@ -989,14 +1126,55 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
     private sealed class CollisionBody
     {
-        public CollisionBody(
+        private LocalBlockCollider[] _localBlocks = Array.Empty<LocalBlockCollider>();
+        private BlockCollider[] _worldBlocks = Array.Empty<BlockCollider>();
+        private int _localBlockCount;
+
+        public Entity Entity { get; private set; } = null!;
+        public TransformComponent Transform { get; private set; } = null!;
+        public PhysicsComponent Physics { get; private set; } = null!;
+        public float Mass { get; private set; }
+        public Vector3 LocalCenterOfMass { get; private set; }
+        public StructureInertiaTensor Inertia { get; private set; }
+        public ReadOnlySpan<LocalBlockCollider> LocalBlocks =>
+            _localBlocks.AsSpan(0, _localBlockCount);
+        public ReadOnlySpan<BlockCollider> Blocks =>
+            _worldBlocks.AsSpan(0, _localBlockCount);
+        public bool CanUseStepHistory { get; private set; }
+        public Vector3 StartPosition { get; private set; }
+        public Quaternion StartRotation { get; private set; }
+        public Vector3 AngularDisplacement { get; private set; }
+        public WorldBounds SweptPathBounds { get; private set; } = WorldBounds.Empty;
+        public WorldBounds Bounds { get; private set; } = WorldBounds.Empty;
+        public WorldBounds SweptBounds =>
+            CanUseStepHistory ? SweptPathBounds.Union(Bounds) : Bounds;
+
+        public void SetSingleLocalBlock(LocalBlockCollider collider)
+        {
+            EnsureLocalCapacity(1);
+            _localBlocks[0] = collider;
+            _localBlockCount = 1;
+        }
+
+        public void SetLocalBlocks(IReadOnlyList<DynamicColliderShape> colliders)
+        {
+            EnsureLocalCapacity(colliders.Count);
+            for (int index = 0; index < colliders.Count; index++)
+            {
+                DynamicColliderShape collider = colliders[index];
+                _localBlocks[index] = new LocalBlockCollider(collider.Shape, collider.Geometry);
+            }
+
+            _localBlockCount = colliders.Count;
+        }
+
+        public void Initialize(
             Entity entity,
             TransformComponent transform,
             PhysicsComponent physics,
             float mass,
             Vector3 localCenterOfMass,
             StructureInertiaTensor inertia,
-            LocalBlockCollider[] localBlocks,
             bool hasStepHistory,
             Vector3 startPosition,
             Quaternion startRotation,
@@ -1008,54 +1186,72 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Mass = mass;
             LocalCenterOfMass = localCenterOfMass;
             Inertia = inertia;
-            LocalBlocks = localBlocks;
             CanUseStepHistory = hasStepHistory;
             StartPosition = startPosition;
             StartRotation = startRotation;
             AngularDisplacement = angularDisplacement;
             SweptPathBounds = hasStepHistory
-                ? BuildSweptPathBounds(localBlocks, startPosition, startRotation, transform.Position, angularDisplacement)
+                ? BuildSweptPathBounds(
+                    LocalBlocks, startPosition, startRotation, transform.Position, angularDisplacement)
                 : WorldBounds.Empty;
         }
-
-        public Entity Entity { get; }
-        public TransformComponent Transform { get; }
-        public PhysicsComponent Physics { get; }
-        public float Mass { get; }
-        public Vector3 LocalCenterOfMass { get; }
-        public StructureInertiaTensor Inertia { get; }
-        public LocalBlockCollider[] LocalBlocks { get; }
-        public bool CanUseStepHistory { get; private set; }
-        public Vector3 StartPosition { get; }
-        public Quaternion StartRotation { get; }
-        public Vector3 AngularDisplacement { get; }
-        public WorldBounds SweptPathBounds { get; }
-        public BlockCollider[] Blocks { get; private set; } = [];
-        public WorldBounds Bounds { get; private set; } = WorldBounds.Empty;
-        public WorldBounds SweptBounds => CanUseStepHistory ? SweptPathBounds.Union(Bounds) : Bounds;
 
         public void InvalidateMotionHistory() => CanUseStepHistory = false;
 
         public void Refresh()
         {
-            var worldBlocks = new BlockCollider[LocalBlocks.Length];
+            EnsureWorldCapacity(_localBlockCount);
             WorldBounds bounds = WorldBounds.Empty;
-            for (int index = 0; index < LocalBlocks.Length; index++)
+            for (int index = 0; index < _localBlockCount; index++)
             {
-                LocalBlockCollider local = LocalBlocks[index];
+                LocalBlockCollider local = _localBlocks[index];
                 BlockInstanceGeometry worldGeometry = ToWorldGeometry(Transform, local.Geometry);
                 OrientedBox3 broadphase = ToBroadphaseBox(worldGeometry);
-                worldBlocks[index] = new BlockCollider(
+                _worldBlocks[index] = new BlockCollider(
                     local.Shape, worldGeometry, broadphase);
                 bounds = bounds.Include(broadphase);
             }
 
-            Blocks = worldBlocks;
             Bounds = bounds;
         }
 
+        public void Deactivate()
+        {
+            Entity = null!;
+            Transform = null!;
+            Physics = null!;
+            Mass = 0f;
+            LocalCenterOfMass = Vector3.Zero;
+            Inertia = default;
+            _localBlockCount = 0;
+            CanUseStepHistory = false;
+            StartPosition = Vector3.Zero;
+            StartRotation = Quaternion.Identity;
+            AngularDisplacement = Vector3.Zero;
+            SweptPathBounds = WorldBounds.Empty;
+            Bounds = WorldBounds.Empty;
+        }
+
+        private void EnsureLocalCapacity(int required)
+        {
+            if (_localBlocks.Length >= required)
+                return;
+
+            int capacity = Math.Max(required, Math.Max(1, _localBlocks.Length * 2));
+            Array.Resize(ref _localBlocks, capacity);
+        }
+
+        private void EnsureWorldCapacity(int required)
+        {
+            if (_worldBlocks.Length >= required)
+                return;
+
+            int capacity = Math.Max(required, Math.Max(1, _worldBlocks.Length * 2));
+            Array.Resize(ref _worldBlocks, capacity);
+        }
+
         private static WorldBounds BuildSweptPathBounds(
-            LocalBlockCollider[] blocks,
+            ReadOnlySpan<LocalBlockCollider> blocks,
             Vector3 startPosition,
             Quaternion startRotation,
             Vector3 endPosition,
@@ -1099,22 +1295,42 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         CollisionBody Second,
         CollisionContact Contact);
 
-    private sealed class ContactConstraintPoint(
-        CollisionBody first,
-        CollisionBody second,
-        Vector3 normal,
-        Vector3 firstArm,
-        Vector3 secondArm,
-        float restitutionTarget)
+    private sealed class ContactConstraintPoint
     {
-        public CollisionBody First { get; } = first;
-        public CollisionBody Second { get; } = second;
-        public Vector3 Normal { get; } = normal;
-        public Vector3 FirstArm { get; } = firstArm;
-        public Vector3 SecondArm { get; } = secondArm;
-        public float RestitutionTarget { get; } = restitutionTarget;
+        public CollisionBody First { get; private set; } = null!;
+        public CollisionBody Second { get; private set; } = null!;
+        public Vector3 Normal { get; private set; }
+        public Vector3 FirstArm { get; private set; }
+        public Vector3 SecondArm { get; private set; }
+        public float RestitutionTarget { get; private set; }
         public float AccumulatedNormalImpulse { get; set; }
         public Vector3 AccumulatedTangentImpulse { get; set; }
+
+        public void Reset(
+            CollisionBody first,
+            CollisionBody second,
+            Vector3 normal,
+            Vector3 firstArm,
+            Vector3 secondArm,
+            float restitutionTarget)
+        {
+            First = first;
+            Second = second;
+            Normal = normal;
+            FirstArm = firstArm;
+            SecondArm = secondArm;
+            RestitutionTarget = restitutionTarget;
+            AccumulatedNormalImpulse = 0f;
+            AccumulatedTangentImpulse = Vector3.Zero;
+        }
+
+        public void ClearReferences()
+        {
+            First = null!;
+            Second = null!;
+            AccumulatedNormalImpulse = 0f;
+            AccumulatedTangentImpulse = Vector3.Zero;
+        }
     }
 
     private readonly record struct LocalBlockCollider(

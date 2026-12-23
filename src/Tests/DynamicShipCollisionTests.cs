@@ -437,6 +437,43 @@ public sealed class DynamicShipCollisionTests
             $"an all-pairs pass would check {allPossiblePairs} pairs.");
     }
 
+    [Fact]
+    public void DynamicCollision_ReusesSparseBroadphaseBuffersAfterWarmup()
+    {
+        const int bodyCount = 96;
+        const int warmupTicks = 32;
+        const int measuredTicks = 128;
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+
+        for (int index = 0; index < bodyCount; index++)
+        {
+            Entity asteroid = entities.Spawn("asteroid_small");
+            asteroid.GetComponent<TransformComponent>().Position =
+                new Vector3(index * 100f, 0f, 0f);
+        }
+
+        var collision = new DynamicShipCollisionSystem();
+        for (int tick = 0; tick < warmupTicks; tick++)
+            collision.Update(entities, 1f / 60f);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int tick = 0; tick < measuredTicks; tick++)
+            collision.Update(entities, 1f / 60f);
+        long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        Assert.Equal(bodyCount, collision.LastBodyCount);
+        Assert.Equal(0, collision.LastBroadphasePairCount);
+        Assert.True(
+            allocatedBytes <= 64,
+            $"Sparse collision simulation allocated {allocatedBytes} managed bytes across " +
+            $"{measuredTicks} warmed-up ticks; expected no per-tick workspace allocations.");
+    }
+
     private readonly record struct FourShipSimulationResult(
         int BodyCount,
         int BroadphasePairCount,
