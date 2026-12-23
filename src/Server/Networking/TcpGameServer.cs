@@ -49,6 +49,7 @@ public sealed class TcpGameServer(
     private const float WeaponRange = 100f;
     private const float WeaponDamage = 10f;
     private const string WeaponPrototype = "block_weapon";
+    private const string MiningLaserPrototype = "block_mining_laser";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -2187,10 +2188,10 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        // На текущем этапе оружейный лазерный блок также служит базовым добывающим инструментом.
-        if (!HasWeaponModule(shipStructure.Structure))
+        // Добыча требует отдельный модуль: боевое оружие не должно подменять промышленное оборудование.
+        if (!HasModule(shipStructure.Structure, MiningLaserPrototype))
         {
-            message = "Добыча отклонена: на корабле нет лазерного модуля block_weapon.";
+            message = "Добыча отклонена: на корабле нет добывающего лазерного модуля block_mining_laser.";
             return false;
         }
 
@@ -3033,7 +3034,7 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        if (!HasWeaponModule(shooterStructure.Structure))
+        if (!HasModule(shooterStructure.Structure, WeaponPrototype))
         {
             message = "Выстрел отклонён: на корабле нет установленного оружия.";
             return false;
@@ -3190,20 +3191,20 @@ public sealed class TcpGameServer(
         return true;
     }
 
-    private static bool HasWeaponModule(BlockStructure structure)
+    private static bool HasModule(BlockStructure structure, string prototypeId)
     {
-        if (!structure.Registry.TryGet(WeaponPrototype, out BlockDefinition weapon))
+        if (!structure.Registry.TryGet(prototypeId, out BlockDefinition module))
             return false;
 
         for (int z = 0; z < structure.Grid.SizeZ; z++)
         for (int y = 0; y < structure.Grid.SizeY; y++)
         for (int x = 0; x < structure.Grid.SizeX; x++)
         {
-            if (structure.Grid.GetBlock(x, y, z).Id == weapon.Id)
+            if (structure.Grid.GetBlock(x, y, z).Id == module.Id)
                 return true;
         }
 
-        return structure.EnumerateSpatialBlocks().Any(block => block.Block.Id == weapon.Id);
+        return structure.EnumerateSpatialBlocks().Any(block => block.Block.Id == module.Id);
     }
 
     private ServerMessage CreateEntitySnapshot(
