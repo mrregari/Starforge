@@ -474,6 +474,54 @@ public sealed class DynamicShipCollisionTests
             $"{measuredTicks} warmed-up ticks; expected no per-tick workspace allocations.");
     }
 
+    [Fact]
+    public void DynamicCollision_ReusesWorkspaceDuringPersistentShipContact()
+    {
+        const int warmupTicks = 32;
+        const int measuredTicks = 128;
+        const float deltaSeconds = 1f / 60f;
+        Vector3 firstPosition = new(-3.2f, 0f, 0f);
+        Vector3 secondPosition = new(3.2f, 0f, 0f);
+
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity first = CreateShip(entities, content, firstPosition);
+        Entity second = CreateShip(entities, content, secondPosition);
+        TransformComponent firstTransform = first.GetComponent<TransformComponent>();
+        TransformComponent secondTransform = second.GetComponent<TransformComponent>();
+        var collision = new DynamicShipCollisionSystem();
+
+        for (int tick = 0; tick < warmupTicks; tick++)
+        {
+            firstTransform.Position = firstPosition;
+            secondTransform.Position = secondPosition;
+            collision.Update(entities, deltaSeconds);
+        }
+
+        Assert.Equal(1, collision.LastResolvedContactCount);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        bool everyTickResolvedContact = true;
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int tick = 0; tick < measuredTicks; tick++)
+        {
+            firstTransform.Position = firstPosition;
+            secondTransform.Position = secondPosition;
+            collision.Update(entities, deltaSeconds);
+            everyTickResolvedContact &= collision.LastResolvedContactCount == 1;
+        }
+        long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        Assert.True(everyTickResolvedContact,
+            "The repeated-contact scenario stopped producing a resolved ship manifold.");
+        Assert.True(
+            allocatedBytes <= 64,
+            $"Persistent ship contact allocated {allocatedBytes} managed bytes across " +
+            $"{measuredTicks} warmed-up ticks; expected no per-tick workspace allocations.");
+    }
+
     private readonly record struct FourShipSimulationResult(
         int BodyCount,
         int BroadphasePairCount,
