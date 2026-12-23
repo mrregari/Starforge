@@ -38,10 +38,14 @@ internal static class ShipActuatorAllocator
         float mass,
         float availablePower,
         float legacyManeuveringTorque,
-        Dictionary<long, ShipActuatorRuntimeState> runtimeStates)
+        Dictionary<long, ShipActuatorRuntimeState> runtimeStates,
+        ActuatorCommand[] commandBuffer)
     {
         ArgumentNullException.ThrowIfNull(orderedActuators);
         ArgumentNullException.ThrowIfNull(runtimeStates);
+        ArgumentNullException.ThrowIfNull(commandBuffer);
+        if (commandBuffer.Length < orderedActuators.Length)
+            throw new ArgumentException("Буфер команд меньше числа установленных приводов.", nameof(commandBuffer));
         if (!input.IsValid)
             throw new ArgumentOutOfRangeException(nameof(input));
         if (!IsFinite(centerOfMass) || !IsFinite(localLinearVelocity))
@@ -88,7 +92,9 @@ internal static class ShipActuatorAllocator
             requestedDirection = brakingDirection;
         }
 
-        var commands = new List<ActuatorCommand>(orderedActuators.Length);
+        // Команды принадлежат ShipStructureComponent и повторно используются между тиками.
+        ActuatorCommand[] commands = commandBuffer;
+        int commandCount = 0;
         foreach (ShipActuatorInstance actuator in orderedActuators)
         {
             if (actuator.InstanceId <= 0
@@ -113,10 +119,17 @@ internal static class ShipActuatorAllocator
                 runtimeStates.Add(actuator.InstanceId, state);
             }
 
-            var command = new ActuatorCommand(actuator, state)
+            ActuatorCommand command;
+            if (commands[commandCount] is { } reusableCommand)
             {
-                DesiredDirection = actuator.ThrustDirection
-            };
+                command = reusableCommand;
+                command.Reset(actuator, state);
+            }
+            else
+            {
+                command = new ActuatorCommand(actuator, state);
+                commands[commandCount] = command;
+            }
 
             switch (actuator.Role)
             {
@@ -162,14 +175,14 @@ internal static class ShipActuatorAllocator
                 }
             }
 
-            commands.Add(command);
+            commandCount++;
         }
 
         // Ограничиваем тормозной импульс так, чтобы команда не могла развернуть скорость.
         if (automaticBraking)
         {
             float requestedBrakeForce = 0f;
-            for (int index = 0; index < commands.Count; index++)
+            for (int index = 0; index < commandCount; index++)
             {
                 ActuatorCommand command = commands[index];
                 if (!command.IsAutomaticBrakeCommand)
@@ -185,8 +198,9 @@ internal static class ShipActuatorAllocator
             float brakeScale = requestedBrakeForce > maximumBrakingForce && requestedBrakeForce > Epsilon
                 ? maximumBrakingForce / requestedBrakeForce
                 : 1f;
-            foreach (ActuatorCommand command in commands)
+            for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
             {
+                ActuatorCommand command = commands[commandIndex];
                 if (command.IsAutomaticBrakeCommand)
                     command.DesiredThrottle *= brakeScale;
             }
@@ -195,7 +209,7 @@ internal static class ShipActuatorAllocator
         {
             // Ручной тормоз при одновременной тяге ограничивает только BrakeThruster.
             float requestedBrakeForce = 0f;
-            for (int index = 0; index < commands.Count; index++)
+            for (int index = 0; index < commandCount; index++)
             {
                 ActuatorCommand command = commands[index];
                 if (command.Actuator.Role == ShipActuatorRole.BrakeThruster)
@@ -204,8 +218,9 @@ internal static class ShipActuatorAllocator
             float brakeScale = requestedBrakeForce > maximumBrakingForce && requestedBrakeForce > Epsilon
                 ? maximumBrakingForce / requestedBrakeForce
                 : 1f;
-            foreach (ActuatorCommand command in commands)
+            for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
             {
+                ActuatorCommand command = commands[commandIndex];
                 if (command.Actuator.Role == ShipActuatorRole.BrakeThruster)
                     command.DesiredThrottle *= brakeScale;
             }
@@ -215,8 +230,9 @@ internal static class ShipActuatorAllocator
         // направления каждой оси: одностороннее сопло не должно давать фиктивный реверс.
         Vector3 positiveTorqueCapacity = Vector3.Zero;
         Vector3 negativeTorqueCapacity = Vector3.Zero;
-        foreach (ActuatorCommand command in commands)
+        for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
         {
+            ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             if (actuator.Role is ShipActuatorRole.AttitudeThruster or ShipActuatorRole.ManeuveringThruster)
             {
@@ -247,8 +263,9 @@ internal static class ShipActuatorAllocator
         Vector3 remainingTorque = requestedTorque;
         for (int pass = 0; pass < 3; pass++)
         {
-            foreach (ActuatorCommand command in commands)
+            for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
             {
+                ActuatorCommand command = commands[commandIndex];
                 ShipActuatorInstance actuator = command.Actuator;
                 if (actuator.Role is not (ShipActuatorRole.AttitudeThruster or ShipActuatorRole.ManeuveringThruster)
                     || actuator.MaximumThrust <= 0f)
@@ -279,8 +296,9 @@ internal static class ShipActuatorAllocator
 
         // Маховики используют оставшийся момент и могут работать в обе стороны.
         // Их накопленный импульс изменяется с противоположным знаком относительно корпуса.
-        foreach (ActuatorCommand command in commands)
+        for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
         {
+            ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             if (actuator.Role != ShipActuatorRole.ReactionWheel || actuator.MaximumTorque <= 0f)
                 continue;
@@ -302,8 +320,9 @@ internal static class ShipActuatorAllocator
             HasDirectionalCapacity(input.Roll, positiveTorqueCapacity.Z, negativeTorqueCapacity.Z)
                 ? 0f : input.Roll * legacyManeuveringTorque);
 
-        foreach (ActuatorCommand command in commands)
+        for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
         {
+            ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             float response = ResponseAlpha(deltaSeconds, actuator.ResponseTimeSeconds);
             float targetLevel = actuator.Role == ShipActuatorRole.ReactionWheel
@@ -351,8 +370,9 @@ internal static class ShipActuatorAllocator
 
         // Стабильное распределение мощности: меньший Priority обслуживается первым.
         double remainingPower = availablePower;
-        foreach (ActuatorCommand command in commands)
+        for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
         {
+            ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             float level = MathF.Abs(command.State.OutputLevel);
             double requestedPower = actuator.PowerDraw * level;
@@ -374,8 +394,9 @@ internal static class ShipActuatorAllocator
             {
                 float totalProjectedForce = 0f;
                 float automaticBrakeForce = 0f;
-                foreach (ActuatorCommand command in commands)
+                for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
                 {
+                    ActuatorCommand command = commands[commandIndex];
                     ShipActuatorInstance actuator = command.Actuator;
                     if (actuator.Role == ShipActuatorRole.ReactionWheel || command.State.OutputLevel <= 0f)
                         continue;
@@ -396,8 +417,9 @@ internal static class ShipActuatorAllocator
                 if (automaticBrakeForce > allowedAutomaticForce && automaticBrakeForce > Epsilon)
                 {
                     float scale = allowedAutomaticForce / automaticBrakeForce;
-                    foreach (ActuatorCommand command in commands)
+                    for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
                     {
+                        ActuatorCommand command = commands[commandIndex];
                         if (command.IsAutomaticBrakeCommand)
                             command.State.OutputLevel *= scale;
                     }
@@ -406,8 +428,9 @@ internal static class ShipActuatorAllocator
             else if (input.Brake > 0f)
             {
                 float actualBrakeForce = 0f;
-                foreach (ActuatorCommand command in commands)
+                for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
                 {
+                    ActuatorCommand command = commands[commandIndex];
                     if (command.Actuator.Role != ShipActuatorRole.BrakeThruster)
                         continue;
 
@@ -422,8 +445,9 @@ internal static class ShipActuatorAllocator
                 if (actualBrakeForce > maximumBrakingForce && actualBrakeForce > Epsilon)
                 {
                     float scale = maximumBrakingForce / actualBrakeForce;
-                    foreach (ActuatorCommand command in commands)
+                    for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
                     {
+                        ActuatorCommand command = commands[commandIndex];
                         if (command.Actuator.Role == ShipActuatorRole.BrakeThruster)
                             command.State.OutputLevel *= scale;
                     }
@@ -437,8 +461,9 @@ internal static class ShipActuatorAllocator
         float heatGenerated = 0f;
         int activeActuatorCount = 0;
 
-        foreach (ActuatorCommand command in commands)
+        for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
         {
+            ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             float level = command.State.OutputLevel;
             if (MathF.Abs(level) <= Epsilon)
@@ -584,13 +609,23 @@ internal static class ShipActuatorAllocator
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
-    private sealed class ActuatorCommand(ShipActuatorInstance actuator, ShipActuatorRuntimeState state)
+    internal sealed class ActuatorCommand(ShipActuatorInstance actuator, ShipActuatorRuntimeState state)
     {
-        public ShipActuatorInstance Actuator { get; } = actuator;
-        public ShipActuatorRuntimeState State { get; } = state;
+        public ShipActuatorInstance Actuator { get; private set; } = actuator;
+        public ShipActuatorRuntimeState State { get; private set; } = state;
         public float DesiredThrottle { get; set; }
         public float DesiredWheelTorque { get; set; }
-        public Vector3 DesiredDirection { get; set; }
+        public Vector3 DesiredDirection { get; set; } = actuator.ThrustDirection;
         public bool IsAutomaticBrakeCommand { get; set; }
+
+        public void Reset(ShipActuatorInstance actuator, ShipActuatorRuntimeState state)
+        {
+            Actuator = actuator;
+            State = state;
+            DesiredThrottle = 0f;
+            DesiredWheelTorque = 0f;
+            DesiredDirection = actuator.ThrustDirection;
+            IsAutomaticBrakeCommand = false;
+        }
     }
 }
