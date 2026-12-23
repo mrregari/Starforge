@@ -292,6 +292,52 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task AsteroidMining_IsRejectedInPrivateBuilderRoom()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9310,
+            AsteroidEntityId: 1));
+
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9310,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("строительной комнате", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AsteroidMining_IsRejectedWhenShipHasNoWeaponModule()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        long asteroidId = await PublishShipAndSpawnAsteroidAsync(peer, 9311);
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9313,
+            AsteroidEntityId: asteroidId));
+
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9313,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("нет лазерного модуля", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task WeaponFire_DamagesAnotherPlayersShipAndReplicatesTheHit()
     {
         using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -1565,6 +1611,34 @@ public sealed class MultiplayerNetworkIntegrationTests
             if (Directory.Exists(persistenceDirectory))
                 Directory.Delete(persistenceDirectory, recursive: true);
         }
+    }
+
+    private static async Task<long> PublishShipAndSpawnAsteroidAsync(TestPeer peer, long requestId)
+    {
+        await peer.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage publishResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(publishResult.Accepted, publishResult.Message);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: requestId,
+            Command: "spawnasteroid"));
+        ServerMessage spawnResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == requestId,
+            NetworkTimeout);
+        Assert.True(spawnResult.Accepted, spawnResult.Message);
+
+        ServerMessage asteroidDelta = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
+            NetworkTimeout);
+        return Assert.Single(
+            asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
     }
 
     private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
