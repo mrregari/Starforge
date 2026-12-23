@@ -32,9 +32,11 @@
       ]
     },
     {
-      "name": "Сетевое framing",
+      "name": "Сетевой протокол и репликация",
       "classes": [
-        "BoundedLineReaderTests"
+        "BoundedLineReaderTests",
+        "MultiplayerNetworkIntegrationTests",
+        "RemoteShipGeometrySynchronizerTests"
       ]
     },
     {
@@ -141,10 +143,11 @@
       ]
     },
     {
-      "name": "Ввод корабля",
+      "name": "Управление кораблём и HUD",
       "classes": [
         "ShipInputTests",
-        "ShipCursorSteeringTests"
+        "ShipCursorSteeringTests",
+        "CombatHudTests"
       ]
     },
     {
@@ -197,12 +200,9 @@
       ]
     },
     {
-      "name": "Астероиды, cargo и multiplayer",
+      "name": "Астероидное поле и cargo",
       "classes": [
-        "AsteroidCargoComponentTests",
-        "MultiplayerNetworkIntegrationTests",
-        "RemoteShipGeometrySynchronizerTests",
-        "CombatHudTests"
+        "AsteroidCargoComponentTests"
       ]
     }
   ]
