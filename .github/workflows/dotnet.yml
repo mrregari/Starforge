@@ -34,9 +34,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          dotnet test AbyssalStarForge.slnx --configuration Release --no-build \\
-            --logger "trx;LogFileName=starforge-tests.trx" \\
-            --results-directory TestResults > test-output.log 2>&1
+          dotnet test AbyssalStarForge.slnx --configuration Release --no-build --logger "trx;LogFileName=starforge-tests.trx" --results-directory TestResults > test-output.log 2>&1
           test_status=$?
           if [ "$test_status" -ne 0 ]; then
             cat test-output.log
