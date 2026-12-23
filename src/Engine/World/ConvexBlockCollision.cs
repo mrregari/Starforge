@@ -11,6 +11,19 @@ public static class ConvexBlockCollision
     private const float AxisEpsilon = 1e-8f;
     private const float ParallelAxisTolerance = 0.9995f;
 
+    /// <summary>Переиспользуемое SAT/manifold workspace одного потока симуляции.</summary>
+    public sealed class Workspace
+    {
+        internal readonly List<Vector3> Axes = new(64);
+        internal readonly List<Vector3> EdgesA = new(32);
+        internal readonly List<Vector3> EdgesB = new(32);
+        internal readonly List<Vector2> ReferencePolygon = new(16);
+        internal readonly List<Vector2> IncidentPolygon = new(16);
+        internal readonly List<Vector2> ClipBufferA = new(32);
+        internal readonly List<Vector2> ClipBufferB = new(32);
+        internal readonly List<int> SelectedIndices = new(8);
+    }
+
     /// <summary>
     /// Below this rotational surface travel, the omitted arc is smaller than the static
     /// collision skin. Use the existing linear-only path instead of running rotational CCD.
@@ -67,38 +80,60 @@ public static class ConvexBlockCollision
     /// Normal направлена от B к A и задаёт направление перемещения A для разделения форм.
     /// </summary>
     public static bool TryGetOverlap(
-        ConvexBlockShape shapeA,
-        BlockInstanceGeometry geometryA,
-        ConvexBlockShape shapeB,
-        BlockInstanceGeometry geometryB,
-        out Vector3 normal,
-        out float penetration,
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
+        out Vector3 normal, out float penetration, float tolerance = 1e-5f)
+    {
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        normal = Vector3.Zero;
+        penetration = 0f;
+        if (!geometryA.IsValid || !geometryB.IsValid || !float.IsFinite(tolerance)
+            || tolerance < 0f || !geometryA.Overlaps(geometryB, tolerance))
+            return false;
+        List<Vector3> axes = BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB);
+        return TryGetOverlapOnAxes(shapeA, geometryA, shapeB, geometryB,
+            axes, out normal, out penetration, tolerance);
+    }
+
+    /// <summary>Вариант SAT-проверки с переиспользуемыми рабочими буферами.</summary>
+    public static bool TryGetOverlap(
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
+        Workspace workspace, out Vector3 normal, out float penetration,
         float tolerance = 1e-5f)
+    {
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        ArgumentNullException.ThrowIfNull(workspace);
+        normal = Vector3.Zero;
+        penetration = 0f;
+        if (!geometryA.IsValid || !geometryB.IsValid || !float.IsFinite(tolerance)
+            || tolerance < 0f || !geometryA.Overlaps(geometryB, tolerance))
+            return false;
+        BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB, workspace);
+        return TryGetOverlapOnAxes(shapeA, geometryA, shapeB, geometryB,
+            workspace.Axes, out normal, out penetration, tolerance);
+    }
+
+    private static bool TryGetOverlapOnAxes(
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
+        IReadOnlyList<Vector3> axes, out Vector3 normal, out float penetration,
+        float tolerance)
     {
         normal = Vector3.Zero;
         penetration = 0f;
-        ArgumentNullException.ThrowIfNull(shapeA);
-        ArgumentNullException.ThrowIfNull(shapeB);
-        if (!geometryA.IsValid || !geometryB.IsValid
-            || !float.IsFinite(tolerance) || tolerance < 0f
-            || !geometryA.Overlaps(geometryB, tolerance))
-            return false;
-
-        List<Vector3> axes = BuildCollisionAxes(shapeA, geometryA, shapeB, geometryB);
         float minimumTranslation = float.PositiveInfinity;
         Vector3 minimumNormal = Vector3.Zero;
-
-        foreach (Vector3 axis in axes)
+        for (int axisIndex = 0; axisIndex < axes.Count; axisIndex++)
         {
+            Vector3 axis = axes[axisIndex];
             GetProjectionRange(shapeA, geometryA, axis, out float minA, out float maxA);
             GetProjectionRange(shapeB, geometryB, axis, out float minB, out float maxB);
-
             float overlap = MathF.Min(maxA, maxB) - MathF.Max(minA, minB);
             if (!float.IsFinite(overlap) || overlap <= tolerance)
                 return false;
-
-            // Выбираем минимальный направленный перенос. Это важно при полном вложении A в B:
-            // обычная длина пересечения в таком случае не равна расстоянию выхода из объёма.
             float moveNegative = maxA - minB;
             float movePositive = maxB - minA;
             float axisTranslation;
@@ -113,17 +148,14 @@ public static class ConvexBlockCollision
                 axisTranslation = movePositive;
                 axisNormal = axis;
             }
-
             if (axisTranslation < minimumTranslation)
             {
                 minimumTranslation = axisTranslation;
                 minimumNormal = axisNormal;
             }
         }
-
         if (!float.IsFinite(minimumTranslation) || minimumNormal == Vector3.Zero)
             return false;
-
         normal = minimumNormal;
         penetration = minimumTranslation;
         return true;
@@ -136,63 +168,63 @@ public static class ConvexBlockCollision
     /// Normal направлена от B к A, то есть в сторону раздвижения A.
     /// </summary>
     public static bool TryGetContactManifold(
-        ConvexBlockShape shapeA,
-        BlockInstanceGeometry geometryA,
-        ConvexBlockShape shapeB,
-        BlockInstanceGeometry geometryB,
-        out Vector3 normal,
-        out float penetration,
-        out Vector3[] contactPoints,
-        int maximumContactPoints = 4,
-        float tolerance = 1e-4f)
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
+        out Vector3 normal, out float penetration, out Vector3[] contactPoints,
+        int maximumContactPoints = 4, float tolerance = 1e-4f)
     {
+        contactPoints = Array.Empty<Vector3>();
         normal = Vector3.Zero;
         penetration = 0f;
-        contactPoints = [];
-        if (maximumContactPoints is < 1 or > 8
-            || !float.IsFinite(tolerance) || tolerance < 0f
-            || !TryGetOverlap(
-                shapeA, geometryA, shapeB, geometryB,
-                out normal, out penetration))
-        {
+        if (maximumContactPoints is < 1 or > 8)
             return false;
-        }
+        Span<Vector3> buffer = stackalloc Vector3[8];
+        if (!TryGetContactManifold(shapeA, geometryA, shapeB, geometryB,
+                new Workspace(), buffer[..maximumContactPoints], out int count, tolerance))
+            return false;
+        contactPoints = buffer[..count].ToArray();
+        return true;
+    }
+
+    /// <summary>Строит manifold в переданном span и сохраняет scratch-буферы в Workspace.</summary>
+    public static bool TryGetContactManifold(
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB,
+        Workspace workspace, Span<Vector3> contactPointBuffer,
+        out int contactPointCount, float tolerance = 1e-4f)
+    {
+        ArgumentNullException.ThrowIfNull(shapeA);
+        ArgumentNullException.ThrowIfNull(shapeB);
+        ArgumentNullException.ThrowIfNull(workspace);
+        contactPointCount = 0;
+        if (contactPointBuffer.Length is < 1 or > 8
+            || !float.IsFinite(tolerance) || tolerance < 0f
+            || !TryGetOverlap(shapeA, geometryA, shapeB, geometryB,
+                workspace, out Vector3 normal, out float penetration))
+            return false;
 
         ConvexShapeFace? referenceFaceA = null;
         ConvexShapeFace? referenceFaceB = null;
         float alignmentA = float.NegativeInfinity;
         float alignmentB = float.NegativeInfinity;
-
-        foreach (ConvexShapeFace face in shapeA.Faces)
+        for (int i = 0; i < shapeA.Faces.Count; i++)
         {
-            float alignment = Vector3.Dot(
-                shapeA.GetStructureNormal(geometryA, face), -normal);
-            if (alignment <= alignmentA)
-                continue;
-            alignmentA = alignment;
-            referenceFaceA = face;
+            ConvexShapeFace face = shapeA.Faces[i];
+            float alignment = Vector3.Dot(shapeA.GetStructureNormal(geometryA, face), -normal);
+            if (alignment > alignmentA) { alignmentA = alignment; referenceFaceA = face; }
+        }
+        for (int i = 0; i < shapeB.Faces.Count; i++)
+        {
+            ConvexShapeFace face = shapeB.Faces[i];
+            float alignment = Vector3.Dot(shapeB.GetStructureNormal(geometryB, face), normal);
+            if (alignment > alignmentB) { alignmentB = alignment; referenceFaceB = face; }
         }
 
-        foreach (ConvexShapeFace face in shapeB.Faces)
-        {
-            float alignment = Vector3.Dot(
-                shapeB.GetStructureNormal(geometryB, face), normal);
-            if (alignment <= alignmentB)
-                continue;
-            alignmentB = alignment;
-            referenceFaceB = face;
-        }
-
-        // If SAT found an edge-edge axis, neither polygon is a useful reference face.
-        // Keep a stable one-point manifold instead of fabricating a face contact.
         if (referenceFaceA is null || referenceFaceB is null
             || MathF.Max(alignmentA, alignmentB) < 0.94f)
         {
-            contactPoints =
-            [
-                (shapeA.GetSupportPoint(geometryA, -normal)
-                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
-            ];
+            contactPointBuffer[0] = GetFallbackContactPoint(shapeA, geometryA, shapeB, geometryB, normal);
+            contactPointCount = 1;
             return true;
         }
 
@@ -202,128 +234,116 @@ public static class ConvexBlockCollision
         ConvexShapeFace referenceFace = (useAAsReference ? referenceFaceA : referenceFaceB)!;
         ConvexBlockShape incidentShape = useAAsReference ? shapeB : shapeA;
         BlockInstanceGeometry incidentGeometry = useAAsReference ? geometryB : geometryA;
-        Vector3 referenceNormal = referenceShape.GetStructureNormal(
-            referenceGeometry, referenceFace);
-
+        Vector3 referenceNormal = referenceShape.GetStructureNormal(referenceGeometry, referenceFace);
         ConvexShapeFace? incidentFace = null;
         float incidentAlignment = float.NegativeInfinity;
-        foreach (ConvexShapeFace face in incidentShape.Faces)
+        for (int i = 0; i < incidentShape.Faces.Count; i++)
         {
+            ConvexShapeFace face = incidentShape.Faces[i];
             float alignment = Vector3.Dot(
-                incidentShape.GetStructureNormal(incidentGeometry, face),
-                -referenceNormal);
-            if (alignment <= incidentAlignment)
-                continue;
-            incidentAlignment = alignment;
-            incidentFace = face;
+                incidentShape.GetStructureNormal(incidentGeometry, face), -referenceNormal);
+            if (alignment > incidentAlignment) { incidentAlignment = alignment; incidentFace = face; }
         }
 
         if (incidentFace is null || incidentAlignment < 0.5f)
         {
-            contactPoints =
-            [
-                (shapeA.GetSupportPoint(geometryA, -normal)
-                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
-            ];
+            contactPointBuffer[0] = GetFallbackContactPoint(shapeA, geometryA, shapeB, geometryB, normal);
+            contactPointCount = 1;
             return true;
         }
 
         (Vector3 axisU, Vector3 axisV) = BuildPlaneBasis(referenceNormal);
-        List<Vector2> referencePolygon = ProjectFace(
-            referenceShape, referenceGeometry, referenceFace, axisU, axisV);
-        List<Vector2> incidentPolygon = ProjectFace(
-            incidentShape, incidentGeometry, incidentFace, axisU, axisV);
-        EnsureCounterClockwise(referencePolygon);
-        EnsureCounterClockwise(incidentPolygon);
-
+        ProjectFace(referenceShape, referenceGeometry, referenceFace,
+            axisU, axisV, workspace.ReferencePolygon);
+        ProjectFace(incidentShape, incidentGeometry, incidentFace,
+            axisU, axisV, workspace.IncidentPolygon);
+        EnsureCounterClockwise(workspace.ReferencePolygon);
+        EnsureCounterClockwise(workspace.IncidentPolygon);
         List<Vector2> clipped = ClipConvexPolygon(
-            incidentPolygon, referencePolygon, tolerance);
+            workspace.IncidentPolygon, workspace.ReferencePolygon, tolerance,
+            workspace.ClipBufferA, workspace.ClipBufferB);
         if (clipped.Count == 0)
         {
-            contactPoints =
-            [
-                (shapeA.GetSupportPoint(geometryA, -normal)
-                    + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f
-            ];
+            contactPointBuffer[0] = GetFallbackContactPoint(shapeA, geometryA, shapeB, geometryB, normal);
+            contactPointCount = 1;
             return true;
         }
 
         Vector3 referencePoint = referenceShape.GetStructurePoint(
             referenceGeometry, referenceFace.VertexIndices[0]);
         float planeDistance = Vector3.Dot(referencePoint, referenceNormal);
-        List<int> selectedIndices = SelectManifoldVertexIndices(
-            clipped, maximumContactPoints);
-
-        contactPoints = selectedIndices
-            .Select(index => axisU * clipped[index].X
-                + axisV * clipped[index].Y
-                + referenceNormal * planeDistance)
-            .ToArray();
-        return contactPoints.Length > 0;
+        SelectManifoldVertexIndices(clipped, contactPointBuffer.Length, workspace.SelectedIndices);
+        for (int i = 0; i < workspace.SelectedIndices.Count; i++)
+        {
+            Vector2 point = clipped[workspace.SelectedIndices[i]];
+            contactPointBuffer[i] = axisU * point.X + axisV * point.Y
+                + referenceNormal * planeDistance;
+        }
+        contactPointCount = workspace.SelectedIndices.Count;
+        return contactPointCount > 0;
     }
 
-    private static List<int> SelectManifoldVertexIndices(
-        IReadOnlyList<Vector2> polygon,
-        int maximumContactPoints)
+    private static Vector3 GetFallbackContactPoint(
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB, Vector3 normal) =>
+        (shapeA.GetSupportPoint(geometryA, -normal)
+            + shapeB.GetSupportPoint(geometryB, normal)) * 0.5f;
+
+    private static void SelectManifoldVertexIndices(
+        IReadOnlyList<Vector2> polygon, int maximumContactPoints, List<int> selected)
     {
+        selected.Clear();
         if (polygon.Count <= maximumContactPoints)
-            return Enumerable.Range(0, polygon.Count).ToList();
-
-        var selected = new List<int>(maximumContactPoints);
-        AddExtreme(static p => p.X);
-        AddExtreme(static p => -p.X);
-        AddExtreme(static p => p.Y);
-        AddExtreme(static p => -p.Y);
-
+        {
+            for (int i = 0; i < polygon.Count; i++) selected.Add(i);
+            return;
+        }
+        AddExtreme(polygon, Vector2.UnitX, 1f, selected, maximumContactPoints);
+        AddExtreme(polygon, Vector2.UnitX, -1f, selected, maximumContactPoints);
+        AddExtreme(polygon, Vector2.UnitY, 1f, selected, maximumContactPoints);
+        AddExtreme(polygon, Vector2.UnitY, -1f, selected, maximumContactPoints);
         while (selected.Count < maximumContactPoints)
         {
             int bestIndex = -1;
             float bestDistance = float.NegativeInfinity;
             for (int candidate = 0; candidate < polygon.Count; candidate++)
             {
-                if (selected.Contains(candidate))
-                    continue;
-
+                if (ContainsIndex(selected, candidate)) continue;
                 float nearestDistance = float.PositiveInfinity;
-                foreach (int existing in selected)
+                for (int i = 0; i < selected.Count; i++)
+                    nearestDistance = MathF.Min(nearestDistance,
+                        Vector2.DistanceSquared(polygon[candidate], polygon[selected[i]]));
+                if (nearestDistance > bestDistance)
                 {
-                    nearestDistance = MathF.Min(
-                        nearestDistance,
-                        Vector2.DistanceSquared(polygon[candidate], polygon[existing]));
+                    bestDistance = nearestDistance;
+                    bestIndex = candidate;
                 }
-
-                if (nearestDistance <= bestDistance)
-                    continue;
-                bestDistance = nearestDistance;
-                bestIndex = candidate;
             }
-
-            if (bestIndex < 0)
-                break;
+            if (bestIndex < 0) break;
             selected.Add(bestIndex);
         }
+    }
 
-        return selected;
-
-        void AddExtreme(Func<Vector2, float> projection)
+    private static void AddExtreme(
+        IReadOnlyList<Vector2> polygon, Vector2 axis, float direction,
+        List<int> selected, int maximumContactPoints)
+    {
+        if (selected.Count >= maximumContactPoints || polygon.Count == 0) return;
+        int bestIndex = 0;
+        float bestValue = Vector2.Dot(polygon[0], axis) * direction;
+        for (int i = 1; i < polygon.Count; i++)
         {
-            if (selected.Count >= maximumContactPoints)
-                return;
-
-            int bestIndex = 0;
-            float bestValue = projection(polygon[0]);
-            for (int index = 1; index < polygon.Count; index++)
-            {
-                float value = projection(polygon[index]);
-                if (value <= bestValue)
-                    continue;
-                bestValue = value;
-                bestIndex = index;
-            }
-
-            if (!selected.Contains(bestIndex))
-                selected.Add(bestIndex);
+            float value = Vector2.Dot(polygon[i], axis) * direction;
+            if (value > bestValue) { bestValue = value; bestIndex = i; }
         }
+        if (!ContainsIndex(selected, bestIndex)) selected.Add(bestIndex);
+    }
+
+    private static bool ContainsIndex(IReadOnlyList<int> values, int value)
+    {
+        for (int i = 0; i < values.Count; i++)
+            if (values[i] == value) return true;
+        return false;
     }
 
     /// <summary>
@@ -956,6 +976,21 @@ public static class ConvexBlockCollision
         }
     }
 
+    private static void BuildCollisionAxes(
+        ConvexBlockShape shapeA, BlockInstanceGeometry geometryA,
+        ConvexBlockShape shapeB, BlockInstanceGeometry geometryB, Workspace workspace)
+    {
+        List<Vector3> axes = workspace.Axes;
+        axes.Clear();
+        AddFaceNormals(shapeA, geometryA, axes);
+        AddFaceNormals(shapeB, geometryB, axes);
+        CollectEdgeDirections(shapeA, geometryA, workspace.EdgesA);
+        CollectEdgeDirections(shapeB, geometryB, workspace.EdgesB);
+        foreach (Vector3 edgeA in workspace.EdgesA)
+        foreach (Vector3 edgeB in workspace.EdgesB)
+            AddUniqueAxis(Vector3.Cross(edgeA, edgeB), axes);
+    }
+
     private static List<Vector3> BuildCollisionAxes(
         ConvexBlockShape shapeA,
         BlockInstanceGeometry geometryA,
@@ -1042,32 +1077,36 @@ public static class ConvexBlockCollision
     }
 
     private static void AddFaceNormals(
-        ConvexBlockShape shape,
-        BlockInstanceGeometry geometry,
-        List<Vector3> axes)
+        ConvexBlockShape shape, BlockInstanceGeometry geometry, List<Vector3> axes)
     {
-        foreach (ConvexShapeFace face in shape.Faces)
-            AddUniqueAxis(shape.GetStructureNormal(geometry, face), axes);
+        for (int i = 0; i < shape.Faces.Count; i++)
+            AddUniqueAxis(shape.GetStructureNormal(geometry, shape.Faces[i]), axes);
     }
 
     private static List<Vector3> CollectEdgeDirections(
-        ConvexBlockShape shape,
-        BlockInstanceGeometry geometry)
+        ConvexBlockShape shape, BlockInstanceGeometry geometry)
     {
         var result = new List<Vector3>();
+        CollectEdgeDirections(shape, geometry, result);
+        return result;
+    }
+
+    private static void CollectEdgeDirections(
+        ConvexBlockShape shape, BlockInstanceGeometry geometry, List<Vector3> result)
+    {
+        result.Clear();
         Vector3 dimensions = geometry.Dimensions.Value;
-        foreach (ConvexShapeFace face in shape.Faces)
+        for (int faceIndex = 0; faceIndex < shape.Faces.Count; faceIndex++)
         {
+            ConvexShapeFace face = shape.Faces[faceIndex];
             for (int i = 0; i < face.VertexIndices.Count; i++)
             {
                 Vector3 first = shape.Vertices[face.VertexIndices[i]];
                 Vector3 second = shape.Vertices[face.VertexIndices[(i + 1) % face.VertexIndices.Count]];
                 Vector3 localEdge = (second - first) * dimensions;
-                Vector3 structureEdge = Vector3.Transform(localEdge, geometry.Orientation);
-                AddUniqueAxis(structureEdge, result);
+                AddUniqueAxis(Vector3.Transform(localEdge, geometry.Orientation), result);
             }
         }
-        return result;
     }
 
     private static void AddUniqueAxis(Vector3 candidate, List<Vector3> axes)
@@ -1094,19 +1133,24 @@ public static class ConvexBlockCollision
     }
 
     private static List<Vector2> ProjectFace(
-        ConvexBlockShape shape,
-        BlockInstanceGeometry geometry,
-        ConvexShapeFace face,
-        Vector3 axisU,
-        Vector3 axisV)
+        ConvexBlockShape shape, BlockInstanceGeometry geometry, ConvexShapeFace face,
+        Vector3 axisU, Vector3 axisV)
     {
         var projected = new List<Vector2>(face.VertexIndices.Count);
-        foreach (int index in face.VertexIndices)
+        ProjectFace(shape, geometry, face, axisU, axisV, projected);
+        return projected;
+    }
+
+    private static void ProjectFace(
+        ConvexBlockShape shape, BlockInstanceGeometry geometry, ConvexShapeFace face,
+        Vector3 axisU, Vector3 axisV, List<Vector2> projected)
+    {
+        projected.Clear();
+        for (int i = 0; i < face.VertexIndices.Count; i++)
         {
-            Vector3 point = shape.GetStructurePoint(geometry, index);
+            Vector3 point = shape.GetStructurePoint(geometry, face.VertexIndices[i]);
             projected.Add(new Vector2(Vector3.Dot(point, axisU), Vector3.Dot(point, axisV)));
         }
-        return projected;
     }
 
     private static void EnsureCounterClockwise(List<Vector2> polygon)
@@ -1155,6 +1199,47 @@ public static class ConvexBlockCollision
         }
 
         return output;
+    }
+
+    private static List<Vector2> ClipConvexPolygon(
+        IReadOnlyList<Vector2> subject, IReadOnlyList<Vector2> clipper, float tolerance,
+        List<Vector2> bufferA, List<Vector2> bufferB)
+    {
+        List<Vector2> input = bufferA;
+        List<Vector2> output = bufferB;
+        input.Clear();
+        output.Clear();
+        for (int i = 0; i < subject.Count; i++) input.Add(subject[i]);
+
+        for (int edgeIndex = 0; edgeIndex < clipper.Count && input.Count > 0; edgeIndex++)
+        {
+            output.Clear();
+            Vector2 edgeStart = clipper[edgeIndex];
+            Vector2 edgeEnd = clipper[(edgeIndex + 1) % clipper.Count];
+            Vector2 edge = edgeEnd - edgeStart;
+            Vector2 previous = input[input.Count - 1];
+            float previousDistance = Cross(edge, previous - edgeStart);
+            bool previousInside = previousDistance >= -tolerance;
+            for (int pointIndex = 0; pointIndex < input.Count; pointIndex++)
+            {
+                Vector2 current = input[pointIndex];
+                float currentDistance = Cross(edge, current - edgeStart);
+                bool currentInside = currentDistance >= -tolerance;
+                if (currentInside)
+                {
+                    if (!previousInside)
+                        output.Add(IntersectEdge(previous, current, previousDistance, currentDistance));
+                    output.Add(current);
+                }
+                else if (previousInside)
+                    output.Add(IntersectEdge(previous, current, previousDistance, currentDistance));
+                previous = current;
+                previousDistance = currentDistance;
+                previousInside = currentInside;
+            }
+            (input, output) = (output, input);
+        }
+        return input;
     }
 
     private static Vector2 IntersectEdge(
