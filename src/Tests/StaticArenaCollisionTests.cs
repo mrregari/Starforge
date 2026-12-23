@@ -504,6 +504,48 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
+    public void StaticArenaCollision_ReusesEntityQueryBufferAfterWarmup()
+    {
+        const int warmupTicks = 32;
+        const int measuredTicks = 128;
+        GameContent content = ContentLoader.Load();
+        EntityManager entities = content.CreateEntityManager();
+        Entity ship = entities.Spawn("ship_scout");
+        ship.SetComponent(new ShipStructureComponent(StarterShipFactory.Create(content.Blocks)));
+        ship.GetComponent<TransformComponent>().Position = new Vector3(100f, 100f, 100f);
+
+        var obstacle = new DebugArenaPrimitive(
+            "allocation_test_obstacle",
+            Vector3.Zero,
+            new Vector3(2f),
+            Quaternion.Identity,
+            new Vector4(0.9f, 0.2f, 0.2f, 1f),
+            IsObstacle: true);
+        var collisionSystem = new StaticBoxCollisionSystem([obstacle]);
+
+        for (int tick = 0; tick < warmupTicks; tick++)
+            collisionSystem.Update(entities, 1f / 60f);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        int finalBodyCount = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int tick = 0; tick < measuredTicks; tick++)
+        {
+            collisionSystem.Update(entities, 1f / 60f);
+            finalBodyCount = collisionSystem.LastShipCollisionProxyCount;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(1, finalBodyCount);
+        Assert.True(allocated <= 64,
+            $"Static arena collision allocated {allocated} managed bytes across " +
+            $"{measuredTicks} warmed-up ticks; expected a reused entity query buffer.");
+    }
+
+    [Fact]
     public void AuthoritativeSimulation_SweepsWholeShipProxyAndCalculatesAggregateDamage()
     {
         GameContent content = ContentLoader.Load();
