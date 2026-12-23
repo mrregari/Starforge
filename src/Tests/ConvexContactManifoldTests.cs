@@ -79,24 +79,26 @@ public sealed class ConvexContactManifoldTests
     }
 
     [Fact]
-    public void ReusableWorkspaceBuildsSweptPairWithoutAllocationsAfterWarmup()
+    public void ReusableWorkspaceBuildsRotationalSweptPairWithoutAllocationsAfterWarmup()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
-        var first = new BlockInstanceGeometry(
-            new Vector3(-10f, 0f, 0f),
-            new BlockDimensions(new Vector3(2f)),
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
             Quaternion.Identity);
-        var second = new BlockInstanceGeometry(
-            new Vector3(10f, 0f, 0f),
-            new BlockDimensions(new Vector3(2f)),
-            Quaternion.Identity);
+        var rotatingObstacle = new BlockInstanceGeometry(
+            new Vector3(1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.35f, 0.18f, 0.25f)),
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -0.15f));
+        Vector3 barAngularDisplacement = Vector3.UnitZ * (MathF.PI * 0.5f);
+        Vector3 obstacleAngularDisplacement = Vector3.UnitZ * 0.35f;
         var workspace = new ConvexBlockCollision.Workspace();
 
         for (int i = 0; i < 32; i++)
         {
             Assert.True(ConvexBlockCollision.TrySweepRotationalPair(
-                box, first, first.Center, Vector3.UnitX * 10f, Vector3.Zero,
-                box, second, second.Center, -Vector3.UnitX * 10f, Vector3.Zero,
+                box, rotatingBar, Vector3.Zero, Vector3.Zero, barAngularDisplacement,
+                box, rotatingObstacle, rotatingObstacle.Center, Vector3.Zero, obstacleAngularDisplacement,
                 workspace, out _, out _, out _, out _));
         }
 
@@ -111,8 +113,8 @@ public sealed class ConvexContactManifoldTests
         for (int i = 0; i < 128; i++)
         {
             bool hit = ConvexBlockCollision.TrySweepRotationalPair(
-                box, first, first.Center, Vector3.UnitX * 10f, Vector3.Zero,
-                box, second, second.Center, -Vector3.UnitX * 10f, Vector3.Zero,
+                box, rotatingBar, Vector3.Zero, Vector3.Zero, barAngularDisplacement,
+                box, rotatingObstacle, rotatingObstacle.Center, Vector3.Zero, obstacleAngularDisplacement,
                 workspace, out finalTime, out Vector3 normal,
                 out BlockInstanceGeometry impactA, out BlockInstanceGeometry impactB);
             allCallsSucceeded &= hit;
@@ -121,10 +123,11 @@ public sealed class ConvexContactManifoldTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.True(allCallsSucceeded);
-        Assert.InRange(finalTime, 0.89f, 0.91f);
+        Assert.InRange(finalTime, 0.2f, 0.8f);
         Assert.True(float.IsFinite(checksum));
         Assert.True(allocated <= 64,
-            $"Swept-pair workspace allocated {allocated} managed bytes across 128 warmed-up calls.");
+            $"Rotational swept-pair workspace allocated {allocated} managed bytes across " +
+            "128 warmed-up calls.");
     }
 
     [Fact]
