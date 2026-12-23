@@ -19,7 +19,7 @@ public static class DeveloperConsoleUi
 
         if (ImGui.Begin("STARFORGE / DEVELOPER CONSOLE"u8))
         {
-            ImGui.Text("F2 ОТКРЫТЬ / ЗАКРЫТЬ  |  ПРАВА ПРОВЕРЯЮТСЯ СЕРВЕРОМ");
+            ImGui.Text("F2 ОТКРЫТЬ / ЗАКРЫТЬ  |  ПРАВА ПРОВЕРЯЮТСЯ СЕРВЕРОМ"u8);
             ImGui.Separator();
             DrawCommandInput();
 
@@ -27,7 +27,7 @@ public static class DeveloperConsoleUi
                 scene.SendDeveloperCommand(Command.ToString().Trim());
 
             ImGui.TextWrapped(scene.DeveloperCommandFeedback);
-            ImGui.Text("Доступ: STARFORGE_DEVELOPER_PLAYER_IDS на сервере.");
+            ImGui.Text("Доступ: STARFORGE_DEVELOPER_PLAYER_IDS на сервере."u8);
             if (ImGui.Button("ЗАКРЫТЬ"u8))
                 ShipBuilderUi.ToggleDeveloperConsole();
         }
