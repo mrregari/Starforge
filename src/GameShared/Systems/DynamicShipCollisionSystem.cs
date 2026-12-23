@@ -565,6 +565,8 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     secondBlock.Geometry,
                     _narrowphaseWorkspace,
                     manifoldBuffer,
+                    out Vector3 normal,
+                    out float penetration,
                     out int pointCount))
             {
                 continue;
