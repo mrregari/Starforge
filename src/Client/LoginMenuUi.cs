@@ -77,17 +77,17 @@ public static class LoginMenuUi
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
             DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
-            ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт.");
-            ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат.");
+            ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт."u8);
+            ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат."u8);
 
             ImGui.Separator();
             ImGui.Text($"ЛОКАЛЬНЫЕ ПРОФИЛИ ({Profiles.GetProfiles().Count})");
             ImGui.TextWrapped(
-                "Локальный профиль хранит отдельный закрытый ключ устройства. Серверный аккаунт и пароль определяют игровую личность PlayerId.");
+                "Локальный профиль хранит отдельный закрытый ключ устройства. Серверный аккаунт и пароль определяют игровую личность PlayerId."u8);
 
             PlayerProfile[] profiles = Profiles.GetProfiles().ToArray();
             if (profiles.Length == 0)
-                ImGui.Text("Профилей пока нет. Создайте первый профиль ниже.");
+                ImGui.Text("Профилей пока нет. Создайте первый профиль ниже."u8);
 
             foreach (PlayerProfile profile in profiles)
             {
@@ -181,11 +181,11 @@ public static class LoginMenuUi
         ImGui.SetNextWindowSize(new float2(width, 260), ImGuiCond.Always);
         if (ImGui.Begin("STARFORGE / LOCAL SERVER"u8))
         {
-            ImGui.Text("ОДИНОЧНАЯ ИГРА");
-            ImGui.TextWrapped("Клиент запустит локальный серверный процесс и подключится к нему через 127.0.0.1. При первом запуске отметьте регистрацию аккаунта на основном экране.");
+            ImGui.Text("ОДИНОЧНАЯ ИГРА"u8);
+            ImGui.TextWrapped("Клиент запустит локальный серверный процесс и подключится к нему через 127.0.0.1. При первом запуске отметьте регистрацию аккаунта на основном экране."u8);
             DrawInput(ServerAccessPasswordLabel, "Пароль локального сервера"u8.ToArray(), LocalServerPassword, ImGuiInputTextFlags.Password);
             if (_isConnecting)
-                ImGui.Text("ЗАПУСК СЕРВЕРА И ПОДКЛЮЧЕНИЕ...");
+                ImGui.Text("ЗАПУСК СЕРВЕРА И ПОДКЛЮЧЕНИЕ..."u8);
             else if (ImGui.Button("СОЗДАТЬ ЛОКАЛЬНУЮ ИГРУ"u8))
             {
                 try
