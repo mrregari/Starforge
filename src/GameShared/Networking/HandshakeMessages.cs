@@ -2,13 +2,14 @@ using System.Numerics;
 using Engine.Structures;
 using Engine.World;
 using GameShared.World;
+using GameShared.Components;
 
 namespace GameShared.Networking;
 
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 32;
+    public const int Version = 33;
 }
 
 public static class NetworkMessageTypes
@@ -45,6 +46,7 @@ public static class NetworkMessageTypes
     public const string DeveloperCommand = "developerCommand";
     public const string ChatMessage = "chatMessage";
     public const string MineAsteroid = "mineAsteroid";
+    public const string ShipCargoSnapshot = "shipCargoSnapshot";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -518,6 +520,22 @@ public sealed record RemoteShipGeometryDelta(
     SpatialBlockState[] SpatialBlockChanges,
     long[] RemovedSpatialBlockIds);
 
+/// <summary>Один вид ресурса в авторитетном грузовом отсеке.</summary>
+public sealed record CargoResourceState(string ResourceId, int Amount);
+
+/// <summary>Полное серверное состояние грузового отсека принадлежащего игроку корабля.</summary>
+public sealed record ShipCargoState(long EntityId, int Capacity, CargoResourceState[] Resources)
+{
+    public bool IsValid =>
+        EntityId > 0
+        && Capacity is > 0 and <= ShipCargoComponent.MaximumCapacity
+        && Resources is { Length: <= ShipCargoComponent.MaximumResourceKinds }
+        && Resources.All(resource =>
+            AsteroidComponent.IsValidResourceId(resource.ResourceId) && resource.Amount > 0)
+        && Resources.Select(resource => resource.ResourceId).Distinct(StringComparer.Ordinal).Count() == Resources.Length
+        && Resources.Sum(resource => (long)resource.Amount) <= Capacity;
+}
+
 /// <summary>Сообщение сервера. Снимки имеют возрастающий Revision, чтобы клиент игнорировал устаревшие данные.</summary>
 public sealed record ServerMessage(
     string Type,
@@ -537,4 +555,5 @@ public sealed record ServerMessage(
     RemoteShipGeometryDelta[]? RemoteShipDeltas = null,
     string? SenderName = null,
     Guid? SenderPlayerId = null,
-    DateTimeOffset? SentAtUtc = null);
+    DateTimeOffset? SentAtUtc = null,
+    ShipCargoState? Cargo = null);
