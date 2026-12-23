@@ -234,4 +234,4 @@ internal sealed class ClientConnection : IDisposable
         }
     }
 
-    }
+}
