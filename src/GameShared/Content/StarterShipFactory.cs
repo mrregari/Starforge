@@ -54,6 +54,10 @@ public static class StarterShipFactory
         ship.PlaceBlockAt(cx - 1, cy, cz + 5, "block_weapon");
         ship.PlaceBlockAt(cx + 1, cy, cz + 5, "block_weapon");
 
+        // Два промышленных лазера стоят в носовой части и соединены с корпусом через оружейные блоки.
+        ship.PlaceBlockAt(cx - 1, cy, cz - 6, "block_mining_laser");
+        ship.PlaceBlockAt(cx + 1, cy, cz - 6, "block_mining_laser");
+
         ushort engineId = ship.Registry.Get("block_engine").Id;
         ushort thrusterId = ship.Registry.Get("block_maneuvering_thruster").Id;
         var placements = new List<SpatialBlockPlacement>(18);
