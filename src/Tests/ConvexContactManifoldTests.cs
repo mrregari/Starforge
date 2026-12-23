@@ -131,6 +131,54 @@ public sealed class ConvexContactManifoldTests
     }
 
     [Fact]
+    public void ReusableWorkspaceBuildsSingleBodyRotationalSweepWithoutAllocationsAfterWarmup()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var rotatingBar = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(4f, 0.2f, 0.2f)),
+            Quaternion.Identity);
+        var obstacle = new BlockInstanceGeometry(
+            new Vector3(1.3f, 1.3f, 0f),
+            new BlockDimensions(new Vector3(0.2f)),
+            Quaternion.Identity);
+        Vector3 angularDisplacement = Vector3.UnitZ * (MathF.PI * 0.5f);
+        var workspace = new ConvexBlockCollision.Workspace();
+
+        for (int i = 0; i < 32; i++)
+        {
+            Assert.True(ConvexBlockCollision.TrySweepRotational(
+                box, rotatingBar, Vector3.Zero, Vector3.Zero, angularDisplacement,
+                box, obstacle, workspace, out _, out _));
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        bool allCallsSucceeded = true;
+        float finalTime = 0f;
+        float checksum = 0f;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 128; i++)
+        {
+            bool hit = ConvexBlockCollision.TrySweepRotational(
+                box, rotatingBar, Vector3.Zero, Vector3.Zero, angularDisplacement,
+                box, obstacle, workspace, out finalTime, out Vector3 normal);
+            allCallsSucceeded &= hit;
+            checksum += normal.X + finalTime;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allCallsSucceeded);
+        Assert.InRange(finalTime, 0.2f, 0.8f);
+        Assert.True(float.IsFinite(checksum));
+        Assert.True(allocated <= 64,
+            $"Single-body rotational sweep allocated {allocated} managed bytes across " +
+            "128 warmed-up calls.");
+    }
+
+    [Fact]
     public void CornerContactProducesFiniteBoundedPoints()
     {
         ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
