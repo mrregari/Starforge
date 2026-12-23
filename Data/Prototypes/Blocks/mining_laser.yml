@@ -1,0 +1,10 @@
+id: block_mining_laser
+parent: base_ship_block
+name: Лазерный бур
+components:
+  - type: shipBlock
+    properties:
+      mass: "1.5"
+      maxHealth: "20"
+      color: "0.20,0.82,0.78"
+      sortOrder: "45"
