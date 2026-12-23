@@ -41,7 +41,10 @@ public static class ShipBuilderUi
         if (scene.Mode == ClientGameMode.Builder)
             DrawBuilder(scene, viewportWidth, viewportHeight);
         else
+        {
             DrawGameplay(scene, viewportWidth, viewportHeight);
+            DrawCargo(scene, viewportWidth);
+        }
 
         if (scene.IsNetworked)
             DrawSectorChat(scene, viewportWidth, viewportHeight);
@@ -370,6 +373,40 @@ public static class ShipBuilderUi
                 : scene.DebugArenaAvailable
                     ? "COLLISION: LOCAL MODE (NO SERVER)"
                     : "COLLISION: HOME SECTOR ONLY");
+        }
+        ImGui.End();
+    }
+
+    /// <summary>Показывает полное содержимое трюма, полученное от сервера.</summary>
+    private static void DrawCargo(ShipBuilderScene scene, int viewportWidth)
+    {
+        ImGui.SetNextWindowPos(new float2(Math.Max(16, viewportWidth - 350), 16), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(320, 176), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("STARFORGE / CARGO"u8))
+        {
+            ImGui.Text("CARGO HOLD"u8);
+            ImGui.Separator();
+            ImGui.Text($"CAPACITY  {scene.CargoUsedCapacity} / {scene.CargoCapacity}");
+            ImGui.Text(scene.IsNetworked
+                ? scene.HasCargoSnapshot ? "STATE  SERVER SYNCHRONIZED" : "STATE  EMPTY"
+                : "STATE  LOCAL TEST");
+
+            if (scene.CargoResources.Count == 0)
+            {
+                ImGui.Text("NO RESOURCES STORED"u8);
+            }
+            else
+            {
+                foreach (CargoResourceState resource in scene.CargoResources)
+                {
+                    string name = resource.ResourceId switch
+                    {
+                        "iron_ore" => "IRON ORE",
+                        _ => resource.ResourceId.ToUpperInvariant()
+                    };
+                    ImGui.Text($"{name}  {resource.Amount}");
+                }
+            }
         }
         ImGui.End();
     }
