@@ -50,7 +50,7 @@ public sealed class ConvexContactManifoldTests
 
         for (int i = 0; i < 32; i++)
             Assert.True(ConvexBlockCollision.TryGetContactManifold(
-                box, first, box, second, workspace, points, out _));
+                box, first, box, second, workspace, points, out _, out _, out _));
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -63,7 +63,8 @@ public sealed class ConvexContactManifoldTests
         for (int i = 0; i < 128; i++)
         {
             bool hit = ConvexBlockCollision.TryGetContactManifold(
-                box, first, box, second, workspace, points, out finalCount);
+                box, first, box, second, workspace, points,
+                out _, out _, out finalCount);
             allCallsSucceeded &= hit;
             for (int pointIndex = 0; pointIndex < finalCount; pointIndex++)
                 checksum += points[pointIndex].X + points[pointIndex].Y + points[pointIndex].Z;
