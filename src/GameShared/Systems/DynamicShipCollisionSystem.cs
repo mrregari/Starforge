@@ -16,6 +16,7 @@ namespace GameShared.Systems;
 public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext = null) : IEntitySystem
 {
     private readonly PhysicsStepContext? _stepContext = stepContext;
+    private readonly ConvexBlockCollision.Workspace _narrowphaseWorkspace = new();
 
     private const float Restitution = 0.08f;
     private const float Friction = 0.24f;
@@ -218,8 +219,9 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             Vector3 secondCenterOfMass = GetWorldCenterOfMass(pair.Second);
             Vector3 normal = pair.Contact.Normal;
 
-            foreach (Vector3 point in pair.Contact.Points)
+            for (int pointIndex = 0; pointIndex < pair.Contact.Points.Count; pointIndex++)
             {
+                Vector3 point = pair.Contact.Points[pointIndex];
                 Vector3 firstArm = point - firstCenterOfMass;
                 Vector3 secondArm = point - secondCenterOfMass;
                 Vector3 relativeVelocity =
@@ -428,7 +430,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         LastSecondEntityId = second.Entity.Id;
         LastContactPoint = contact.Point;
         LastContactNormal = contact.Normal;
-        LastResolvedManifoldPointCount = contact.Points.Length;
+        LastResolvedManifoldPointCount = contact.Points.Count;
         LastPenetration = contact.Penetration;
     }
 
@@ -541,6 +543,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         contact = default;
         List<BlockContactCandidate> candidates = _blockContactCandidateBuffer;
         candidates.Clear();
+        Span<Vector3> manifoldBuffer = stackalloc Vector3[MaximumManifoldPoints];
 
         foreach (BlockCollider firstBlock in first.Blocks)
         foreach (BlockCollider secondBlock in second.Blocks)
@@ -560,15 +563,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                     firstBlock.Geometry,
                     secondBlock.Shape,
                     secondBlock.Geometry,
-                    out Vector3 normal,
-                    out float penetration,
-                    out Vector3[] points,
-                    MaximumManifoldPoints))
+                    _narrowphaseWorkspace,
+                    manifoldBuffer,
+                    out int pointCount))
             {
                 continue;
             }
 
-            candidates.Add(new BlockContactCandidate(normal, penetration, points));
+            candidates.Add(new BlockContactCandidate(
+                normal, penetration, ContactPointSet.From(manifoldBuffer[..pointCount])));
         }
 
         if (candidates.Count == 0)
@@ -593,7 +596,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
                 continue;
 
             maximumPenetration = MathF.Max(maximumPenetration, candidate.Penetration);
-            for (int pointIndex = 0; pointIndex < candidate.Points.Length; pointIndex++)
+            for (int pointIndex = 0; pointIndex < candidate.Points.Count; pointIndex++)
             {
                 Vector3 point = candidate.Points[pointIndex];
                 bool isDuplicate = false;
@@ -611,9 +614,9 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             }
         }
 
-        Vector3[] contactPoints = SelectContactPoints(
+        ContactPointSet contactPoints = SelectContactPoints(
             mergedPoints, deepest.Normal, MaximumManifoldPoints);
-        if (contactPoints.Length == 0)
+        if (contactPoints.Count == 0)
             return false;
 
         contact = new CollisionContact(
@@ -680,7 +683,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
 
             earliestTime = timeOfImpact;
             contact = new CollisionContact(
-                [(firstSurface + secondSurface) * 0.5f],
+                ContactPointSet.Single((firstSurface + secondSurface) * 0.5f),
                 normal,
                 0f,
                 IsSwept: true,
@@ -691,60 +694,56 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         return found;
     }
 
-    private static Vector3[] SelectContactPoints(
+    private static ContactPointSet SelectContactPoints(
         IReadOnlyList<Vector3> points,
         Vector3 normal,
         int maximumPoints)
     {
-        if (points.Count <= maximumPoints)
-        {
-            var result = new Vector3[points.Count];
-            for (int index = 0; index < points.Count; index++)
-                result[index] = points[index];
-            return result;
-        }
-
-        (Vector3 axisU, Vector3 axisV) = BuildContactPlaneBasis(normal);
         Span<int> selected = stackalloc int[MaximumManifoldPoints];
         int selectedCount = 0;
-
-        AddExtreme(points, axisU, 1f, selected, ref selectedCount);
-        AddExtreme(points, axisU, -1f, selected, ref selectedCount);
-        AddExtreme(points, axisV, 1f, selected, ref selectedCount);
-        AddExtreme(points, axisV, -1f, selected, ref selectedCount);
-
-        while (selectedCount < maximumPoints)
+        if (points.Count <= maximumPoints)
         {
-            int bestIndex = -1;
-            float bestDistance = float.NegativeInfinity;
-            for (int candidate = 0; candidate < points.Count; candidate++)
+            for (int index = 0; index < points.Count; index++)
+                selected[selectedCount++] = index;
+        }
+        else
+        {
+            (Vector3 axisU, Vector3 axisV) = BuildContactPlaneBasis(normal);
+            AddExtreme(points, axisU, 1f, selected, ref selectedCount);
+            AddExtreme(points, axisU, -1f, selected, ref selectedCount);
+            AddExtreme(points, axisV, 1f, selected, ref selectedCount);
+            AddExtreme(points, axisV, -1f, selected, ref selectedCount);
+
+            while (selectedCount < maximumPoints)
             {
-                if (ContainsIndex(selected, selectedCount, candidate))
-                    continue;
-
-                float nearestDistance = float.PositiveInfinity;
-                for (int selectedIndex = 0; selectedIndex < selectedCount; selectedIndex++)
+                int bestIndex = -1;
+                float bestDistance = float.NegativeInfinity;
+                for (int candidate = 0; candidate < points.Count; candidate++)
                 {
-                    nearestDistance = MathF.Min(
-                        nearestDistance,
-                        Vector3.DistanceSquared(points[candidate], points[selected[selectedIndex]]));
+                    if (ContainsIndex(selected, selectedCount, candidate))
+                        continue;
+                    float nearestDistance = float.PositiveInfinity;
+                    for (int selectedIndex = 0; selectedIndex < selectedCount; selectedIndex++)
+                    {
+                        nearestDistance = MathF.Min(nearestDistance,
+                            Vector3.DistanceSquared(points[candidate], points[selected[selectedIndex]]));
+                    }
+                    if (nearestDistance > bestDistance)
+                    {
+                        bestDistance = nearestDistance;
+                        bestIndex = candidate;
+                    }
                 }
-
-                if (nearestDistance <= bestDistance)
-                    continue;
-                bestDistance = nearestDistance;
-                bestIndex = candidate;
+                if (bestIndex < 0)
+                    break;
+                selected[selectedCount++] = bestIndex;
             }
-
-            if (bestIndex < 0)
-                break;
-            selected[selectedCount++] = bestIndex;
         }
 
-        var selectedPoints = new Vector3[selectedCount];
+        Span<Vector3> result = stackalloc Vector3[MaximumManifoldPoints];
         for (int index = 0; index < selectedCount; index++)
-            selectedPoints[index] = points[selected[index]];
-        return selectedPoints;
+            result[index] = points[selected[index]];
+        return ContactPointSet.From(result[..selectedCount]);
     }
 
     private static void AddExtreme(
@@ -901,7 +900,7 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         float inverseSecondMass = 1f / second.Mass;
         float inverseMassSum = inverseFirstMass + inverseSecondMass;
 
-        int pointCount = contact.Points.Length;
+        int pointCount = contact.Points.Count;
         var normalImpulses = new float[pointCount];
         var tangentImpulses = new Vector3[pointCount];
         var firstArms = new Vector3[pointCount];
@@ -1345,10 +1344,10 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
     private readonly record struct BlockContactCandidate(
         Vector3 Normal,
         float Penetration,
-        Vector3[] Points);
+        ContactPointSet Points);
 
     private readonly record struct CollisionContact(
-        Vector3[] Points,
+        ContactPointSet Points,
         Vector3 Normal,
         float Penetration,
         bool IsSwept = false,
@@ -1358,14 +1357,57 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         {
             get
             {
-                if (Points.Length == 0)
+                if (Points.Count == 0)
                     return Vector3.Zero;
-
                 Vector3 sum = Vector3.Zero;
-                foreach (Vector3 point in Points)
-                    sum += point;
-                return sum / Points.Length;
+                for (int index = 0; index < Points.Count; index++)
+                    sum += Points[index];
+                return sum / Points.Count;
             }
+        }
+    }
+
+    /// <summary>До четырёх контактных точек хранятся inline, без отдельного массива.</summary>
+    private readonly struct ContactPointSet
+    {
+        private readonly Vector3 _point0;
+        private readonly Vector3 _point1;
+        private readonly Vector3 _point2;
+        private readonly Vector3 _point3;
+
+        private ContactPointSet(int count, Vector3 point0, Vector3 point1, Vector3 point2, Vector3 point3)
+        {
+            Count = count;
+            _point0 = point0;
+            _point1 = point1;
+            _point2 = point2;
+            _point3 = point3;
+        }
+
+        public int Count { get; }
+
+        public Vector3 this[int index] => index switch
+        {
+            0 when Count > 0 => _point0,
+            1 when Count > 1 => _point1,
+            2 when Count > 2 => _point2,
+            3 when Count > 3 => _point3,
+            _ => throw new ArgumentOutOfRangeException(nameof(index))
+        };
+
+        public static ContactPointSet Single(Vector3 point) =>
+            new(1, point, Vector3.Zero, Vector3.Zero, Vector3.Zero);
+
+        public static ContactPointSet From(ReadOnlySpan<Vector3> points)
+        {
+            if (points.Length > MaximumManifoldPoints)
+                throw new ArgumentOutOfRangeException(nameof(points));
+            return new ContactPointSet(
+                points.Length,
+                points.Length > 0 ? points[0] : Vector3.Zero,
+                points.Length > 1 ? points[1] : Vector3.Zero,
+                points.Length > 2 ? points[2] : Vector3.Zero,
+                points.Length > 3 ? points[3] : Vector3.Zero);
         }
     }
 
