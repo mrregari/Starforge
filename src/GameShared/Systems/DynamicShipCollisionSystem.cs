@@ -207,14 +207,15 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
         ReleaseFrameReferences();
     }
 
-    private void SolveContactBatch(IReadOnlyList<BodyContact> contacts)
+    private void SolveContactBatch(List<BodyContact> contacts)
     {
         if (contacts.Count == 0)
             return;
 
         _constraintCount = 0;
-        foreach (BodyContact pair in contacts)
+        for (int contactIndex = 0; contactIndex < contacts.Count; contactIndex++)
         {
+            BodyContact pair = contacts[contactIndex];
             Vector3 firstCenterOfMass = GetWorldCenterOfMass(pair.First);
             Vector3 secondCenterOfMass = GetWorldCenterOfMass(pair.Second);
             Vector3 normal = pair.Contact.Normal;
@@ -347,8 +348,11 @@ public sealed class DynamicShipCollisionSystem(PhysicsStepContext? stepContext =
             body.Refresh();
         }
 
-        foreach (BodyContact pair in contacts)
+        for (int contactIndex = 0; contactIndex < contacts.Count; contactIndex++)
+        {
+            BodyContact pair = contacts[contactIndex];
             RecordResolvedContact(pair.First, pair.Second, pair.Contact);
+        }
 
     }
 
