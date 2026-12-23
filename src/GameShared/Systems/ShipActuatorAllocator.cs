@@ -321,9 +321,7 @@ internal static class ShipActuatorAllocator
                 ? 0f : input.Roll * legacyManeuveringTorque);
 
         for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
-
         {
-
             ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             float response = ResponseAlpha(deltaSeconds, actuator.ResponseTimeSeconds);
@@ -464,9 +462,7 @@ internal static class ShipActuatorAllocator
         int activeActuatorCount = 0;
 
         for (int commandIndex = 0; commandIndex < commandCount; commandIndex++)
-
         {
-
             ActuatorCommand command = commands[commandIndex];
             ShipActuatorInstance actuator = command.Actuator;
             float level = command.State.OutputLevel;
