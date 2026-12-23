@@ -24,6 +24,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private float _cachedPowerOutput;
     private float _cachedNonThrusterPowerDemand;
     private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = new();
+    private ShipActuatorAllocator.ActuatorCommand[] _actuatorCommandBuffer = [];
 
     /// <summary>Фактическая мощность, потреблённая исполнительными модулями за последний шаг.</summary>
     public float LastActuatorPowerDraw { get; private set; }
@@ -346,6 +347,9 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
 
         ShipPropulsionStats propulsion = GetPropulsionStats();
         float availablePower = MathF.Max(0f, _cachedPowerOutput - _cachedNonThrusterPowerDemand);
+        if (_actuatorCommandBuffer.Length < _cachedActuators.Length)
+            _actuatorCommandBuffer = new ShipActuatorAllocator.ActuatorCommand[_cachedActuators.Length];
+
         ShipActuatorAllocationResult allocation = ShipActuatorAllocator.Allocate(
             _cachedActuators,
             Structure.Stats.CenterOfMass,
@@ -355,7 +359,8 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             mass,
             availablePower,
             propulsion.AvailableManeuveringTorque,
-            _actuatorRuntimeStates);
+            _actuatorRuntimeStates,
+            _actuatorCommandBuffer);
 
         LastActuatorPowerDraw = allocation.PowerConsumed;
         LastActuatorHeatGenerated = allocation.HeatGenerated;
