@@ -1461,7 +1461,8 @@ public partial class BlockStructure : SceneObject
             BlockDefinition? definition = Registry.Find(placement.BlockId);
             if (definition is null || !definition.Buildable
                 || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
-                || !placement.Geometry.IsValid)
+                || !placement.Geometry.IsValid
+                || (placement.ShapeOverride is { } shape && !Enum.IsDefined(shape)))
                 return false;
 
             double mass = ConvexBlockShapeLibrary.Get(placement.ShapeOverride ?? definition.Shape)

@@ -120,10 +120,10 @@ public sealed class SectorPersistenceTests
                 restored.GetComponent<ShipControlComponent>().Input);
             var restoredStructure = restored.GetComponent<ShipStructureComponent>().Structure;
             Assert.Equal(21, restoredStructure.Grid.SizeX);
-            SpatialBlock restoredSpatial = Assert.Single(
+            SpatialBlock restoredShapeBlock = Assert.Single(
                 restoredStructure.EnumerateSpatialBlocks(),
                 block => block.InstanceId == expectedSpatialId);
-            Assert.Equal(BlockShapeKind.BeveledBox, restoredSpatial.ShapeOverride);
+            Assert.Equal(BlockShapeKind.BeveledBox, restoredShapeBlock.ShapeOverride);
             Assert.Equal(
                 shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
                 restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
