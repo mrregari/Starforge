@@ -191,6 +191,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
     private readonly HashSet<long> _pendingBuilderHistory = [];
+    private readonly HashSet<long> _pendingBlockReplacements = [];
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
@@ -1373,6 +1374,12 @@ public sealed class ShipBuilderScene
                 {
                     Console.WriteLine(message.Message);
                 }
+                else if (_pendingBlockReplacements.Remove(message.RequestId))
+                {
+                    Console.WriteLine(message.Message);
+                    if (message.Accepted)
+                        ClearSelection();
+                }
                 else
                 {
                     _pendingMoves.Remove(message.RequestId);
@@ -2156,6 +2163,61 @@ public sealed class ShipBuilderScene
         Console.WriteLine(
             $"Фильтр {filter}: выделено блоков {SelectedBlockCount} " +
             $"(legacy: {_selectedBlocks.Count}, spatial: {_selectedSpatialBlocks.Count}).");
+        return true;
+    }
+
+    /// <summary>Заменяет тип всего текущего выделения на выбранный в каталоге блок.</summary>
+    public bool ReplaceSelectedBlockTypes()
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            Console.WriteLine("Массовая замена доступна только в личной верфи.");
+            return false;
+        }
+
+        if (!SelectedBlock.Buildable || SelectedBlock.IsCore)
+        {
+            Console.WriteLine("Выбранный тип нельзя использовать для массовой замены.");
+            return false;
+        }
+
+        var legacyCells = _selectedBlocks
+            .OrderBy(cell => cell.Z)
+            .ThenBy(cell => cell.Y)
+            .ThenBy(cell => cell.X)
+            .ToArray();
+        long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+        int selectedCount = legacyCells.Length + spatialIds.Length;
+        if (selectedCount is < 1 or > BlockStructure.MaximumBatchPlacementCount)
+        {
+            Console.WriteLine("Выбери от 1 до 256 блоков перед массовой заменой.");
+            return false;
+        }
+
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendReplaceBlockTypes(
+                legacyCells, spatialIds, SelectedBlock.Id, out long requestId))
+            {
+                Console.WriteLine("Не удалось отправить запрос замены выбранных блоков.");
+                return false;
+            }
+
+            _pendingBlockReplacements.Add(requestId);
+            Console.WriteLine(
+                $"Отправлена замена {selectedCount} блок(ов) на «{SelectedBlock.Name}»; ожидается подтверждение сервера.");
+            return true;
+        }
+
+        if (!Ship.TryReplaceBlockTypes(legacyCells, spatialIds, SelectedBlock.Id, out string message))
+        {
+            Console.WriteLine(message);
+            return false;
+        }
+
+        ClearSelection();
+        PrintStats();
+        Console.WriteLine(message);
         return true;
     }
 
