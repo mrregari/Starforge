@@ -147,8 +147,7 @@ public sealed class BlockStructureMirrorTests
         Assert.True(structure.TryMirrorSpatialBlocks(
             sourceIds, Vector3.UnitX, 0f, out long[] createdIds, out string message), message);
 
-        SpatialBlock mirrored = Assert.IsType<SpatialBlock>(
-            structure.TryGetSpatialBlock(Assert.Single(createdIds), out SpatialBlock result) ? result : null);
+        Assert.True(structure.TryGetSpatialBlock(Assert.Single(createdIds), out SpatialBlock mirrored));
         Assert.Equal(BlockShapeKind.MirroredWedge, mirrored.ShapeOverride);
     }
 
