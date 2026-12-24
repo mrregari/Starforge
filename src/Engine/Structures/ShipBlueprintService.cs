@@ -110,7 +110,15 @@ public static class ShipBlueprintService
             if (sizeX != 0) return sizeX;
             int sizeY = left.SizeY.CompareTo(right.SizeY);
             if (sizeY != 0) return sizeY;
-            return left.SizeZ.CompareTo(right.SizeZ);
+            int sizeZ = left.SizeZ.CompareTo(right.SizeZ);
+            if (sizeZ != 0) return sizeZ;
+            int rotationX = left.RotationX.CompareTo(right.RotationX);
+            if (rotationX != 0) return rotationX;
+            int rotationY = left.RotationY.CompareTo(right.RotationY);
+            if (rotationY != 0) return rotationY;
+            int rotationZ = left.RotationZ.CompareTo(right.RotationZ);
+            if (rotationZ != 0) return rotationZ;
+            return left.RotationW.CompareTo(right.RotationW);
         });
 
         var document = new ShipBlueprintDocument(
