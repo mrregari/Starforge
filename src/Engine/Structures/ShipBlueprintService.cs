@@ -20,8 +20,7 @@ public readonly record struct ShipBlueprintBlock(
     float RotationX,
     float RotationY,
     float RotationZ,
-    float RotationW,
-    BlockShapeKind? ShapeOverride = null)
+    float RotationW)
 {
     public Vector3 Center => new(CenterX, CenterY, CenterZ);
     public Vector3 Size => new(SizeX, SizeY, SizeZ);
@@ -94,8 +93,7 @@ public static class ShipBlueprintService
                 geometry.Orientation.X,
                 geometry.Orientation.Y,
                 geometry.Orientation.Z,
-                geometry.Orientation.W,
-                block.ShapeOverride));
+                geometry.Orientation.W));
         }
 
         blocks.Sort(static (left, right) =>
@@ -155,8 +153,6 @@ public static class ShipBlueprintService
                 throw new InvalidDataException($"Блок «{block.PrototypeId}» содержит недопустимый размер.");
             if (!IsValidRotation(block.Orientation))
                 throw new InvalidDataException($"Блок «{block.PrototypeId}» содержит недопустимую ориентацию.");
-            if (block.ShapeOverride is { } shape && !Enum.IsDefined(shape))
-                throw new InvalidDataException($"Блок «{block.PrototypeId}» содержит неизвестный ShapeOverride.");
         }
     }
 
@@ -182,9 +178,7 @@ public static class ShipBlueprintService
                 throw new InvalidDataException(
                     $"Прототип «{block.PrototypeId}» не поддерживает размер блока {block.Size}.");
 
-            _ = definition.GetMaximumHealth(
-                new BlockDimensions(block.Size),
-                block.ShapeOverride);
+            _ = definition.GetMaximumHealth(new BlockDimensions(block.Size));
         }
     }
 
@@ -250,10 +244,7 @@ public static class ShipBlueprintService
                 block.Center,
                 dimensions,
                 Quaternion.Normalize(block.Orientation));
-            placements[i] = new SpatialBlockPlacement(
-                definition.Id,
-                geometry,
-                block.ShapeOverride);
+            placements[i] = new SpatialBlockPlacement(definition.Id, geometry);
         }
 
         if (!structure.TryPlaceSpatialBlocks(placements, out _))
