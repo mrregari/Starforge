@@ -98,7 +98,8 @@
       "classes": [
         "SpatialBlockPlacementBuilderTests",
         "SpatialBlockMirrorBuilderTests",
-        "BlockSelectionFilterTests"
+        "BlockSelectionFilterTests",
+        "BlockStructureReplacementTests"
       ]
     },
     {
