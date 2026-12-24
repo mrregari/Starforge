@@ -213,7 +213,9 @@ public sealed class ShipBlueprintFileStore
                     Error: null));
             }
             catch (Exception exception) when (
-                exception is IOException || exception is UnauthorizedAccessException)
+                exception is InvalidDataException
+                    || exception is IOException
+                    || exception is UnauthorizedAccessException)
             {
                 entries.Add(new ShipBlueprintFileEntry(
                     id,
