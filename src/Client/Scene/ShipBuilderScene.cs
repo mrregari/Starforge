@@ -2266,7 +2266,7 @@ public sealed class ShipBuilderScene
         var sourceIds = new HashSet<long>(_selectedSpatialBlocks);
         foreach (var cell in _selectedBlocks)
         {
-            if (!Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock legacyBlock))
+            if (!Ship.TryGetLegacySpatialBlockForCell(cell.X, cell.Y, cell.Z, out SpatialBlock legacyBlock))
             {
                 Console.WriteLine("Зеркальное копирование отклонено: одна из legacy-ячеек больше не существует.");
                 return false;
