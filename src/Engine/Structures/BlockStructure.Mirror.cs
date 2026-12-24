@@ -5,6 +5,24 @@ namespace Engine.Structures;
 
 public partial class BlockStructure
 {
+    /// <summary>Получает spatial-проекцию legacy-ячейки для совместных builder-операций.</summary>
+    public bool TryGetLegacySpatialBlockForCell(
+        int x,
+        int y,
+        int z,
+        out SpatialBlock spatialBlock)
+    {
+        spatialBlock = default;
+        if (!Grid.IsInside(x, y, z))
+            return false;
+
+        SynchronizeLegacyGrid();
+        long instanceId = _legacySpatialIdsByCell[Index(x, y, z)];
+        return instanceId > 0
+            && _legacySpatialIds.Contains(instanceId)
+            && _spatialWorld.TryGet(instanceId, out spatialBlock);
+    }
+
     /// <summary>
     /// Создаёт зеркальную копию выбранной mixed-группы в ship-local пространстве.
     /// Исходные блоки остаются на месте; новые экземпляры добавляются одной Undo/Redo-транзакцией.
