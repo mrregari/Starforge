@@ -2085,7 +2085,7 @@ public sealed class ShipBuilderScene
         if (sameGrid)
             return true;
 
-        if (_registry.Find(message.CorePrototypeId) is not BlockDefinition coreDefinition
+        if (!_registry.TryGet(message.CorePrototypeId, out BlockDefinition coreDefinition)
             || !coreDefinition.IsCore)
         {
             Console.WriteLine("Отклонено сетевое состояние: сервер сообщил неизвестный или не-core прототип ядра.");
