@@ -103,7 +103,7 @@ public sealed class ShipBlueprintServiceTests
             0f,
             1e-5f);
         Assert.Equal(
-            targetRegistry.Get("hull").GetMaximumHealth(resized.Geometry.Dimensions, resized.ShapeOverride),
+            targetRegistry.Get("hull").GetMaximumHealth(resized.Geometry.Dimensions),
             resized.Block.Health);
     }
 
@@ -195,7 +195,7 @@ public sealed class ShipBlueprintServiceTests
     }
 
     [Fact]
-    public void ValidateRejectsInvalidGridSizeQuaternionAndShapeOverride()
+    public void ValidateRejectsInvalidGridSizeQuaternionAndDimensions()
     {
         ShipBlueprintDocument valid = new(
             ShipBlueprintService.CurrentFormatVersion,
@@ -226,7 +226,7 @@ public sealed class ShipBlueprintServiceTests
             {
                 Blocks =
                 [
-                    valid.Blocks[0] with { ShapeOverride = (BlockShapeKind)999 }
+                    valid.Blocks[0] with { SizeX = float.NaN }
                 ]
             }));
     }
