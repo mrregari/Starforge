@@ -341,13 +341,15 @@ public readonly record struct SpatialBlockPlacementData(
     ushort BlockId,
     float CenterX, float CenterY, float CenterZ,
     float SizeX, float SizeY, float SizeZ,
-    float RotationX, float RotationY, float RotationZ, float RotationW)
+    float RotationX, float RotationY, float RotationZ, float RotationW,
+    BlockShapeKind? ShapeOverride = null)
 {
     public bool IsValid =>
         BlockId != 0
         && BlockDimensions.IsSupported(new Vector3(SizeX, SizeY, SizeZ))
         && IsFinite(new Vector3(CenterX, CenterY, CenterZ))
-        && IsValidRotation(new Quaternion(RotationX, RotationY, RotationZ, RotationW));
+        && IsValidRotation(new Quaternion(RotationX, RotationY, RotationZ, RotationW))
+        && (ShapeOverride is null || Enum.IsDefined(ShapeOverride.Value));
 
     public static SpatialBlockPlacementData From(SpatialBlockPlacement placement)
     {
@@ -356,7 +358,8 @@ public readonly record struct SpatialBlockPlacementData(
             placement.BlockId,
             geometry.Center.X, geometry.Center.Y, geometry.Center.Z,
             geometry.Dimensions.X, geometry.Dimensions.Y, geometry.Dimensions.Z,
-            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W);
+            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W,
+            placement.ShapeOverride);
     }
 
     public bool TryToPlacement(BlockRegistry registry, out SpatialBlockPlacement placement)
@@ -374,7 +377,7 @@ public readonly record struct SpatialBlockPlacementData(
             new Vector3(CenterX, CenterY, CenterZ),
             new BlockDimensions(new Vector3(SizeX, SizeY, SizeZ)),
             new Quaternion(RotationX, RotationY, RotationZ, RotationW));
-        placement = new SpatialBlockPlacement(BlockId, geometry);
+        placement = new SpatialBlockPlacement(BlockId, geometry, ShapeOverride);
         return true;
     }
 
@@ -525,7 +528,8 @@ public readonly record struct SpatialBlockState(
     ushort Health,
     float CenterX, float CenterY, float CenterZ,
     float SizeX, float SizeY, float SizeZ,
-    float RotationX, float RotationY, float RotationZ, float RotationW)
+    float RotationX, float RotationY, float RotationZ, float RotationW,
+    BlockShapeKind? ShapeOverride = null)
 {
     public static SpatialBlockState From(SpatialBlock block)
     {
@@ -536,7 +540,8 @@ public readonly record struct SpatialBlockState(
             block.Block.Health,
             geometry.Center.X, geometry.Center.Y, geometry.Center.Z,
             geometry.Dimensions.X, geometry.Dimensions.Y, geometry.Dimensions.Z,
-            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W);
+            geometry.Orientation.X, geometry.Orientation.Y, geometry.Orientation.Z, geometry.Orientation.W,
+            block.ShapeOverride);
     }
 
     public bool TryToSpatialBlock(BlockRegistry registry, out SpatialBlock block)
@@ -551,11 +556,12 @@ public readonly record struct SpatialBlockState(
         var orientation = new Quaternion(RotationX, RotationY, RotationZ, RotationW);
         if (definition is null || definition.IsCore || !definition.CanResize
             || !definition.AllowsSize(dimensions.Value)
-            || !IsFinite(center) || !IsValidRotation(orientation))
+            || !IsFinite(center) || !IsValidRotation(orientation)
+            || (ShapeOverride is not null && !Enum.IsDefined(ShapeOverride.Value)))
             return false;
 
         var geometry = new BlockInstanceGeometry(center, dimensions, orientation);
-        block = new SpatialBlock(InstanceId, new Block(BlockId, Health), geometry);
+        block = new SpatialBlock(InstanceId, new Block(BlockId, Health), geometry, ShapeOverride);
         return true;
     }
 

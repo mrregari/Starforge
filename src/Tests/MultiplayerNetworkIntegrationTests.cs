@@ -809,7 +809,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             hullId,
             CenterX: 2f, CenterY: 0f, CenterZ: 0f,
             SizeX: 1f, SizeY: 2f, SizeZ: 0.25f,
-            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f);
+            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f,
+            ShapeOverride: BlockShapeKind.Box);
         await first.SendAsync(new ClientSpatialBlockPlaceCommand(
             NetworkMessageTypes.PlaceSpatialBlocks,
             RequestId: 101,
@@ -822,6 +823,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         ServerMessage firstPlacementDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
         SpatialBlockState placed = Assert.Single(firstPlacementDelta.SpatialBlocks!);
         Assert.Equal(hullId, placed.BlockId);
+        Assert.Equal(BlockShapeKind.Box, placed.ShapeOverride);
         Assert.Equal(2f, placed.CenterX, 4);
         Assert.Equal(1f, placed.SizeX, 4);
         long firstSpatialId = placed.InstanceId;

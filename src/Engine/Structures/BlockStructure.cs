@@ -38,7 +38,10 @@ public enum DamageOutcome
 public readonly record struct BlockDestroyedInfo(int X, int Y, int Z, Block Block, bool WasCore);
 
 /// <summary>Запрос на размещение блока произвольного физического размера.</summary>
-public readonly record struct SpatialBlockPlacement(ushort BlockId, BlockInstanceGeometry Geometry);
+public readonly record struct SpatialBlockPlacement(
+    ushort BlockId,
+    BlockInstanceGeometry Geometry,
+    BlockShapeKind? ShapeOverride = null);
 
 /// <summary>Информация об удалённом spatial-экземпляре блока.</summary>
 public readonly record struct SpatialBlockDestroyedInfo(
@@ -124,6 +127,9 @@ public partial class BlockStructure : SceneObject
 
     /// <summary>Перебор без выделения массива; предназначен для клиентского рендера.</summary>
     public IEnumerable<SpatialBlock> EnumerateSpatialBlocks() => _spatialWorld.Enumerate();
+
+    /// <summary>Возвращает convex-форму конкретного экземпляра с учётом его Match Shape override.</summary>
+    public ConvexBlockShape GetSpatialBlockShape(SpatialBlock block) => _spatialWorld.ResolveShape(block);
 
     /// <summary>Идентификатор пространственного экземпляра ядра, если ядро существует.</summary>
     public long CoreSpatialInstanceId => _coreSpatialInstanceId;
@@ -243,7 +249,9 @@ public partial class BlockStructure : SceneObject
             || !definition.AllowsSize(geometry.Dimensions.Value))
             return false;
 
-        ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
+        ushort resizedHealth = Math.Min(
+            original.Block.Health,
+            ScaleMaximumHealth(definition, geometry, original.ShapeOverride));
         Block resizedBlock = original.Block.WithHealth(resizedHealth);
 
         if (_legacySpatialIds.Contains(instanceId))
@@ -293,7 +301,9 @@ public partial class BlockStructure : SceneObject
             || !definition.AllowsSize(geometry.Dimensions.Value))
             return false;
 
-        ushort resizedHealth = Math.Min(original.Block.Health, ScaleMaximumHealth(definition, geometry));
+        ushort resizedHealth = Math.Min(
+            original.Block.Health,
+            ScaleMaximumHealth(definition, geometry, original.ShapeOverride));
         SpatialBlock[] replacements = _spatialWorld.GetAll()
             .Where(block => !_legacySpatialIds.Contains(block.InstanceId) || block.InstanceId == instanceId)
             .Select(block => block.InstanceId == instanceId
@@ -441,15 +451,16 @@ public partial class BlockStructure : SceneObject
                 || !placement.Geometry.IsValid)
                 return false;
 
-            double mass = definition.Mass * placement.Geometry.Dimensions.Volume;
+            double mass = ConvexBlockShapeLibrary.Get(placement.ShapeOverride ?? definition.Shape)
+                .CalculateMassProperties(placement.Geometry.Dimensions, definition.Mass).Mass;
             if (!double.IsFinite(mass) || mass <= 0d || mass > float.MaxValue)
                 return false;
 
             long id = _nextSpatialInstanceId + legacyPlacements.Count + i + 1;
             var block = new Block(
                 placement.BlockId,
-                ScaleMaximumHealth(definition, placement.Geometry));
-            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+                ScaleMaximumHealth(definition, placement.Geometry, placement.ShapeOverride));
+            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry, placement.ShapeOverride)))
                 return false;
         }
 
@@ -1061,7 +1072,7 @@ public partial class BlockStructure : SceneObject
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
-                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry)
+                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry, replacement.ShapeOverride)
                 || !staging.TryAdd(replacement))
                 return false;
         }
@@ -1450,16 +1461,18 @@ public partial class BlockStructure : SceneObject
             BlockDefinition? definition = Registry.Find(placement.BlockId);
             if (definition is null || !definition.Buildable
                 || !definition.AllowsSize(placement.Geometry.Dimensions.Value)
-                || !placement.Geometry.IsValid)
+                || !placement.Geometry.IsValid
+                || (placement.ShapeOverride is { } shape && !Enum.IsDefined(shape)))
                 return false;
 
-            double mass = definition.Mass * placement.Geometry.Dimensions.Volume;
+            double mass = ConvexBlockShapeLibrary.Get(placement.ShapeOverride ?? definition.Shape)
+                .CalculateMassProperties(placement.Geometry.Dimensions, definition.Mass).Mass;
             if (!double.IsFinite(mass) || mass <= 0d || mass > float.MaxValue)
                 return false;
 
             long id = _nextSpatialInstanceId + i + 1;
-            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry));
-            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry, placement.ShapeOverride));
+            if (!staging.TryAdd(new SpatialBlock(id, block, placement.Geometry, placement.ShapeOverride)))
                 return false;
         }
 
@@ -1485,8 +1498,8 @@ public partial class BlockStructure : SceneObject
             SpatialBlockPlacement placement = placements[i];
             BlockDefinition definition = Registry.Find(placement.BlockId)!;
             long id = _nextSpatialInstanceId + i + 1;
-            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry));
-            if (!_spatialWorld.TryAdd(new SpatialBlock(id, block, placement.Geometry)))
+            var block = new Block(placement.BlockId, ScaleMaximumHealth(definition, placement.Geometry, placement.ShapeOverride));
+            if (!_spatialWorld.TryAdd(new SpatialBlock(id, block, placement.Geometry, placement.ShapeOverride)))
             {
                 foreach (long rollbackId in added)
                     _spatialWorld.TryRemove(rollbackId, out _);
@@ -2083,7 +2096,7 @@ public partial class BlockStructure : SceneObject
         {
             BlockDefinition? definition = Registry.Find(spatialBlock.Block.Id);
             if (definition is null || spatialBlock.Block.Health == 0
-                || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry)
+                || spatialBlock.Block.Health > ScaleMaximumHealth(definition, spatialBlock.Geometry, spatialBlock.ShapeOverride)
                 || !definition.AllowsSize(spatialBlock.Geometry.Dimensions.Value)
                 || !spatialValidation.TryAdd(spatialBlock))
                 return false;
@@ -2286,7 +2299,7 @@ public partial class BlockStructure : SceneObject
                 long spatialId = _legacySpatialIdsByCell[index];
                 if (spatialId != 0
                     && _spatialWorld.TryGet(spatialId, out SpatialBlock spatial)
-                    && _spatialWorld.ShapeResolver(spatial.Block.Id).TryRaycast(
+                    && _spatialWorld.ResolveShape(spatial).TryRaycast(
                         spatial.Geometry, structureOrigin, direction, reach,
                         out float shapeDistance, out Vector3 shapeNormal)
                     && shapeDistance >= travelled - RayHitPointTolerance
@@ -2694,7 +2707,7 @@ public partial class BlockStructure : SceneObject
 
             BlockInstanceGeometry geometry = spatialBlock.Geometry;
             ConvexShapeMassProperties shapeProperties =
-                definition.ShapeGeometry.CalculateMassProperties(geometry.Dimensions, definition.Mass);
+                _spatialWorld.ResolveShape(spatialBlock).CalculateMassProperties(geometry.Dimensions, definition.Mass);
             double volume = shapeProperties.Volume;
             double mass = shapeProperties.Mass;
             Vector3 localCenter = geometry.Center
@@ -2734,7 +2747,7 @@ public partial class BlockStructure : SceneObject
             }
             else
             {
-                (Vector3 min, Vector3 max) = definition.ShapeGeometry.GetAxisAlignedBounds(geometry);
+                (Vector3 min, Vector3 max) = _spatialWorld.ResolveShape(spatialBlock).GetAxisAlignedBounds(geometry);
                 IncludeBounds(min, max);
             }
 
@@ -2749,7 +2762,7 @@ public partial class BlockStructure : SceneObject
             }
 
             health += spatialBlock.Block.Health;
-            maxHealth += ScaleMaximumHealth(definition, geometry);
+            maxHealth += ScaleMaximumHealth(definition, geometry, spatialBlock.ShapeOverride);
         }
 
         int blockCount = _spatialWorld.Count;
@@ -3004,7 +3017,7 @@ public partial class BlockStructure : SceneObject
                 || !replacement.Geometry.IsValid
                 || !definition.AllowsSize(replacement.Geometry.Dimensions.Value)
                 || replacement.Block.Health == 0
-                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry)
+                || replacement.Block.Health > ScaleMaximumHealth(definition, replacement.Geometry, replacement.ShapeOverride)
                 || !staging.TryAdd(replacement))
                 return false;
         }
@@ -3042,7 +3055,10 @@ public partial class BlockStructure : SceneObject
         return connected;
     }
 
-    private static ushort ScaleMaximumHealth(BlockDefinition definition, BlockInstanceGeometry geometry) =>
-        definition.GetMaximumHealth(geometry.Dimensions);
+    private static ushort ScaleMaximumHealth(
+        BlockDefinition definition,
+        BlockInstanceGeometry geometry,
+        BlockShapeKind? shapeOverride = null) =>
+        definition.GetMaximumHealth(geometry.Dimensions, shapeOverride);
 
 }

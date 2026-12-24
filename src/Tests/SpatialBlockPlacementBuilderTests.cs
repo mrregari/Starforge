@@ -85,6 +85,173 @@ public sealed class SpatialBlockPlacementBuilderTests
     }
 
     [Fact]
+    public void MiddleSnapCentersNewBlockOnSupportBlockRegardlessOfCursorPosition()
+    {
+        var target = new BlockInstanceGeometry(
+            new Vector3(4f, -2f, 1f),
+            new BlockDimensions(new Vector3(1f, 2f, 2f)),
+            Quaternion.Identity);
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(4.5f, -1.2f, 0.7f), Vector3.UnitX,
+            new BlockDimensions(new Vector3(1f, 0.5f, 0.5f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Middle, 0.25f),
+            out SpatialBlockPlacement placement));
+
+        Assert.Equal(new Vector3(5f, -2f, 1f), placement.Geometry.Center);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void MiddleSnapCentersAgainstRotatedSupportInItsLocalAxes()
+    {
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        var target = new BlockInstanceGeometry(
+            new Vector3(2f, 1f, -3f),
+            new BlockDimensions(new Vector3(1f, 2f, 1f)),
+            orientation);
+        Vector3 localHit = new(0.5f, 0.62f, 0.12f);
+        Vector3 hit = target.Center + Vector3.Transform(localHit, orientation);
+        Vector3 normal = Vector3.Transform(Vector3.UnitX, orientation);
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, hit, normal,
+            new BlockDimensions(new Vector3(0.5f, 1f, 0.5f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Middle, 0.25f),
+            out SpatialBlockPlacement placement));
+
+        Vector3 localCenter = Vector3.Transform(
+            placement.Geometry.Center - target.Center, Quaternion.Inverse(orientation));
+        Assert.InRange(Vector3.Distance(localCenter, new Vector3(0.75f, 0f, 0f)), 0f, 1e-5f);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void GlobalSnapUsesShipGridOriginInsteadOfSupportCenter()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 2f, 2f)),
+            Quaternion.Identity);
+        var settings = new SpatialBlockPlacementSettings(
+            SpatialBlockSnapMode.Global, 0.25f, new Vector3(0.1f, 0.1f, 0.1f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, 0.62f, 0.12f), Vector3.UnitX,
+            new BlockDimensions(new Vector3(1f, 0.5f, 0.5f)),
+            settings,
+            out SpatialBlockPlacement placement));
+
+        Assert.Equal(new Vector3(1f, 0.6f, 0.1f), placement.Geometry.Center);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void GlobalSnapUsesShipAxesForRotatedSupportFaces()
+    {
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        var target = new BlockInstanceGeometry(
+            new Vector3(2f, 1f, -3f),
+            new BlockDimensions(new Vector3(1f, 2f, 1f)),
+            orientation);
+        Vector3 localHit = new(0.5f, 0.42f, 0.12f);
+        Vector3 hit = target.Center + Vector3.Transform(localHit, orientation);
+        Vector3 normal = Vector3.Transform(Vector3.UnitX, orientation);
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, hit, normal,
+            new BlockDimensions(new Vector3(0.5f, 1f, 0.5f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Global, 0.5f),
+            out SpatialBlockPlacement placement));
+
+        Assert.InRange(
+            Vector3.Distance(placement.Geometry.Center, new Vector3(2f, 1.5f, -3.75f)),
+            0f,
+            1e-5f);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void VoxelGridSnapsSupportFacingCornerInsteadOfBlockCenter()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 2f, 2f)),
+            Quaternion.Identity);
+        var dimensions = new BlockDimensions(new Vector3(1f, 0.5f, 0.5f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, 0.4f, 0.1f), Vector3.UnitX,
+            dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.VoxelGrid, 0.5f),
+            out SpatialBlockPlacement voxelPlacement));
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, 0.4f, 0.1f), Vector3.UnitX,
+            dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Global, 0.5f),
+            out SpatialBlockPlacement globalPlacement));
+
+        Assert.Equal(new Vector3(1f, 0.25f, 0.25f), voxelPlacement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0.5f, 0f), globalPlacement.Geometry.Center);
+        Assert.NotEqual(globalPlacement.Geometry.Center, voxelPlacement.Geometry.Center);
+        Assert.True(voxelPlacement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void VoxelGridAlignsARealCornerOnRotatedSupportFace()
+    {
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 2f, 1f)),
+            orientation);
+        Vector3 localHit = new(0.5f, 0.4f, 0.1f);
+        Vector3 hit = target.Center + Vector3.Transform(localHit, orientation);
+        Vector3 normal = Vector3.Transform(Vector3.UnitX, orientation);
+        var dimensions = new BlockDimensions(new Vector3(0.5f, 0.5f, 0.5f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, hit, normal, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.VoxelGrid, 0.5f),
+            out SpatialBlockPlacement placement));
+
+        Vector3 contactCornerLocal = new(-0.25f, -0.25f, -0.25f);
+        Vector3 contactCorner = placement.Geometry.Center
+            + Vector3.Transform(contactCornerLocal, placement.Geometry.Orientation);
+        Assert.InRange(Vector3.Distance(contactCorner, new Vector3(0f, 0f, -0.5f)), 0f, 1e-5f);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
+    public void GlobalSnapRejectsGridWithoutAnyPointThatCanTouchSupportFace()
+    {
+        var target = new BlockInstanceGeometry(
+            new Vector3(0.5f, 0.5f, 0.5f),
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            Quaternion.Identity);
+
+        Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.55f, 0.5f, 0.5f), Vector3.UnitX,
+            new BlockDimensions(new Vector3(0.1f, 0.1f, 0.1f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Global, 10f),
+            out _));
+    }
+
+    [Fact]
+    public void PlacementRejectsNonFiniteGlobalGridOrigin()
+    {
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity);
+
+        var settings = new SpatialBlockPlacementSettings(
+            SpatialBlockSnapMode.Global, 0.25f, new Vector3(float.NaN, 0f, 0f));
+
+        Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, new Vector3(0.5f, 0f, 0f), Vector3.UnitX,
+            BlockDimensions.Unit, settings, out _));
+    }
+
+    [Fact]
     public void NoSnapAllowsBlockToOverhangSupportFaceWithoutLosingContact()
     {
         var target = new BlockInstanceGeometry(Vector3.Zero,

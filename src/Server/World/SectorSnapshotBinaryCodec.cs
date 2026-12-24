@@ -131,6 +131,12 @@ public static class SectorSnapshotBinaryCodec
                                     WriteVector3(writer, spatial.Center);
                                     WriteVector3(writer, spatial.Size);
                                     WriteQuaternion(writer, spatial.Orientation);
+                                    if (snapshot.Version >= SectorSnapshotService.NinthVersion)
+                                    {
+                                        writer.Write(spatial.ShapeOverride.HasValue);
+                                        if (spatial.ShapeOverride is { } shape)
+                                            writer.Write((int)shape);
+                                    }
                                 }
                             }
                         }
@@ -205,6 +211,7 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.FifthVersion
                     && version != SectorSnapshotService.SixthVersion
                     && version != SectorSnapshotService.SeventhVersion
+                    && version != SectorSnapshotService.EighthVersion
                     && version != SectorSnapshotService.CurrentVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
@@ -321,13 +328,18 @@ public static class SectorSnapshotBinaryCodec
                             spatialBlocks = new SpatialBlockSnapshot[spatialCount];
                             for (int spatialIndex = 0; spatialIndex < spatialCount; spatialIndex++)
                             {
+                                long instanceId = reader.ReadInt64();
+                                string spatialPrototypeId = ReadString(reader);
+                                ushort health = reader.ReadUInt16();
+                                Vector3Snapshot center = ReadVector3(reader);
+                                Vector3Snapshot size = ReadVector3(reader);
+                                QuaternionSnapshot orientation = ReadQuaternion(reader);
+                                Engine.World.BlockShapeKind? shapeOverride = null;
+                                if (version >= SectorSnapshotService.NinthVersion && reader.ReadBoolean())
+                                    shapeOverride = (Engine.World.BlockShapeKind)reader.ReadInt32();
+
                                 spatialBlocks[spatialIndex] = new SpatialBlockSnapshot(
-                                    reader.ReadInt64(),
-                                    ReadString(reader),
-                                    reader.ReadUInt16(),
-                                    ReadVector3(reader),
-                                    ReadVector3(reader),
-                                    ReadQuaternion(reader));
+                                    instanceId, spatialPrototypeId, health, center, size, orientation, shapeOverride);
                             }
                         }
 

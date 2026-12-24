@@ -61,7 +61,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                     continue;
 
                 (Vector3 blockMinimum, Vector3 blockMaximum) =
-                    definition.ShapeGeometry.GetAxisAlignedBounds(block.Geometry);
+                    Structure.GetSpatialBlockShape(block).GetAxisAlignedBounds(block.Geometry);
                 minimum = Vector3.Min(minimum, blockMinimum);
                 maximum = Vector3.Max(maximum, blockMaximum);
                 hasGeometry = true;
@@ -129,7 +129,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             if (definition is null || block.Block.Health == 0)
                 continue;
 
-            double maximumHealth = definition.GetMaximumHealth(block.Geometry.Dimensions);
+            double maximumHealth = definition.GetMaximumHealth(block.Geometry.Dimensions, block.ShapeOverride);
             if (maximumHealth <= 0d)
                 continue;
 
@@ -138,7 +138,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 continue;
 
             // Модульные характеристики заданы на кубический метр и пропорциональны сохранившемуся материалу.
-            double materialVolume = definition.ShapeGeometry.GetVolume(block.Geometry.Dimensions);
+            double materialVolume = Structure.GetSpatialBlockShape(block).GetVolume(block.Geometry.Dimensions);
             double contribution = materialVolume * integrity;
             maxThrust += definition.MaxThrust * contribution;
             maneuveringTorque += definition.ManeuveringTorque * contribution;

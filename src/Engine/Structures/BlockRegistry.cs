@@ -76,13 +76,22 @@ public sealed class BlockDefinition
     public Vector3 ThrustDirection { get; }
 
     /// <summary>Максимальная прочность экземпляра с учётом фактического объёма его convex-формы.</summary>
-    public ushort GetMaximumHealth(BlockDimensions dimensions)
+    public ushort GetMaximumHealth(BlockDimensions dimensions) =>
+        GetMaximumHealth(dimensions, null);
+
+    /// <summary>Максимальная прочность с учётом фактической convex-формы экземпляра.</summary>
+    public ushort GetMaximumHealth(BlockDimensions dimensions, BlockShapeKind? shapeOverride)
     {
         if (!dimensions.IsValid)
             throw new ArgumentOutOfRangeException(nameof(dimensions));
+        if (shapeOverride is { } kind && !Enum.IsDefined(kind))
+            throw new ArgumentOutOfRangeException(nameof(shapeOverride));
 
+        ConvexBlockShape shape = shapeOverride is { } overrideKind
+            ? ConvexBlockShapeLibrary.Get(overrideKind)
+            : ShapeGeometry;
         double scaled = Math.Round(
-            MaxHealth * ShapeGeometry.GetVolume(dimensions),
+            MaxHealth * shape.GetVolume(dimensions),
             MidpointRounding.AwayFromZero);
         return (ushort)Math.Clamp(scaled, 1d, ushort.MaxValue);
     }
