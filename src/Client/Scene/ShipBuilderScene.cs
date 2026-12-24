@@ -141,7 +141,9 @@ public sealed class ShipBuilderScene
     private bool _matchShape;
     private bool _spatialMirrorEnabled;
     private BlockRotationAxis _spatialMirrorAxis = BlockRotationAxis.X;
+    private Vector3 _spatialMirrorPlaneNormal = Vector3.UnitX;
     private float _spatialMirrorPlaneCoordinate;
+    private readonly HashSet<long> _pendingBlockMirrors = [];
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
     private bool _spatialPlacementGridVisible = true;
@@ -477,6 +479,7 @@ public sealed class ShipBuilderScene
     public bool MatchShape => _matchShape;
     public bool SpatialMirrorEnabled => _spatialMirrorEnabled;
     public BlockRotationAxis SpatialMirrorAxis => _spatialMirrorAxis;
+    public Vector3 SpatialMirrorPlaneNormal => _spatialMirrorPlaneNormal;
     public float SpatialMirrorPlaneCoordinate => _spatialMirrorPlaneCoordinate;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
@@ -690,8 +693,32 @@ public sealed class ShipBuilderScene
     /// <summary>Выбирает локальную ось плоскости зеркалирования.</summary>
     public void SetSpatialMirrorAxis(BlockRotationAxis axis)
     {
-        if (Mode == ClientGameMode.Builder && Enum.IsDefined(axis))
-            _spatialMirrorAxis = axis;
+        if (Mode != ClientGameMode.Builder || !Enum.IsDefined(axis))
+            return;
+
+        _spatialMirrorAxis = axis;
+        _spatialMirrorPlaneNormal = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.UnitX
+        };
+    }
+
+    /// <summary>Задаёт нормаль произвольной плоскости зеркалирования в локальных координатах корабля.</summary>
+    public bool TrySetSpatialMirrorPlaneNormal(Vector3 normal)
+    {
+        float lengthSquared = normal.LengthSquared();
+        if (!float.IsFinite(normal.X)
+            || !float.IsFinite(normal.Y)
+            || !float.IsFinite(normal.Z)
+            || !float.IsFinite(lengthSquared)
+            || lengthSquared < 1e-12f)
+            return false;
+
+        _spatialMirrorPlaneNormal = Vector3.Normalize(normal);
+        return true;
     }
 
     /// <summary>Задаёт координату плоскости зеркалирования в метрах относительно корабля.</summary>
