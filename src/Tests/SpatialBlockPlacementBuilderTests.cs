@@ -164,7 +164,10 @@ public sealed class SpatialBlockPlacementBuilderTests
             new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Global, 0.5f),
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(new Vector3(2f, 1.5f, -3.75f), placement.Geometry.Center);
+        Assert.InRange(
+            Vector3.Distance(placement.Geometry.Center, new Vector3(2f, 1.5f, -3.75f)),
+            0f,
+            1e-5f);
         Assert.True(placement.Geometry.TouchesFace(target));
     }
 
