@@ -320,6 +320,39 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Отправляет серверу команду зеркального копирования выбранной mixed-группы.</summary>
+    public bool SendMirrorBlockGroup(
+        IReadOnlyList<long> sourceInstanceIds,
+        Vector3 planeNormal,
+        float planeOffset,
+        out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested
+            || sourceInstanceIds is null
+            || sourceInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount
+            || !float.IsFinite(planeNormal.X)
+            || !float.IsFinite(planeNormal.Y)
+            || !float.IsFinite(planeNormal.Z)
+            || !float.IsFinite(planeNormal.LengthSquared())
+            || planeNormal.LengthSquared() < 1e-12f
+            || !float.IsFinite(planeOffset))
+            return false;
+
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientMirrorBlockGroupCommand(
+            NetworkMessageTypes.MirrorBlockGroup,
+            candidateRequestId,
+            sourceInstanceIds.ToArray(),
+            planeNormal,
+            planeOffset);
+        if (!command.IsValid || !_outgoing.Writer.TryWrite(command))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
+    }
+
     /// <summary>Отправляет серверу атомарную замену типа смешанной группы блоков.</summary>
     public bool SendReplaceBlockTypes(
         IReadOnlyList<(int X, int Y, int Z)> legacyCells,
