@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 35;
+    public const int Version = 36;
 }
 
 public static class NetworkMessageTypes
