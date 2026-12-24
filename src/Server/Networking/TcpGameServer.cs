@@ -2706,10 +2706,9 @@ public sealed class TcpGameServer(
             out long expectedRevision,
             out string expectedSha256,
             out string appendError);
-        if (!sender.HasBlueprintUpload)
-            ReleaseBlueprintUploadSlot(sender);
         if (!appended)
         {
+            ReleaseBlueprintUploadSlot(sender);
             await sender.SendAsync(new ServerMessage(
                 NetworkMessageTypes.CommandResult,
                 RequestId: command.RequestId,
@@ -2745,6 +2744,7 @@ public sealed class TcpGameServer(
                 or InvalidOperationException
                 or FormatException)
         {
+            ReleaseBlueprintUploadSlot(sender);
             await sender.SendAsync(new ServerMessage(
                 NetworkMessageTypes.CommandResult,
                 RequestId: command.RequestId,
@@ -2781,6 +2781,7 @@ public sealed class TcpGameServer(
             }
         }
 
+        ReleaseBlueprintUploadSlot(sender);
         if (rejection.Length > 0)
         {
             await sender.SendAsync(new ServerMessage(
