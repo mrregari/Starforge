@@ -1009,7 +1009,7 @@ public sealed class BlockStructureSpatialTests
         long instanceId = legacy.InstanceId;
 
         var dimensions = new BlockDimensions(new Vector3(1f, 2f, 0.5f));
-        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions));
+        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions, SpatialBlockFace.PositiveX));
 
         Assert.False(structure.IsLegacySpatialBlock(instanceId));
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
@@ -1033,7 +1033,7 @@ public sealed class BlockStructureSpatialTests
         long instanceId = legacy.InstanceId;
 
         Assert.True(structure.TryResizeSpatialBlock(
-            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f))));
+            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f)), SpatialBlockFace.PositiveX));
         Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock before));
 
         Assert.True(structure.CanRotateSpatialBlocks(
@@ -1116,7 +1116,7 @@ public sealed class BlockStructureSpatialTests
         long id = legacy.InstanceId;
         BlockDimensions resized = new(new Vector3(1f, 2f, 0.5f));
 
-        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized)));
+        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized, SpatialBlockFace.PositiveX)));
         Assert.False(structure.IsLegacySpatialBlock(id));
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
         Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock promoted));
