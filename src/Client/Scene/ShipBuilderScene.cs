@@ -582,6 +582,25 @@ public sealed class ShipBuilderScene
         _blueprintOperation = DeleteBlueprintAsync(id, clearSelection, clearPreview);
     }
 
+    /// <summary>Переименовывает существующий локальный чертёж, не меняя его идентификатор.</summary>
+    public void RenameBlueprint(Guid id, string name)
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        if (!_blueprintEntries.Any(entry => entry.Id == id && entry.IsValid))
+        {
+            _blueprintStatus = "Выбранный чертёж недоступен для переименования.";
+            return;
+        }
+
+        _blueprintStatus = "Переименование чертежа...";
+        _blueprintOperation = RenameBlueprintAsync(id, name);
+    }
+
     /// <summary>
     /// Применяет просмотренную конструкцию только в автономной верфи.
     /// Сетевой импорт требует отдельной server-authoritative транзакции.
@@ -818,6 +837,16 @@ public sealed class ShipBuilderScene
             entries, clearSelection ? null : id, ReplaceSelection: clearSelection,
             null, null, ReplacePreview: clearPreview,
             deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
+    }
+
+    private async Task<BlueprintOperationResult> RenameBlueprintAsync(Guid id, string name)
+    {
+        bool renamed = await _blueprintStore.RenameAsync(id, name);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, renamed ? id : null, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            renamed ? "Чертёж переименован." : "Файл чертежа уже отсутствует.");
     }
 
     private void CompleteBlueprintOperationIfReady()
