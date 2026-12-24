@@ -29,6 +29,7 @@ public sealed class ShipBlueprintFileStore
 
     private readonly string _rootDirectory;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _fileLocks = new();
+    private readonly SemaphoreSlim _libraryLock = new(1, 1);
 
     public ShipBlueprintFileStore(string rootDirectory)
     {
@@ -42,32 +43,50 @@ public sealed class ShipBlueprintFileStore
         CancellationToken cancellationToken = default)
     {
         byte[] contents = ShipBlueprintService.Serialize(document);
-        EnsurePrivateDirectory();
-
-        // Коллизия GUID практически невозможна, но CreateNew/Move без overwrite
-        // оставляет файловую систему последней линией защиты от случайной перезаписи.
-        for (int attempt = 0; attempt < 4; attempt++)
+        await _libraryLock.WaitAsync(cancellationToken);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            Guid id = Guid.NewGuid();
-            SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync(cancellationToken);
-            try
-            {
-                string destination = GetPath(id);
-                if (File.Exists(destination))
-                    continue;
+            EnsurePrivateDirectory();
+            if (CountBlueprintFiles() >= MaximumFileCount)
+                throw new InvalidOperationException(
+                    $"В библиотеке уже находится максимальное количество чертежей: {MaximumFileCount}.");
 
-                await WriteAtomicallyAsync(destination, contents, overwrite: false, cancellationToken);
-                return id;
-            }
-            finally
+            // Коллизия GUID практически невозможна, но Move без overwrite оставляет
+            // файловой системе последнюю линию защиты от случайной перезаписи.
+            for (int attempt = 0; attempt < 4; attempt++)
             {
-                gate.Release();
+                cancellationToken.ThrowIfCancellationRequested();
+                Guid id = Guid.NewGuid();
+                SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
+                await gate.WaitAsync(cancellationToken);
+                try
+                {
+                    string destination = GetPath(id);
+                    if (File.Exists(destination))
+                        continue;
+
+                    try
+                    {
+                        await WriteAtomicallyAsync(destination, contents, overwrite: false, cancellationToken);
+                        return id;
+                    }
+                    catch (IOException) when (File.Exists(destination))
+                    {
+                        // GUID collision across processes: retry with a new identifier.
+                    }
+                }
+                finally
+                {
+                    gate.Release();
+                }
             }
+
+            throw new IOException("Не удалось назначить уникальный идентификатор чертежа.");
         }
-
-        throw new IOException("Не удалось назначить уникальный идентификатор чертежа.");
+        finally
+        {
+            _libraryLock.Release();
+        }
     }
 
     /// <summary>Сохраняет документ под известным GUID; существующая версия заменяется атомарно.</summary>
@@ -209,22 +228,30 @@ public sealed class ShipBlueprintFileStore
         CancellationToken cancellationToken = default)
     {
         ValidateId(id);
-        SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        await _libraryLock.WaitAsync(cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            string path = GetPath(id);
-            if (!File.Exists(path))
-                return false;
+            SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string path = GetPath(id);
+                if (!File.Exists(path))
+                    return false;
 
-            RejectReparsePoint(path);
-            File.Delete(path);
-            return true;
+                RejectReparsePoint(path);
+                File.Delete(path);
+                return true;
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
         finally
         {
-            gate.Release();
+            _libraryLock.Release();
         }
     }
 
@@ -296,9 +323,18 @@ public sealed class ShipBlueprintFileStore
     private void EnsurePrivateDirectory()
     {
         Directory.CreateDirectory(_rootDirectory);
+        RejectReparsePoint(_rootDirectory);
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             File.SetUnixFileMode(_rootDirectory, PrivateDirectoryMode);
     }
+
+    private int CountBlueprintFiles() =>
+        Directory.EnumerateFiles(
+                _rootDirectory,
+                "*" + FileExtension,
+                SearchOption.TopDirectoryOnly)
+            .Count(path => Guid.TryParseExact(
+                Path.GetFileNameWithoutExtension(path), "N", out _));
 
     private string GetPath(Guid id) =>
         Path.Combine(_rootDirectory, id.ToString("N") + FileExtension);
