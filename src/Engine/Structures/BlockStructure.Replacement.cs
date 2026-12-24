@@ -26,7 +26,7 @@ public partial class BlockStructure
                 legacyCells, spatialInstanceIds, replacementBlockId, out operationMessage));
 
         message = operationMessage;
-        if (!accepted && message.StartsWith("Заменено:", StringComparison.Ordinal))
+        if (!accepted && message.StartsWith("Заменено блоков:", StringComparison.Ordinal))
             message = "Замена отклонена: геометрия могла бы нарушить контакт или связность всей конструкции.";
         return accepted;
     }
