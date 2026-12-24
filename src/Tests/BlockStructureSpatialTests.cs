@@ -500,7 +500,7 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
-    public void SpatialResizeKeepsNearestSupportingFaceFixed()
+    public void SpatialResizeKeepsExplicitPositiveXFaceFixed()
     {
         var structure = CreateStructure();
         Assert.True(structure.TryPlaceSpatialBlocks([
@@ -509,7 +509,8 @@ public sealed class BlockStructureSpatialTests
 
         Assert.True(structure.TryResizeSpatialBlock(
             ids[0],
-            new BlockDimensions(new Vector3(2f, 1f, 1f))));
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
 
         Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
         Assert.Equal(new Vector3(1.5f, 0f, 0f), resized.Geometry.Center);
