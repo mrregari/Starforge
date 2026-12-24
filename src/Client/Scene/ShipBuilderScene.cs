@@ -4341,7 +4341,8 @@ public sealed class ShipBuilderScene
         SpatialClipboardBlock root = _spatialClipboard[0];
         var placementSettings = new SpatialBlockPlacementSettings(
             _spatialPlacementSnapMode,
-            _spatialPlacementGridSize);
+            _spatialPlacementGridSize,
+            GetSpatialPlacementGridOrigin());
         if (!SpatialBlockPlacementBuilder.TryCreateOnFace(
             root.BlockId,
             targetGeometry,
@@ -4490,61 +4491,102 @@ public sealed class ShipBuilderScene
             || !BlockDimensions.TryCreate(placementDimensions, out BlockDimensions finalDimensions))
             return false;
 
-        var settings = new SpatialBlockPlacementSettings(_spatialPlacementSnapMode, _spatialPlacementGridSize);
+        var settings = new SpatialBlockPlacementSettings(
+            _spatialPlacementSnapMode,
+            _spatialPlacementGridSize,
+            GetSpatialPlacementGridOrigin());
         return SpatialBlockPlacementBuilder.TryCreateOnFace(
             SelectedBlock.Id, targetGeometry, hitPoint, outwardNormal,
             finalDimensions, settings, out placement);
     }
+
+    private Vector3 GetSpatialPlacementGridOrigin() =>
+        Ship.TryGetSpatialBlock(Ship.CoreSpatialInstanceId, out SpatialBlock core)
+            ? core.Geometry.Center
+            : Vector3.Zero;
 
     private void AddSpatialPlacementGrid(Matrix4x4 viewProjection, List<DrawItem> items)
     {
         if (!_spatialPlacementGridVisible
             || Mode != ClientGameMode.Builder
             || ActiveTool != ShipBuilderTool.Place
-            || !TryGetSpatialPlacementTarget(out BlockInstanceGeometry targetGeometry, out _, out Vector3 outwardNormal))
+            || !TryGetSpatialPlacementTarget(
+                out BlockInstanceGeometry targetGeometry,
+                out _,
+                out Vector3 outwardNormal))
             return;
 
         float normalLengthSquared = outwardNormal.LengthSquared();
         if (!float.IsFinite(normalLengthSquared) || normalLengthSquared < 1e-12f)
             return;
 
-        Quaternion inverseOrientation = Quaternion.Inverse(targetGeometry.Orientation);
-        Vector3 localNormal = Vector3.Normalize(Vector3.Transform(Vector3.Normalize(outwardNormal), inverseOrientation));
-        int normalAxis = MathF.Abs(localNormal.X) >= MathF.Abs(localNormal.Y)
-            && MathF.Abs(localNormal.X) >= MathF.Abs(localNormal.Z) ? 0
-            : MathF.Abs(localNormal.Y) >= MathF.Abs(localNormal.Z) ? 1
-            : 2;
-        if (MathF.Abs(GetSpatialAxisComponent(localNormal, normalAxis)) < 0.999f)
-            return;
+        Vector3 normal = Vector3.Normalize(outwardNormal);
+        bool useGlobalAxes = _spatialPlacementSnapMode is
+            SpatialBlockSnapMode.Global or SpatialBlockSnapMode.VoxelGrid;
+        Vector3 tangentU;
+        Vector3 tangentV;
 
-        float normalSign = MathF.Sign(GetSpatialAxisComponent(localNormal, normalAxis));
-        Vector3 half = targetGeometry.Dimensions.Value * 0.5f;
-        int firstTangentAxis = (normalAxis + 1) % 3;
-        int secondTangentAxis = (normalAxis + 2) % 3;
+        if (useGlobalAxes)
+        {
+            if (!TryGetGlobalPlacementGridBasis(normal, out tangentU, out tangentV))
+                return;
+        }
+        else
+        {
+            Vector3 localNormal = Vector3.Normalize(Vector3.Transform(
+                normal, Quaternion.Inverse(targetGeometry.Orientation)));
+            int normalAxis = MathF.Abs(localNormal.X) >= MathF.Abs(localNormal.Y)
+                && MathF.Abs(localNormal.X) >= MathF.Abs(localNormal.Z) ? 0
+                : MathF.Abs(localNormal.Y) >= MathF.Abs(localNormal.Z) ? 1
+                : 2;
+            if (MathF.Abs(GetSpatialAxisComponent(localNormal, normalAxis)) < 0.999f)
+                return;
+
+            Vector3 localTangent = normalAxis switch
+            {
+                0 => Vector3.UnitY,
+                1 => Vector3.UnitZ,
+                _ => Vector3.UnitX
+            };
+            tangentU = Vector3.Normalize(Vector3.Transform(localTangent, targetGeometry.Orientation));
+            tangentV = Vector3.Normalize(Vector3.Cross(normal, tangentU));
+        }
+
         float gridSize = _spatialPlacementGridSize;
-        if (!float.IsFinite(gridSize) || gridSize < SpatialBlockPlacementSettings.MinimumGridSize)
+        if (!float.IsFinite(gridSize)
+            || gridSize < SpatialBlockPlacementSettings.MinimumGridSize
+            || gridSize > SpatialBlockPlacementSettings.MaximumGridSize)
             return;
 
-        Vector3 localFaceOffset = Vector3.Zero;
-        SetSpatialAxisComponent(ref localFaceOffset, normalAxis,
-            normalSign * (GetSpatialAxisComponent(half, normalAxis) + 0.006f));
+        Vector3 half = targetGeometry.Dimensions.Value * 0.5f;
+        float extentU = GetProjectedHalfExtent(half, targetGeometry.Orientation, tangentU);
+        float extentV = GetProjectedHalfExtent(half, targetGeometry.Orientation, tangentV);
+        float extentNormal = GetProjectedHalfExtent(half, targetGeometry.Orientation, normal);
+        Vector3 faceCenter = targetGeometry.Center + normal * (extentNormal + 0.006f);
+        Vector3 gridOrigin = useGlobalAxes
+            ? GetSpatialPlacementGridOrigin()
+            : targetGeometry.Center;
+        Vector3 faceRelativeToOrigin = faceCenter - gridOrigin;
+        float faceU = Vector3.Dot(faceRelativeToOrigin, tangentU);
+        float faceV = Vector3.Dot(faceRelativeToOrigin, tangentV);
 
         float thickness = Math.Clamp(gridSize * 0.018f, 0.0015f, 0.012f);
         const int maximumLinesPerDirection = 31;
 
-        void AddLine(int lineAxis, int offsetAxis, float offset)
-        {
-            Vector3 scale = Vector3.Zero;
-            SetSpatialAxisComponent(ref scale, lineAxis, GetSpatialAxisComponent(half, lineAxis) * 2f);
-            SetSpatialAxisComponent(ref scale, offsetAxis, thickness);
-            SetSpatialAxisComponent(ref scale, normalAxis, thickness);
+        var basis = new Matrix4x4(
+            tangentU.X, tangentU.Y, tangentU.Z, 0f,
+            tangentV.X, tangentV.Y, tangentV.Z, 0f,
+            normal.X, normal.Y, normal.Z, 0f,
+            0f, 0f, 0f, 1f);
+        Quaternion lineOrientation = Quaternion.Normalize(
+            Quaternion.CreateFromRotationMatrix(basis));
 
-            Vector3 localCenterOffset = localFaceOffset;
-            SetSpatialAxisComponent(ref localCenterOffset, offsetAxis, offset);
-            Vector3 center = targetGeometry.Center
-                + Vector3.Transform(localCenterOffset, targetGeometry.Orientation);
-            Matrix4x4 model = Matrix4x4.CreateScale(scale)
-                * Matrix4x4.CreateFromQuaternion(targetGeometry.Orientation)
+        void AddLineAlongU(float gridCoordinate)
+        {
+            float offset = gridCoordinate - faceV;
+            Vector3 center = faceCenter + tangentV * offset;
+            Matrix4x4 model = Matrix4x4.CreateScale(extentU * 2f, thickness, thickness)
+                * Matrix4x4.CreateFromQuaternion(lineOrientation)
                 * Matrix4x4.CreateTranslation(center)
                 * Ship.WorldMatrix;
             items.Add(new DrawItem
@@ -4556,21 +4598,87 @@ public sealed class ShipBuilderScene
             });
         }
 
-        void AddGridDirection(int lineAxis, int offsetAxis)
+        void AddLineAlongV(float gridCoordinate)
         {
-            int maximumIndex = (int)MathF.Floor(GetSpatialAxisComponent(half, offsetAxis) / gridSize);
-            int stride = Math.Max(1, (int)Math.Ceiling((2d * maximumIndex + 1d) / maximumLinesPerDirection));
-            for (int index = 0; index <= maximumIndex; index += stride)
+            float offset = gridCoordinate - faceU;
+            Vector3 center = faceCenter + tangentU * offset;
+            Matrix4x4 model = Matrix4x4.CreateScale(extentV * 2f, thickness, thickness)
+                * Matrix4x4.CreateFromQuaternion(lineOrientation)
+                * Matrix4x4.CreateRotationZ(MathF.PI / 2f)
+                * Matrix4x4.CreateTranslation(center)
+                * Ship.WorldMatrix;
+            items.Add(new DrawItem
             {
-                float offset = index * gridSize;
-                AddLine(lineAxis, offsetAxis, offset);
-                if (index != 0)
-                    AddLine(lineAxis, offsetAxis, -offset);
-            }
+                Mvp = model * viewProjection,
+                Color = new Vector4(0.15f, 0.72f, 0.96f, 0.42f),
+                LightTint = new Vector4(LightDirection, 1f),
+                NormalScale = Vector4.One,
+            });
         }
 
-        AddGridDirection(firstTangentAxis, secondTangentAxis);
-        AddGridDirection(secondTangentAxis, firstTangentAxis);
+        static void AddGridLines(
+            float faceCoordinate,
+            float extent,
+            float step,
+            int maximumLines,
+            Action<float> addLine)
+        {
+            double minimumIndex = Math.Ceiling((faceCoordinate - extent) / step);
+            double maximumIndex = Math.Floor((faceCoordinate + extent) / step);
+            if (!double.IsFinite(minimumIndex) || !double.IsFinite(maximumIndex)
+                || maximumIndex < minimumIndex)
+                return;
+
+            double lineCount = maximumIndex - minimumIndex + 1d;
+            double stride = Math.Max(1d, Math.Ceiling(lineCount / maximumLines));
+            for (double index = minimumIndex; index <= maximumIndex; index += stride)
+                addLine((float)(index * step));
+        }
+
+        AddGridLines(faceV, extentV, gridSize, maximumLinesPerDirection, AddLineAlongU);
+        AddGridLines(faceU, extentU, gridSize, maximumLinesPerDirection, AddLineAlongV);
+    }
+
+    private static bool TryGetGlobalPlacementGridBasis(
+        Vector3 normal,
+        out Vector3 tangentU,
+        out Vector3 tangentV)
+    {
+        tangentU = default;
+        tangentV = default;
+        Vector3 normalized = Vector3.Normalize(normal);
+        Vector3 reference = Vector3.UnitX;
+        float smallestAlignment = MathF.Abs(Vector3.Dot(reference, normalized));
+        float alignmentY = MathF.Abs(Vector3.Dot(Vector3.UnitY, normalized));
+        if (alignmentY < smallestAlignment)
+        {
+            reference = Vector3.UnitY;
+            smallestAlignment = alignmentY;
+        }
+        float alignmentZ = MathF.Abs(Vector3.Dot(Vector3.UnitZ, normalized));
+        if (alignmentZ < smallestAlignment)
+            reference = Vector3.UnitZ;
+
+        Vector3 projected = reference - normalized * Vector3.Dot(reference, normalized);
+        if (projected.LengthSquared() < 1e-10f)
+            return false;
+
+        tangentU = Vector3.Normalize(projected);
+        tangentV = Vector3.Normalize(Vector3.Cross(normalized, tangentU));
+        return true;
+    }
+
+    private static float GetProjectedHalfExtent(
+        Vector3 halfDimensions,
+        Quaternion orientation,
+        Vector3 axis)
+    {
+        Vector3 blockX = Vector3.Transform(Vector3.UnitX, orientation);
+        Vector3 blockY = Vector3.Transform(Vector3.UnitY, orientation);
+        Vector3 blockZ = Vector3.Transform(Vector3.UnitZ, orientation);
+        return halfDimensions.X * MathF.Abs(Vector3.Dot(axis, blockX))
+            + halfDimensions.Y * MathF.Abs(Vector3.Dot(axis, blockY))
+            + halfDimensions.Z * MathF.Abs(Vector3.Dot(axis, blockZ));
     }
 
     private static float GetSpatialAxisComponent(Vector3 value, int axis) => axis switch
@@ -4579,16 +4687,6 @@ public sealed class ShipBuilderScene
         1 => value.Y,
         _ => value.Z
     };
-
-    private static void SetSpatialAxisComponent(ref Vector3 value, int axis, float component)
-    {
-        switch (axis)
-        {
-            case 0: value.X = component; break;
-            case 1: value.Y = component; break;
-            default: value.Z = component; break;
-        }
-    }
 
     private void PlaceSpatialBlockAtCursor()
     {
