@@ -373,6 +373,10 @@ public sealed class ShipBuilderScene
 
     public bool IsNetworked => _networkClient is not null;
     public IReadOnlyList<ShipBlueprintFileEntry> BlueprintEntries => _blueprintEntries;
+    public ShipBlueprintFileEntry? SelectedBlueprintEntry =>
+        _selectedBlueprintId is Guid selectedId
+            ? _blueprintEntries.FirstOrDefault(entry => entry.Id == selectedId)
+            : null;
     public Guid? SelectedBlueprintId => _selectedBlueprintId;
     public bool BlueprintOperationPending => _blueprintOperation is { IsCompleted: false };
     public string BlueprintStatus => _blueprintStatus;
@@ -530,6 +534,30 @@ public sealed class ShipBuilderScene
     }
 
     /// <summary>Загружает чертёж, проверяет прототипы и строит отдельную preview-структуру.</summary>
+    /// <summary>Выбирает запись библиотеки, включая повреждённые/несовместимые файлы для безопасного удаления.</summary>
+    public void SelectBlueprint(Guid id)
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        ShipBlueprintFileEntry? entry = _blueprintEntries.FirstOrDefault(candidate => candidate.Id == id);
+        if (entry is null)
+        {
+            _blueprintStatus = "Чертёж больше не находится в локальной библиотеке. Обновите список.";
+            return;
+        }
+
+        _selectedBlueprintId = id;
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = entry.IsValid
+            ? $"Выбран чертёж «{entry.Name}»."
+            : $"Чертёж «{entry.Name}» недоступен: {entry.Error ?? "неизвестная ошибка"}";
+    }
+
     public void PreviewBlueprint(Guid id)
     {
         if (Mode != ClientGameMode.Builder || BlueprintOperationPending)
@@ -538,6 +566,16 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        ShipBlueprintFileEntry? entry = _blueprintEntries.FirstOrDefault(candidate => candidate.Id == id);
+        if (entry is null || !entry.IsValid)
+        {
+            _blueprintStatus = entry?.Error is string error
+                ? $"Предпросмотр недоступен: {error}"
+                : "Чертёж не найден в локальной библиотеке. Обновите список.";
+            return;
+        }
+
+        _selectedBlueprintId = id;
         _blueprintStatus = "Проверка чертежа и построение предпросмотра...";
         _blueprintOperation = PreviewBlueprintAsync(id);
     }
