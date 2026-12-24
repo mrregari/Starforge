@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 37;
+    public const int Version = 38;
 }
 
 public static class NetworkMessageTypes
@@ -18,6 +18,7 @@ public static class NetworkMessageTypes
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
     public const string ReplaceBlockTypes = "replaceBlockTypes";
+    public const string MirrorBlockGroup = "mirrorBlockGroup";
     public const string MoveBlocks = "moveBlocks";
     public const string MoveMixedBlocks = "moveMixedBlocks";
     public const string RotateMixedBlocks = "rotateMixedBlocks";
@@ -197,6 +198,34 @@ public sealed record ClientReplaceBlockTypesCommand(
         && LegacyCells.Distinct().Count() == LegacyCells.Length
         && SpatialInstanceIds.All(id => id > 0)
         && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length;
+}
+
+/// <summary>Команда зеркального копирования mixed-группы в ship-local пространстве.</summary>
+public sealed record ClientMirrorBlockGroupCommand(
+    string Type,
+    long RequestId,
+    long[]? SourceInstanceIds,
+    Vector3 PlaneNormal,
+    float PlaneOffset)
+{
+    public bool IsValid
+    {
+        get
+        {
+            float normalLengthSquared = PlaneNormal.LengthSquared();
+            return Type == NetworkMessageTypes.MirrorBlockGroup
+                && RequestId > 0
+                && SourceInstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+                && SourceInstanceIds.All(id => id > 0)
+                && SourceInstanceIds.Distinct().Count() == SourceInstanceIds.Length
+                && float.IsFinite(PlaneNormal.X)
+                && float.IsFinite(PlaneNormal.Y)
+                && float.IsFinite(PlaneNormal.Z)
+                && float.IsFinite(normalLengthSquared)
+                && normalLengthSquared >= 1e-12f
+                && float.IsFinite(PlaneOffset);
+        }
+    }
 }
 
 /// <summary>Одна исходная ячейка группы, перемещаемой сервером с сохранением состояния блоков.</summary>
