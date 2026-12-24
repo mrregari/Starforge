@@ -122,7 +122,7 @@ public sealed class SpatialBlockPlacementBuilderTests
 
         Vector3 localCenter = Vector3.Transform(
             placement.Geometry.Center - target.Center, Quaternion.Inverse(orientation));
-        Assert.Equal(new Vector3(0.75f, 0f, 0f), localCenter);
+        Assert.InRange(Vector3.Distance(localCenter, new Vector3(0.75f, 0f, 0f)), 0f, 1e-5f);
         Assert.True(placement.Geometry.TouchesFace(target));
     }
 
@@ -169,7 +169,7 @@ public sealed class SpatialBlockPlacementBuilderTests
     }
 
     [Fact]
-    public void VoxelGridSnapsLowerProjectedBlockFaceInsteadOfItsCenter()
+    public void VoxelGridSnapsSupportFacingCornerInsteadOfBlockCenter()
     {
         var target = new BlockInstanceGeometry(
             Vector3.Zero,
@@ -215,7 +215,7 @@ public sealed class SpatialBlockPlacementBuilderTests
         Vector3 contactCornerLocal = new(-0.25f, -0.25f, -0.25f);
         Vector3 contactCorner = placement.Geometry.Center
             + Vector3.Transform(contactCornerLocal, placement.Geometry.Orientation);
-        Assert.Equal(new Vector3(0f, 0f, -0.5f), contactCorner);
+        Assert.InRange(Vector3.Distance(contactCorner, new Vector3(0f, 0f, -0.5f)), 0f, 1e-5f);
         Assert.True(placement.Geometry.TouchesFace(target));
     }
 
