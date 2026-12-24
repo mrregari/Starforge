@@ -625,7 +625,7 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 20. [x] Vulkan mesh rendering для convex shapes, единая геометрия local/remote и shape-aware place/paste/move/rotate previews — PR #101.
 21. [x] Первые buildable Wedge/CornerWedge/BeveledBox prototypes в Example-мод, с ContentLoader integration test — PR #102.
 22. [ ] Ручная Vulkan/ImGui UX-проверка всех инструментов для convex shapes.
-23. [ ] Чертежи/шаблоны: стабильные PrototypeId, версия формата, валидация совместимости, импорт/экспорт. [x] Базовый Mirror Mode размещения spatial-блоков по ship-local X/Y/Z реализуется в PR #195; зеркалирование выделенных групп и произвольная плоскость остаются открытыми.
+23. [ ] Чертежи/шаблоны: стабильные PrototypeId, версия формата, валидация совместимости, импорт/экспорт. [x] Mirror Mode: размещение новых блоков (PR #195) и зеркальное копирование mixed-выделения по произвольной ship-local плоскости (PR #198); безкопийное преобразование группы остаётся открытым.
 24. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
