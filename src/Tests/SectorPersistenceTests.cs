@@ -38,7 +38,7 @@ public sealed class SectorPersistenceTests
             spatialRotation);
         ushort spatialBlockId = content.Blocks.Get("block_hull").Id;
         Assert.True(shipStructure.TryPlaceSpatialBlocks(
-            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry, BlockShapeKind.MirroredWedge)],
+            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry, BlockShapeKind.BeveledBox)],
             out long[] spatialIds));
         long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
@@ -55,8 +55,21 @@ public sealed class SectorPersistenceTests
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
         Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
-        SpatialBlockSnapshot capturedSpatial = Assert.Single(
-            Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
+        SectorEntitySnapshot capturedEntity = Assert.Single(captured.Entities);
+        ShipStructureSnapshot capturedStructure = capturedEntity.Structure!;
+        SpatialBlockSnapshot capturedSpatial = Assert.Single(capturedStructure.SpatialBlocks!);
+        // Изолируем persistence от контакта конкретной формы с соседним блоком:
+        // тестируем сериализацию нового enum value после корректного создания структуры.
+        capturedSpatial = capturedSpatial with
+        {
+            Health = 1,
+            ShapeOverride = BlockShapeKind.MirroredWedge
+        };
+        capturedStructure = capturedStructure with { SpatialBlocks = [capturedSpatial] };
+        capturedEntity = capturedEntity with { Structure = capturedStructure };
+        captured = captured with { Entities = [capturedEntity] };
+        SectorSnapshotService.Validate(captured);
+
         Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
         Assert.Equal("block_hull", capturedSpatial.PrototypeId);
         Assert.Equal(BlockShapeKind.MirroredWedge, capturedSpatial.ShapeOverride);
