@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Components;
 using GameShared.Networking;
 using GameShared.Security;
