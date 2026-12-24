@@ -16,6 +16,8 @@ public sealed class BlockShapeFoundationTests
     [InlineData(BlockShapeKind.Wedge, 0.5d)]
     [InlineData(BlockShapeKind.CornerWedge, 1d / 6d)]
     [InlineData(BlockShapeKind.BeveledBox, 5d / 6d)]
+    [InlineData(BlockShapeKind.MirroredWedge, 0.5d)]
+    [InlineData(BlockShapeKind.MirroredCornerWedge, 1d / 6d)]
     public void BuiltInShapesProduceClosedConvexGeometry(BlockShapeKind kind, double expectedVolume)
     {
         ConvexBlockShape shape = ConvexBlockShapeLibrary.Get(kind);
@@ -49,6 +51,8 @@ public sealed class BlockShapeFoundationTests
     [InlineData(BlockShapeKind.Wedge, true)]
     [InlineData(BlockShapeKind.CornerWedge, false)]
     [InlineData(BlockShapeKind.BeveledBox, true)]
+    [InlineData(BlockShapeKind.MirroredWedge, true)]
+    [InlineData(BlockShapeKind.MirroredCornerWedge, false)]
     public void ShapeContainmentUsesItsRealHalfSpaces(BlockShapeKind kind, bool containsCenter)
     {
         ConvexBlockShape shape = ConvexBlockShapeLibrary.Get(kind);
