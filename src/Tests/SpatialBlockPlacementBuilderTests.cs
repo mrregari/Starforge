@@ -195,6 +195,31 @@ public sealed class SpatialBlockPlacementBuilderTests
     }
 
     [Fact]
+    public void VoxelGridAlignsARealCornerOnRotatedSupportFace()
+    {
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        var target = new BlockInstanceGeometry(
+            Vector3.Zero,
+            new BlockDimensions(new Vector3(1f, 2f, 1f)),
+            orientation);
+        Vector3 localHit = new(0.5f, 0.4f, 0.1f);
+        Vector3 hit = target.Center + Vector3.Transform(localHit, orientation);
+        Vector3 normal = Vector3.Transform(Vector3.UnitX, orientation);
+        var dimensions = new BlockDimensions(new Vector3(0.5f, 0.5f, 0.5f));
+
+        Assert.True(SpatialBlockPlacementBuilder.TryCreateOnFace(
+            1, target, hit, normal, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.VoxelGrid, 0.5f),
+            out SpatialBlockPlacement placement));
+
+        Vector3 contactCornerLocal = new(-0.25f, -0.25f, -0.25f);
+        Vector3 contactCorner = placement.Geometry.Center
+            + Vector3.Transform(contactCornerLocal, placement.Geometry.Orientation);
+        Assert.Equal(new Vector3(0f, 0f, -0.5f), contactCorner);
+        Assert.True(placement.Geometry.TouchesFace(target));
+    }
+
+    [Fact]
     public void GlobalSnapRejectsGridWithoutAnyPointThatCanTouchSupportFace()
     {
         var target = new BlockInstanceGeometry(
