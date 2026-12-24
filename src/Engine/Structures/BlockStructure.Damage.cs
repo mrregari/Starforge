@@ -20,7 +20,7 @@ public partial class BlockStructure
 
         BlockDefinition? definition = Registry.Find(spatial.Block.Id);
         if (definition is null || spatial.Block.Health == 0
-            || !definition.ShapeGeometry.ContainsPoint(spatial.Geometry, hitPoint, tolerance: 0.025f))
+            || !_spatialWorld.ResolveShape(spatial).ContainsPoint(spatial.Geometry, hitPoint, tolerance: 0.025f))
         {
             return DamageOutcome.None;
         }

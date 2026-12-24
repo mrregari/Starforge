@@ -138,6 +138,7 @@ public sealed class ShipBuilderScene
     private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
     private Vector3 _spatialPlacementDimensions = Vector3.One;
     private bool _matchSupportSize;
+    private bool _matchShape;
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
     private bool _spatialPlacementGridVisible = true;
@@ -202,7 +203,11 @@ public sealed class ShipBuilderScene
 
     private readonly record struct ClipboardBlock(int X, int Y, int Z, ushort BlockId);
     private readonly record struct SpatialClipboardBlock(
-        ushort BlockId, Vector3 RelativeCenter, BlockDimensions Dimensions, Quaternion RelativeOrientation);
+        ushort BlockId,
+        Vector3 RelativeCenter,
+        BlockDimensions Dimensions,
+        Quaternion RelativeOrientation,
+        BlockShapeKind? ShapeOverride = null);
     private sealed record PendingMove((int X, int Y, int Z)[] Sources, int DeltaX, int DeltaY, int DeltaZ);
     private sealed record PendingRotation(
         (int X, int Y, int Z)[] Sources,
@@ -465,6 +470,7 @@ public sealed class ShipBuilderScene
     public bool GhostPreviewValid => GhostPreviewCount > 0 && _ghostPreviewValid;
     public bool SpatialPlacementEnabled => Mode == ClientGameMode.Builder;
     public bool MatchSupportSize => _matchSupportSize;
+    public bool MatchShape => _matchShape;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
     public float SpatialPlacementGridSize => _spatialPlacementGridSize;
@@ -665,6 +671,7 @@ public sealed class ShipBuilderScene
     }
 
     public void SetMatchSupportSize(bool enabled) => _matchSupportSize = enabled;
+    public void SetMatchShape(bool enabled) => _matchShape = enabled;
 
     public void SetSpatialPlacementSnapMode(SpatialBlockSnapMode mode)
     {
@@ -1825,7 +1832,7 @@ public sealed class ShipBuilderScene
 
                     BlockInstanceGeometry geometry = spatial.Geometry;
                     float health = Math.Clamp(
-                        spatial.Block.Health / (float)definition.GetMaximumHealth(geometry.Dimensions), 0f, 1f);
+                        spatial.Block.Health / (float)definition.GetMaximumHealth(geometry.Dimensions, spatial.ShapeOverride), 0f, 1f);
                     Vector3 remoteColor = definition.Color * (0.4f + 0.6f * health);
                     Matrix4x4 remoteModel = Matrix4x4.CreateScale(geometry.Dimensions.Value)
                         * Matrix4x4.CreateFromQuaternion(geometry.Orientation)
@@ -1838,7 +1845,7 @@ public sealed class ShipBuilderScene
                         Color = new Vector4(remoteColor, 1f),
                         LightTint = new Vector4(blockLight, 0.25f),
                         NormalScale = GetInverseScale(geometry.Dimensions.Value),
-                        MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
+                        MeshId = ConvexBlockMeshBuilder.GetMeshId(spatial.ShapeOverride ?? definition.Shape),
                     });
                 }
 
@@ -1941,7 +1948,8 @@ public sealed class ShipBuilderScene
 
             Vector3 dimensions = spatialBlock.Geometry.Dimensions.Value;
             float healthFraction = Math.Clamp(
-                spatialBlock.Block.Health / (float)definition.GetMaximumHealth(spatialBlock.Geometry.Dimensions),
+                spatialBlock.Block.Health / (float)definition.GetMaximumHealth(
+                    spatialBlock.Geometry.Dimensions, spatialBlock.ShapeOverride),
                 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
             bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
@@ -1968,7 +1976,7 @@ public sealed class ShipBuilderScene
                 Color = new Vector4(blockColor, 1f),
                 LightTint = new Vector4(blockLight, tint),
                 NormalScale = GetInverseScale(dimensions),
-                MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
+                MeshId = ConvexBlockMeshBuilder.GetMeshId(spatialBlock.ShapeOverride ?? definition.Shape),
             });
         }
 
@@ -2284,7 +2292,8 @@ public sealed class ShipBuilderScene
                     block.Block.Id,
                     block.Geometry.Center - mixedAnchor.Geometry.Center,
                     block.Geometry.Dimensions,
-                    block.Geometry.Orientation));
+                    block.Geometry.Orientation,
+                    block.ShapeOverride));
             }
 
             if (legacyClipboard.Length == 0 || spatialClipboard.Count == 0)
@@ -2333,7 +2342,8 @@ public sealed class ShipBuilderScene
                     block.Block.Id,
                     Vector3.Transform(block.Geometry.Center - root.Geometry.Center, inverseRoot),
                     block.Geometry.Dimensions,
-                    Quaternion.Normalize(inverseRoot * block.Geometry.Orientation)));
+                    Quaternion.Normalize(inverseRoot * block.Geometry.Orientation),
+                    block.ShapeOverride));
             }
 
             _clipboard = null;
@@ -2465,7 +2475,7 @@ public sealed class ShipBuilderScene
                         pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
                         block.Geometry.Dimensions,
                         Quaternion.Normalize(rotation * block.Geometry.Orientation));
-                    _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+                    _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry, block.ShapeOverride));
                 }
 
                 _ghostPreviewValid = Ship.CanRotateMixedBlocks(
@@ -2519,7 +2529,7 @@ public sealed class ShipBuilderScene
                     block.Geometry.Center + offset,
                     block.Geometry.Dimensions,
                     block.Geometry.Orientation);
-                _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+                _spatialGhostPreviews.Add(new SpatialBlockPlacement(block.Block.Id, geometry, block.ShapeOverride));
             }
 
             _ghostPreviewValid = Ship.CanMoveMixedBlocks(legacySources, spatialIds, offset);
@@ -2546,7 +2556,7 @@ public sealed class ShipBuilderScene
                     pivot + Vector3.Transform(block.Geometry.Center - pivot, rotation),
                     block.Geometry.Dimensions,
                     Quaternion.Normalize(rotation * block.Geometry.Orientation));
-                previews.Add(new SpatialBlockPlacement(block.Block.Id, geometry));
+                previews.Add(new SpatialBlockPlacement(block.Block.Id, geometry, block.ShapeOverride));
             }
 
             _spatialGhostPreviews.AddRange(previews);
@@ -2580,7 +2590,8 @@ public sealed class ShipBuilderScene
                     scaleAnchor.InstanceId, resizedDimensions, _spatialScaleGizmoFace,
                     out BlockInstanceGeometry resizedGeometry))
             {
-                _spatialGhostPreviews.Add(new SpatialBlockPlacement(scaleAnchor.Block.Id, resizedGeometry));
+                _spatialGhostPreviews.Add(new SpatialBlockPlacement(
+                    scaleAnchor.Block.Id, resizedGeometry, scaleAnchor.ShapeOverride));
                 _ghostPreviewValid = Ship.CanSetSpatialGeometry(scaleAnchor.InstanceId, resizedGeometry);
             }
             return;
@@ -2615,7 +2626,8 @@ public sealed class ShipBuilderScene
                     new BlockInstanceGeometry(
                         block.Geometry.Center + offset,
                         block.Geometry.Dimensions,
-                        block.Geometry.Orientation)));
+                        block.Geometry.Orientation),
+                    block.ShapeOverride));
             }
 
             _spatialGhostPreviews.AddRange(previews);
@@ -2775,7 +2787,8 @@ public sealed class ShipBuilderScene
                 Color = new Vector4(color, 0.34f),
                 LightTint = new Vector4(blockLight, 0.12f),
                 NormalScale = GetInverseScale(geometry.Dimensions.Value),
-                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(definition.Shape, ghost: true),
+                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(
+                    placement.ShapeOverride ?? definition.Shape, ghost: true),
             });
         }
 
@@ -4353,6 +4366,7 @@ public sealed class ShipBuilderScene
             out SpatialBlockPlacement rootPlacement))
             return false;
 
+        rootPlacement = rootPlacement with { ShapeOverride = root.ShapeOverride };
         Quaternion rootOrientation = rootPlacement.Geometry.Orientation;
         var result = new SpatialBlockPlacement[_spatialClipboard.Length];
         for (int i = 0; i < _spatialClipboard.Length; i++)
@@ -4362,7 +4376,7 @@ public sealed class ShipBuilderScene
                 + Vector3.Transform(block.RelativeCenter, rootOrientation);
             Quaternion orientation = Quaternion.Normalize(rootOrientation * block.RelativeOrientation);
             var geometry = new BlockInstanceGeometry(center, block.Dimensions, orientation);
-            result[i] = new SpatialBlockPlacement(block.BlockId, geometry);
+            result[i] = new SpatialBlockPlacement(block.BlockId, geometry, block.ShapeOverride);
         }
 
         placements = result;
@@ -4395,7 +4409,7 @@ public sealed class ShipBuilderScene
                 anchorCenter + block.RelativeCenter,
                 block.Dimensions,
                 block.RelativeOrientation);
-            placements[i] = new SpatialBlockPlacement(block.BlockId, geometry);
+            placements[i] = new SpatialBlockPlacement(block.BlockId, geometry, block.ShapeOverride);
         }
 
         spatialPlacements = placements;
@@ -4435,11 +4449,13 @@ public sealed class ShipBuilderScene
     private bool TryGetSpatialPlacementTarget(
         out BlockInstanceGeometry targetGeometry,
         out Vector3 hitPoint,
-        out Vector3 outwardNormal)
+        out Vector3 outwardNormal,
+        out BlockShapeKind supportShape)
     {
         targetGeometry = default;
         hitPoint = default;
         outwardNormal = default;
+        supportShape = BlockShapeKind.Box;
         if (Mode != ClientGameMode.Builder)
             return false;
 
@@ -4450,6 +4466,7 @@ public sealed class ShipBuilderScene
                 return false;
 
             targetGeometry = _spatialTarget.Block.Geometry;
+            supportShape = ResolveSpatialShape(_spatialTarget.Block);
             hitPoint = Vector3.Transform(_spatialTarget.Position, inverseWorld);
             outwardNormal = Vector3.TransformNormal(_spatialTarget.Normal, inverseWorld);
             return outwardNormal.LengthSquared() > 1e-12f;
@@ -4463,6 +4480,7 @@ public sealed class ShipBuilderScene
             return false;
 
         targetGeometry = legacyTarget.Geometry;
+        supportShape = ResolveSpatialShape(legacyTarget);
         Vector3 gridCenter = new(
             Ship.Grid.SizeX * 0.5f,
             Ship.Grid.SizeY * 0.5f,
@@ -4471,6 +4489,9 @@ public sealed class ShipBuilderScene
         outwardNormal = _target.Normal;
         return outwardNormal.LengthSquared() > 1e-12f;
     }
+
+    private BlockShapeKind ResolveSpatialShape(SpatialBlock block) =>
+        block.ShapeOverride ?? _registry.Find(block.Block.Id)?.Shape ?? BlockShapeKind.Box;
 
     private bool TryCreateSpatialPlacement(out SpatialBlockPlacement placement)
     {
@@ -4481,7 +4502,8 @@ public sealed class ShipBuilderScene
             || !TryGetSpatialPlacementTarget(
                 out BlockInstanceGeometry targetGeometry,
                 out Vector3 hitPoint,
-                out Vector3 outwardNormal))
+                out Vector3 outwardNormal,
+                out BlockShapeKind supportShape))
             return false;
 
         Vector3 placementDimensions = _matchSupportSize
@@ -4495,9 +4517,18 @@ public sealed class ShipBuilderScene
             _spatialPlacementSnapMode,
             _spatialPlacementGridSize,
             GetSpatialPlacementGridOrigin());
-        return SpatialBlockPlacementBuilder.TryCreateOnFace(
+        if (!SpatialBlockPlacementBuilder.TryCreateOnFace(
             SelectedBlock.Id, targetGeometry, hitPoint, outwardNormal,
-            finalDimensions, settings, out placement);
+            finalDimensions, settings, out placement))
+            return false;
+
+        placement = placement with
+        {
+            ShapeOverride = _matchShape && supportShape != SelectedBlock.Shape
+                ? supportShape
+                : null
+        };
+        return true;
     }
 
     private Vector3 GetSpatialPlacementGridOrigin() =>
@@ -4513,7 +4544,8 @@ public sealed class ShipBuilderScene
             || !TryGetSpatialPlacementTarget(
                 out BlockInstanceGeometry targetGeometry,
                 out _,
-                out Vector3 outwardNormal))
+                out Vector3 outwardNormal,
+                out _))
             return;
 
         float normalLengthSquared = outwardNormal.LengthSquared();

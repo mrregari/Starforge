@@ -80,7 +80,8 @@ public readonly record struct SpatialBlockSnapshot(
     ushort Health,
     Vector3Snapshot Center,
     Vector3Snapshot Size,
-    QuaternionSnapshot Orientation);
+    QuaternionSnapshot Orientation,
+    BlockShapeKind? ShapeOverride = null);
 
 public sealed record BlockParameterSnapshot(string Name, ParameterType Type, double Number = 0, string? Text = null, Vector3Snapshot? Vector = null, bool Boolean = false);
 
@@ -97,7 +98,8 @@ public static class SectorSnapshotService
     public const int SixthVersion = 6;
     public const int SeventhVersion = 7;
     public const int EighthVersion = 8;
-    public const int CurrentVersion = EighthVersion;
+    public const int NinthVersion = 9;
+    public const int CurrentVersion = NinthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -369,6 +371,7 @@ public static class SectorSnapshotService
             && snapshot.Version != FifthVersion
             && snapshot.Version != SixthVersion
             && snapshot.Version != SeventhVersion
+            && snapshot.Version != EighthVersion
             && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
                 $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion}, {SixthVersion} и {CurrentVersion}.");
@@ -538,7 +541,8 @@ public static class SectorSnapshotService
                 spatial.Block.Health,
                 Vector3Snapshot.From(spatial.Geometry.Center),
                 Vector3Snapshot.From(spatial.Geometry.Dimensions.Value),
-                QuaternionSnapshot.From(spatial.Geometry.Orientation)));
+                QuaternionSnapshot.From(spatial.Geometry.Orientation),
+                spatial.ShapeOverride));
         }
 
         if (blocks.Count + spatialBlocks.Count > BlockStructure.MaximumSpatialBlockCount)
@@ -587,7 +591,8 @@ public static class SectorSnapshotService
                 spatialBlocks[i] = new SpatialBlock(
                     saved.InstanceId,
                     new Block(definition.Id, saved.Health),
-                    geometry);
+                    geometry,
+                    saved.ShapeOverride);
             }
 
             if (!structure.TryReplaceSpatialBlocks(spatialBlocks))
@@ -714,14 +719,12 @@ public static class SectorSnapshotService
                 : null;
             if (definition is null || !definition.Buildable
                 || definition.IsCore || saved.Health == 0
+                || (saved.ShapeOverride is { } shape && !Enum.IsDefined(shape))
                 || !BlockDimensions.TryCreate(saved.Size.ToVector3(), out BlockDimensions dimensions))
                 throw new InvalidDataException("Снимок содержит недопустимый freeform prototype, размер или здоровье.");
 
-            double scaledHealth = Math.Clamp(
-                Math.Round(definition.MaxHealth * dimensions.Volume, MidpointRounding.AwayFromZero),
-                1d,
-                ushort.MaxValue);
-            if (saved.Health > scaledHealth)
+            ushort maximumHealth = definition.GetMaximumHealth(dimensions, saved.ShapeOverride);
+            if (saved.Health > maximumHealth)
                 throw new InvalidDataException("Здоровье freeform-блока превышает его физическую прочность.");
 
             var geometry = new BlockInstanceGeometry(
@@ -731,7 +734,8 @@ public static class SectorSnapshotService
             spatialBlocks[i] = new SpatialBlock(
                 saved.InstanceId,
                 new Block(definition.Id, saved.Health),
-                geometry);
+                geometry,
+                saved.ShapeOverride);
         }
 
         if (!validation.TryReplaceSpatialBlocks(spatialBlocks))
@@ -798,7 +802,8 @@ public static class SectorSnapshotService
                 || !IsFinite(spatial.Center)
                 || !IsFinite(spatial.Size)
                 || !BlockDimensions.IsSupported(spatial.Size.ToVector3())
-                || !IsFinite(spatial.Orientation))
+                || !IsFinite(spatial.Orientation)
+                || (spatial.ShapeOverride is { } shape && !Enum.IsDefined(shape)))
                 throw new InvalidDataException($"Сущность {entityId} содержит некорректный freeform-блок.");
 
             Quaternion rotation = spatial.Orientation.ToQuaternion();

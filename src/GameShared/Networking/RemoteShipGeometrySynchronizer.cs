@@ -56,7 +56,7 @@ public static class RemoteShipGeometrySynchronizer
                 || registry.Find(instance.Block.Id) is not BlockDefinition definition)
                 return false;
 
-            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions))
+            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions, instance.ShapeOverride))
                 return false;
         }
 
@@ -129,7 +129,7 @@ public static class RemoteShipGeometrySynchronizer
                 || registry.Find(instance.Block.Id) is not BlockDefinition definition)
                 return RemoteShipGeometryApplyStatus.InvalidDelta;
 
-            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions))
+            if (instance.Block.Health > definition.GetMaximumHealth(instance.Geometry.Dimensions, instance.ShapeOverride))
                 return RemoteShipGeometryApplyStatus.InvalidDelta;
 
             spatial[instance.InstanceId] = change;

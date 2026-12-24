@@ -160,6 +160,9 @@ public static class ShipBuilderUi
             bool matchSupportSize = scene.MatchSupportSize;
             if (ImGui.Checkbox("MATCH SUPPORT SIZE"u8, ref matchSupportSize))
                 scene.SetMatchSupportSize(matchSupportSize);
+            bool matchShape = scene.MatchShape;
+            if (ImGui.Checkbox("MATCH SUPPORT SHAPE"u8, ref matchShape))
+                scene.SetMatchShape(matchShape);
 
             if (scene.CanUseSpatialPlacement && scene.SelectedBlock.CanResize)
             {

@@ -6,7 +6,8 @@ namespace Engine.World;
 public readonly record struct SpatialBlock(
     long InstanceId,
     Block Block,
-    BlockInstanceGeometry Geometry);
+    BlockInstanceGeometry Geometry,
+    BlockShapeKind? ShapeOverride = null);
 
 /// <summary>Результат точного пересечения луча с блоком произвольного размера.</summary>
 public readonly record struct SpatialBlockRaycastHit(
@@ -67,6 +68,12 @@ public sealed class SpatialBlockWorld
 
     /// <summary>Поставщик convex-геометрии по prototype BlockId; staging worlds должны наследовать тот же resolver.</summary>
     public Func<ushort, ConvexBlockShape> ShapeResolver => _shapeResolver;
+
+    /// <summary>Фактическая convex-форма spatial-экземпляра: override либо форма прототипа.</summary>
+    public ConvexBlockShape ResolveShape(SpatialBlock block) =>
+        block.ShapeOverride is { } shape
+            ? ConvexBlockShapeLibrary.Get(shape)
+            : ResolveShape(block);
 
     public int Count => _blocks.Count;
 
@@ -188,7 +195,7 @@ public sealed class SpatialBlockWorld
         foreach (long id in candidates.Order())
         {
             SpatialBlock candidate = _blocks[id];
-            if (!_shapeResolver(candidate.Block.Id).ContainsPoint(candidate.Geometry, point))
+            if (!ResolveShape(candidate).ContainsPoint(candidate.Geometry, point))
                 continue;
 
             block = candidate;
@@ -213,7 +220,7 @@ public sealed class SpatialBlockWorld
         return candidates
             .Select(id => _blocks[id])
             .Where(block => ConvexBlockCollision.Overlaps(
-                queryShape, geometry, _shapeResolver(block.Block.Id), block.Geometry))
+                queryShape, geometry, ResolveShape(block), block.Geometry))
             .OrderBy(block => block.InstanceId)
             .ToArray();
     }
@@ -221,8 +228,8 @@ public sealed class SpatialBlockWorld
     /// <summary>Проверяет площадь контакта реальных граней двух shape-instance.</summary>
     public bool TouchesFace(SpatialBlock first, SpatialBlock second, float tolerance = 1e-4f) =>
         ConvexBlockCollision.TouchesFace(
-            _shapeResolver(first.Block.Id), first.Geometry,
-            _shapeResolver(second.Block.Id), second.Geometry,
+            ResolveShape(first), first.Geometry,
+            ResolveShape(second), second.Geometry,
             tolerance);
 
     /// <summary>Проверяет контакт реальной грани нового прототипа с существующим экземпляром.</summary>
@@ -233,7 +240,7 @@ public sealed class SpatialBlockWorld
         float tolerance = 1e-4f) =>
         ConvexBlockCollision.TouchesFace(
             _shapeResolver(firstBlockId), firstGeometry,
-            _shapeResolver(second.Block.Id), second.Geometry,
+            ResolveShape(second), second.Geometry,
             tolerance);
 
     /// <summary>Проверяет и возвращает точные пересечения нового прототипа с существующей геометрией.</summary>
@@ -256,7 +263,7 @@ public sealed class SpatialBlockWorld
             .Select(id => _blocks[id])
             .Where(block => ConvexBlockCollision.Overlaps(
                 queryShape, geometry,
-                _shapeResolver(block.Block.Id), block.Geometry))
+                ResolveShape(block), block.Geometry))
             .OrderBy(block => block.InstanceId)
             .ToArray();
     }
@@ -272,13 +279,13 @@ public sealed class SpatialBlockWorld
             return [];
 
         HashSet<long> candidates = CollectCandidates(min, max);
-        ConvexBlockShape queryShape = _shapeResolver(query.Block.Id);
+        ConvexBlockShape queryShape = ResolveShape(query);
         return candidates
             .Where(id => id != query.InstanceId)
             .Select(id => _blocks[id])
             .Where(block => ConvexBlockCollision.Overlaps(
                 queryShape, query.Geometry,
-                _shapeResolver(block.Block.Id), block.Geometry))
+                ResolveShape(block), block.Geometry))
             .OrderBy(block => block.InstanceId)
             .ToArray();
     }
@@ -320,7 +327,7 @@ public sealed class SpatialBlockWorld
                 continue;
 
             SpatialBlock block = _blocks[id];
-            if (!_shapeResolver(block.Block.Id).TryRaycast(
+            if (!ResolveShape(block).TryRaycast(
                     block.Geometry, origin, direction, maximumDistance,
                     out float distance, out Vector3 normal))
                 continue;
@@ -357,7 +364,7 @@ public sealed class SpatialBlockWorld
     {
         HashSet<long> candidates = CollectCandidates(range);
         var overlaps = new List<SpatialBlock>();
-        ConvexBlockShape candidateShape = _shapeResolver(candidate.Block.Id);
+        ConvexBlockShape candidateShape = ResolveShape(candidate);
         foreach (long id in candidates)
         {
             if (id == candidate.InstanceId)
@@ -366,7 +373,7 @@ public sealed class SpatialBlockWorld
             SpatialBlock existing = _blocks[id];
             if (ConvexBlockCollision.Overlaps(
                 candidateShape, candidate.Geometry,
-                _shapeResolver(existing.Block.Id), existing.Geometry))
+                ResolveShape(existing), existing.Geometry))
                 overlaps.Add(existing);
         }
 
@@ -492,7 +499,8 @@ public sealed class SpatialBlockWorld
         block.InstanceId > 0
         && !block.Block.IsAir
         && block.Block.Health > 0
-        && block.Geometry.IsValid;
+        && block.Geometry.IsValid
+        && (block.ShapeOverride is null || Enum.IsDefined(block.ShapeOverride.Value));
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
