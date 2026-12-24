@@ -2086,6 +2086,79 @@ public sealed class ShipBuilderScene
         && (Mode == ClientGameMode.Builder || _targetStructure is null
             || _spatialTarget.Distance < _target.Distance);
 
+    /// <summary>
+    /// Выделяет все небазовые блоки корабля, совпадающие с текущим выбранным прототипом или convex-формой.
+    /// При превышении лимита прежнее выделение остаётся нетронутым.
+    /// </summary>
+    public bool SelectMatchingBlocks(BlockSelectionFilterKind filter, bool additive = false)
+    {
+        if (Mode != ClientGameMode.Builder || !Enum.IsDefined(filter))
+            return false;
+
+        var nextLegacy = additive
+            ? new HashSet<(int X, int Y, int Z)>(_selectedBlocks)
+            : new HashSet<(int X, int Y, int Z)>();
+        var nextSpatial = additive
+            ? new HashSet<long>(_selectedSpatialBlocks)
+            : new HashSet<long>();
+
+        foreach (SpatialBlock candidate in Ship.EnumerateSpatialBlocks())
+        {
+            BlockDefinition? definition = _registry.Find(candidate.Block.Id);
+            if (definition is null || definition.IsCore)
+                continue;
+
+            BlockShapeKind effectiveShape = candidate.ShapeOverride ?? definition.Shape;
+            if (!BlockSelectionFilter.Matches(
+                definition.PrototypeId,
+                effectiveShape,
+                SelectedBlock.PrototypeId,
+                SelectedBlock.Shape,
+                filter))
+                continue;
+
+            if (Ship.TryGetLegacyCell(candidate.InstanceId, out var legacyCell))
+                nextLegacy.Add(legacyCell);
+            else if (!Ship.IsLegacySpatialBlock(candidate.InstanceId))
+                nextSpatial.Add(candidate.InstanceId);
+
+            if (nextLegacy.Count + nextSpatial.Count > BlockStructure.MaximumBatchPlacementCount)
+            {
+                Console.WriteLine("Фильтр не применён: выделение ограничено 256 блоками; прежнее выделение сохранено.");
+                return false;
+            }
+        }
+
+        if (nextLegacy.Count + nextSpatial.Count == 0)
+        {
+            if (!additive)
+                ClearSelection();
+            Console.WriteLine("По текущему фильтру блоки не найдены.");
+            return false;
+        }
+
+        _selectedBlocks.Clear();
+        _selectedBlocks.UnionWith(nextLegacy);
+        _selectedSpatialBlocks.Clear();
+        _selectedSpatialBlocks.UnionWith(nextSpatial);
+
+        if (_selectedBlocks.Count > 0 && !_selectedBlocks.Contains(_selectionAnchor))
+            _selectionAnchor = _selectedBlocks.OrderBy(cell => cell.X)
+                .ThenBy(cell => cell.Y).ThenBy(cell => cell.Z).First();
+        else if (_selectedBlocks.Count == 0)
+            _selectionAnchor = default;
+
+        if (_selectedSpatialBlocks.Count > 0 && !_selectedSpatialBlocks.Contains(_spatialSelectionAnchor))
+            _spatialSelectionAnchor = _selectedSpatialBlocks.Min();
+        else if (_selectedSpatialBlocks.Count == 0)
+            _spatialSelectionAnchor = 0;
+
+        Console.WriteLine(
+            $"Фильтр {filter}: выделено блоков {SelectedBlockCount} " +
+            $"(legacy: {_selectedBlocks.Count}, spatial: {_selectedSpatialBlocks.Count}).");
+        return true;
+    }
+
     private void SelectTarget(bool selectConnectedGroup, bool addToSelection)
     {
         if (!addToSelection)
