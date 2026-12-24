@@ -69,6 +69,56 @@ public sealed class SpatialBlockMirrorBuilderTests
     }
 
     [Fact]
+    public void MirrorReflectsVerticesAcrossArbitraryShipLocalPlane()
+    {
+        var geometry = new BlockInstanceGeometry(
+            new Vector3(1.25f, -2.5f, 0.75f),
+            new BlockDimensions(new Vector3(2f, 0.75f, 1.25f)),
+            Quaternion.Normalize(Quaternion.CreateFromYawPitchRoll(0.37f, -0.61f, 0.28f)));
+        var source = new SpatialBlockPlacement(17, geometry, BlockShapeKind.CornerWedge);
+        Vector3 normal = Vector3.Normalize(new Vector3(1f, 2f, -0.75f));
+        const float planeOffset = 0.35f;
+
+        Assert.True(SpatialBlockMirrorBuilder.TryCreateMirror(
+            source, BlockShapeKind.CornerWedge, normal * 3f, planeOffset,
+            out SpatialBlockPlacement mirrored));
+
+        BlockShapeKind mirroredShape = SpatialBlockMirrorBuilder.GetMirroredShape(BlockShapeKind.CornerWedge);
+        ConvexBlockShape originalConvex = ConvexBlockShapeLibrary.Get(BlockShapeKind.CornerWedge);
+        ConvexBlockShape mirroredConvex = ConvexBlockShapeLibrary.Get(mirroredShape);
+        Vector3 dimensions = geometry.Dimensions.Value;
+        Vector3[] expectedVertices = originalConvex.Vertices
+            .Select(vertex =>
+            {
+                Vector3 point = geometry.ToStructurePoint(vertex * dimensions);
+                return point - 2f * (Vector3.Dot(point, normal) - planeOffset) * normal;
+            })
+            .ToArray();
+        Vector3[] actualVertices = mirroredConvex.Vertices
+            .Select(vertex => mirrored.Geometry.ToStructurePoint(vertex * dimensions))
+            .ToArray();
+
+        foreach (Vector3 expected in expectedVertices)
+        {
+            float nearestDistance = actualVertices.Min(actual => Vector3.Distance(actual, expected));
+            Assert.InRange(nearestDistance, 0f, 1e-4f);
+        }
+    }
+
+    [Fact]
+    public void ArbitraryMirrorRejectsZeroNormalAndNonFiniteOffset()
+    {
+        var source = new SpatialBlockPlacement(
+            4,
+            new BlockInstanceGeometry(Vector3.Zero, BlockDimensions.Unit, Quaternion.Identity));
+
+        Assert.False(SpatialBlockMirrorBuilder.TryCreateMirror(
+            source, BlockShapeKind.Box, Vector3.Zero, 0f, out _));
+        Assert.False(SpatialBlockMirrorBuilder.TryCreateMirror(
+            source, BlockShapeKind.Box, Vector3.UnitX, float.PositiveInfinity, out _));
+    }
+
+    [Fact]
     public void MirroringInheritedWedgeStoresExplicitMirroredShapeOverride()
     {
         var source = new SpatialBlockPlacement(
