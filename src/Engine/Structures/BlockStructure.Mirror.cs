@@ -1,4 +1,5 @@
 using System.Numerics;
+using Engine.Parameters;
 using Engine.World;
 
 namespace Engine.Structures;
@@ -42,13 +43,13 @@ public partial class BlockStructure
         if (IsDestroyed
             || Stats.DisconnectedCount != 0
             || sourceInstanceIds.Count is < 1 or > MaximumBatchPlacementCount
-            || !IsFiniteVector(planeNormal)
+            || !IsFinitePlaneNormal(planeNormal)
             || !float.IsFinite(normalLengthSquared)
             || normalLengthSquared < 1e-12f
-            || !float.IsFinite(planeOffset)
-            || _nextSpatialInstanceId >= long.MaxValue - sourceInstanceIds.Count)
+            || !float.IsFinite(planeOffset))
             return false;
 
+        SynchronizeLegacyGrid();
         Vector3 normalizedNormal = Vector3.Normalize(planeNormal);
         var uniqueSources = new HashSet<long>();
         var candidates = new List<SpatialBlock>(sourceInstanceIds.Count);
@@ -177,4 +178,7 @@ public partial class BlockStructure
         message = $"Зеркально скопировано: {createdIds.Length} блок(ов).";
         return true;
     }
+
+    private static bool IsFinitePlaneNormal(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 }
