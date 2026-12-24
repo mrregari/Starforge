@@ -3126,15 +3126,18 @@ public sealed class ShipBuilderScene
         }
 
         Vector3 dimensions = selected.Geometry.Dimensions.Value;
-        switch (_spatialScaleGizmoAxis)
+        switch (_spatialScaleGizmoFace)
         {
-            case BlockRotationAxis.X:
+            case SpatialBlockFace.NegativeX:
+            case SpatialBlockFace.PositiveX:
                 dimensions.X += _spatialScaleGizmoDelta;
                 break;
-            case BlockRotationAxis.Y:
+            case SpatialBlockFace.NegativeY:
+            case SpatialBlockFace.PositiveY:
                 dimensions.Y += _spatialScaleGizmoDelta;
                 break;
-            case BlockRotationAxis.Z:
+            case SpatialBlockFace.NegativeZ:
+            case SpatialBlockFace.PositiveZ:
                 dimensions.Z += _spatialScaleGizmoDelta;
                 break;
             default:
