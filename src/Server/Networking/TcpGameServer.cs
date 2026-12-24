@@ -69,6 +69,7 @@ public sealed class TcpGameServer(
     private readonly ConcurrentDictionary<long, Task> _clientTasks = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaximumConcurrentConnections, MaximumConcurrentConnections);
     private readonly SemaphoreSlim _handshakeSlots = new(MaximumConcurrentHandshakes, MaximumConcurrentHandshakes);
+    private readonly SemaphoreSlim _blueprintUploadSlots = new(8, 8);
     private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
@@ -1095,6 +1096,7 @@ public sealed class TcpGameServer(
                     _connectionSnapshot = _clients.Values.ToArray();
                 if (connection is not null)
                 {
+                    ReleaseBlueprintUploadSlot(connection);
                     if (_builderRoomStore is not null)
                     {
                         try
@@ -1650,6 +1652,7 @@ public sealed class TcpGameServer(
                     builderControl.SetInput(ShipControlState.Neutral);
                 }
 
+                ReleaseBlueprintUploadSlot(sender);
                 sender.ClearBlueprintImportState();
                 sender.IsBuilderMode = true;
             }
@@ -1751,6 +1754,7 @@ public sealed class TcpGameServer(
 
                 sender.HasSuspendedMotion = false;
                 sender.IsPublishingShip = false;
+                ReleaseBlueprintUploadSlot(sender);
                 sender.ClearBlueprintImportState();
                 sender.IsBuilderMode = false;
             }
@@ -2599,27 +2603,81 @@ public sealed class TcpGameServer(
         CancellationToken cancellationToken)
     {
         bool accepted = false;
+        bool reserved = false;
         string message = "Некорректное начало передачи чертежа.";
         if (command is not null && command.IsValid)
         {
-            lock (_simulationLock)
+            if (!await _blueprintUploadSlots.WaitAsync(0, cancellationToken))
             {
-                if (!sender.IsBuilderMode)
-                    message = "Импорт чертежа доступен только в личной строительной комнате.";
-                else
-                    accepted = sender.TryBeginBlueprintUpload(command, out message);
+                message = "Сервер уже принимает максимальное количество чертежей. Повторите попытку позже.";
+            }
+            else if (!sender.TryReserveBlueprintUploadSlot())
+            {
+                _blueprintUploadSlots.Release();
+                message = "У этой сессии уже есть незавершённая передача чертежа.";
+            }
+            else
+            {
+                reserved = true;
+                lock (_simulationLock)
+                {
+                    if (!sender.IsBuilderMode)
+                        message = "Импорт чертежа доступен только в личной строительной комнате.";
+                    else
+                        accepted = sender.TryBeginBlueprintUpload(command, out message);
+                }
             }
         }
 
-        if (accepted)
+        if (!accepted)
+        {
+            if (reserved)
+                ReleaseBlueprintUploadSlot(sender);
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command?.RequestId ?? 0,
+                Accepted: false,
+                Message: message,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        _ = ExpireBlueprintUploadAsync(sender, command!.RequestId, _shutdown.Token);
+    }
+
+    private async Task ExpireBlueprintUploadAsync(
+        ClientConnection sender,
+        long requestId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(46), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (!sender.TryExpireBlueprintUpload(requestId))
             return;
 
-        await sender.SendAsync(new ServerMessage(
-            NetworkMessageTypes.CommandResult,
-            RequestId: command?.RequestId ?? 0,
-            Accepted: false,
-            Message: message,
-            Revision: sender.Revision), cancellationToken);
+        ReleaseBlueprintUploadSlot(sender);
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: requestId,
+                Accepted: false,
+                Message: "Передача чертежа истекла по таймауту. Начните предпросмотр заново.",
+                Revision: sender.Revision), cancellationToken);
+        }
+    }
+
+    private void ReleaseBlueprintUploadSlot(ClientConnection sender)
+    {
+        if (sender.TryReleaseBlueprintUploadSlot())
+            _blueprintUploadSlots.Release();
     }
 
     private async Task ProcessBlueprintImportChunkAsync(
@@ -2631,6 +2689,8 @@ public sealed class TcpGameServer(
         {
             if (command is not null)
                 sender.CancelBlueprintImport(command.RequestId, token: null);
+            if (!sender.HasBlueprintUpload)
+                ReleaseBlueprintUploadSlot(sender);
             await sender.SendAsync(new ServerMessage(
                 NetworkMessageTypes.CommandResult,
                 RequestId: command?.RequestId ?? 0,
@@ -2646,6 +2706,8 @@ public sealed class TcpGameServer(
             out long expectedRevision,
             out string expectedSha256,
             out string appendError);
+        if (!sender.HasBlueprintUpload)
+            ReleaseBlueprintUploadSlot(sender);
         if (!appended)
         {
             await sender.SendAsync(new ServerMessage(
@@ -2821,9 +2883,12 @@ public sealed class TcpGameServer(
         ClientBlueprintImportCancel? command,
         CancellationToken cancellationToken)
     {
+        bool hadUpload = sender.HasBlueprintUpload;
         bool cancelled = command is not null
             && command.IsValid
             && sender.CancelBlueprintImport(command.UploadRequestId, command.Token);
+        if (hadUpload && !sender.HasBlueprintUpload)
+            ReleaseBlueprintUploadSlot(sender);
         await sender.SendAsync(new ServerMessage(
             NetworkMessageTypes.CommandResult,
             RequestId: command?.RequestId ?? 0,
@@ -4236,7 +4301,10 @@ public sealed class TcpGameServer(
         _listener.Stop();
 
         foreach (var connection in _clients.Values)
+        {
+            ReleaseBlueprintUploadSlot(connection);
             connection.Dispose();
+        }
 
         if (_acceptTask is not null)
         {
@@ -4258,6 +4326,8 @@ public sealed class TcpGameServer(
             await _autosaveTask;
         if (_builderAutosaveTask is not null)
             await _builderAutosaveTask;
+
+        _blueprintUploadSlots.Dispose();
 
         try
         {
