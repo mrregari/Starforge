@@ -139,6 +139,33 @@ public sealed class SpatialBlockWorldTests
     }
 
     [Fact]
+    public void PerInstanceShapeOverrideControlsBroadphaseNarrowphaseAndPointLookup()
+    {
+        ConvexBlockShape box = ConvexBlockShapeLibrary.Get(BlockShapeKind.Box);
+        var world = new SpatialBlockWorld(shapeResolver: _ => box);
+        SpatialBlock wedgeA = CreateBlock(1, Vector3.Zero, Vector3.One) with
+        {
+            ShapeOverride = BlockShapeKind.Wedge
+        };
+        SpatialBlock wedgeB = CreateBlock(2, new Vector3(0.5f, 0.5f, 0f), Vector3.One) with
+        {
+            ShapeOverride = BlockShapeKind.Wedge
+        };
+
+        // Два клина не пересекаются, хотя их OBB пересекаются.
+        Assert.True(world.TryAdd(wedgeA));
+        Assert.True(world.TryAdd(wedgeB));
+        Assert.False(world.TouchesFace(wedgeA, wedgeB));
+
+        // Проверяем point lookup отдельно: второй клин может содержать точку,
+        // находящуюся в пустой части OBB первого клина.
+        var pointWorld = new SpatialBlockWorld(shapeResolver: _ => box);
+        Assert.True(pointWorld.TryAdd(wedgeA));
+        Assert.True(pointWorld.TryGetContainingPoint(new Vector3(-0.25f, -0.25f, 0f), out _));
+        Assert.False(pointWorld.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
+    }
+
+    [Fact]
     public void ConvexPointLookupAndRaycastIgnoreTheEmptyPartOfWedgeObb()
     {
         ConvexBlockShape wedge = ConvexBlockShapeLibrary.Get(BlockShapeKind.Wedge);

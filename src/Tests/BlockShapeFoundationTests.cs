@@ -183,6 +183,65 @@ public sealed class BlockShapeFoundationTests
     }
 
     [Fact]
+    public void SpatialShapeOverrideIsPerInstanceAndFlowsThroughNetworkState()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+            """);
+        BlockRegistry registry = BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+        ushort coreId = registry.Get("core").Id;
+        ushort hullId = registry.Get("hull").Id;
+        var structure = new BlockStructure("shape-override", 5, 5, 5, registry);
+        var geometry = new BlockInstanceGeometry(new Vector3(1f, 0f, 0f), BlockDimensions.Unit, Quaternion.Identity);
+
+        var requested = new SpatialBlockPlacement(hullId, geometry, BlockShapeKind.Wedge);
+        SpatialBlockPlacementData placementData = SpatialBlockPlacementData.From(requested);
+        Assert.True(placementData.IsValid);
+        Assert.True(placementData.TryToPlacement(registry, out SpatialBlockPlacement decodedPlacement));
+        Assert.Equal(BlockShapeKind.Wedge, decodedPlacement.ShapeOverride);
+        Assert.True(structure.TryPlaceSpatialBlocks([decodedPlacement], out long[] ids));
+
+        long placedId = Assert.Single(ids);
+        SpatialBlock placed = Assert.Single(
+            structure.EnumerateSpatialBlocks(), block => block.InstanceId == placedId);
+        Assert.Equal(BlockShapeKind.Wedge, placed.ShapeOverride);
+        Assert.Equal(BlockShapeKind.Box, registry.Get("hull").Shape);
+        Assert.Equal(BlockShapeKind.Wedge, structure.GetSpatialBlockShape(placed).Kind);
+        Assert.Equal(11f, structure.Stats.TotalMass, 5);
+        Assert.Equal(1.5f, structure.Stats.TotalVolume, 5);
+        Assert.Equal(150, structure.Stats.MaxHealth);
+
+        SpatialBlockState state = SpatialBlockState.From(placed);
+        Assert.Equal(BlockShapeKind.Wedge, state.ShapeOverride);
+        Assert.True(state.TryToSpatialBlock(registry, out SpatialBlock replicated));
+        Assert.Equal(BlockShapeKind.Wedge, replicated.ShapeOverride);
+
+        var remoteSnapshot = new RemoteShipState(
+            EntityId: 7,
+            SizeX: 5, SizeY: 5, SizeZ: 5,
+            Blocks: [new BlockState(2, 2, 2, coreId, 100)],
+            SpatialBlocks: [state],
+            GeometryRevision: 1);
+        Assert.True(RemoteShipGeometrySynchronizer.IsValidSnapshot(remoteSnapshot, registry));
+        Assert.False((placementData with { ShapeOverride = (BlockShapeKind)999 }).IsValid);
+    }
+
+    [Fact]
     public void ShipBlockPrototypeDefaultsToBoxAndCanDeclareShapeMetadata()
     {
         var prototypes = new PrototypeManager();

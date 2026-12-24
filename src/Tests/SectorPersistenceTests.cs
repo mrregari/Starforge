@@ -38,7 +38,7 @@ public sealed class SectorPersistenceTests
             spatialRotation);
         ushort spatialBlockId = content.Blocks.Get("block_hull").Id;
         Assert.True(shipStructure.TryPlaceSpatialBlocks(
-            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry)],
+            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry, BlockShapeKind.BeveledBox)],
             out long[] spatialIds));
         long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
@@ -59,6 +59,7 @@ public sealed class SectorPersistenceTests
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
         Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
         Assert.Equal("block_hull", capturedSpatial.PrototypeId);
+        Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
@@ -99,6 +100,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(capturedSpatial.Center, loadedSpatial.Center);
             Assert.Equal(capturedSpatial.Size, loadedSpatial.Size);
             Assert.Equal(capturedSpatial.Orientation, loadedSpatial.Orientation);
+            Assert.Equal(BlockShapeKind.BeveledBox, loadedSpatial.ShapeOverride);
 
             var destinationManager = new SectorRuntimeManager(galaxy, content);
             SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
@@ -118,6 +120,10 @@ public sealed class SectorPersistenceTests
                 restored.GetComponent<ShipControlComponent>().Input);
             var restoredStructure = restored.GetComponent<ShipStructureComponent>().Structure;
             Assert.Equal(21, restoredStructure.Grid.SizeX);
+            SpatialBlock restoredShapeBlock = Assert.Single(
+                restoredStructure.EnumerateSpatialBlocks(),
+                block => block.InstanceId == expectedSpatialId);
+            Assert.Equal(BlockShapeKind.BeveledBox, restoredShapeBlock.ShapeOverride);
             Assert.Equal(
                 shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
                 restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
@@ -895,7 +901,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV8_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
+    public void SectorSnapshotV9_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);
@@ -913,7 +919,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(asteroid, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(SectorSnapshotService.EighthVersion, captured.Version);
+        Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
 
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(
             SectorSnapshotBinaryCodec.Serialize(captured));
