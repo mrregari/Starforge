@@ -324,21 +324,28 @@ public sealed class TcpGameClient : IDisposable
     public bool SendReplaceBlockTypes(
         IReadOnlyList<(int X, int Y, int Z)> legacyCells,
         IReadOnlyList<long> spatialInstanceIds,
-        ushort replacementBlockId)
+        ushort replacementBlockId,
+        out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested
             || legacyCells is null
             || spatialInstanceIds is null
             || legacyCells.Count + spatialInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount)
             return false;
 
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientReplaceBlockTypesCommand(
             NetworkMessageTypes.ReplaceBlockTypes,
-            Interlocked.Increment(ref _nextRequestId),
+            candidateRequestId,
             legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
             spatialInstanceIds.ToArray(),
             replacementBlockId);
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+        if (!command.IsValid || !_outgoing.Writer.TryWrite(command))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
     }
 
     /// <summary>Запрашивает атомарный перенос группы и возвращает ID запроса для локальной синхронизации.</summary>
