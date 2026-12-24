@@ -246,10 +246,18 @@ public static class SpatialBlockPlacementBuilder
         tangentU = default;
         tangentV = default;
         Vector3 normalized = Vector3.Normalize(normal);
-        Vector3[] axes = [Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ];
-        Vector3 reference = axes
-            .OrderBy(axis => MathF.Abs(Vector3.Dot(axis, normalized)))
-            .First();
+        Vector3 reference = Vector3.UnitX;
+        float smallestAlignment = MathF.Abs(Vector3.Dot(reference, normalized));
+        float alignmentY = MathF.Abs(Vector3.Dot(Vector3.UnitY, normalized));
+        if (alignmentY < smallestAlignment)
+        {
+            reference = Vector3.UnitY;
+            smallestAlignment = alignmentY;
+        }
+        float alignmentZ = MathF.Abs(Vector3.Dot(Vector3.UnitZ, normalized));
+        if (alignmentZ < smallestAlignment)
+            reference = Vector3.UnitZ;
+
         Vector3 projected = reference - normalized * Vector3.Dot(reference, normalized);
         if (projected.LengthSquared() < 1e-10f)
             return false;
