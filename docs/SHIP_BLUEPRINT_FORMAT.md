@@ -87,9 +87,11 @@ The current client Builder exposes a local blueprint panel:
 - Refresh the list, inspect compatibility status, preview a selected blueprint, or delete an entry.
 - Preview reconstructs a separate temporary `BlockStructure` and substitutes it into the render list with a cyan tint. The active Builder ship is not modified while previewing.
 - In offline/local Builder mode, Apply replaces the private ship only after the preview has been fully restored and validated. The gameplay ship clone is recreated with matching grid dimensions so the next publish can copy the structure.
-- In networked Builder mode, preview is allowed but Apply is disabled. A server-authoritative import command is still required; client-only replacement would desynchronize the private room from the server.
+- In networked Builder mode, the client uploads the portable document in bounded 64 KiB chunks (maximum 4 MiB) with SHA-256 integrity verification. The server independently deserializes, validates, restores and previews the structure, then returns a short-lived one-use confirmation token and the current Builder revision.
+- Apply sends a separate commit request. The server rechecks the token, Builder mode and unchanged revision, replaces the private structure and persists it. If persistence fails, the server restores the previous Builder object and revision. After a successful save, the server sends a full WorldSnapshot including grid dimensions and core PrototypeId; the client rebuilds the matching grid before applying the snapshot.
+- Uploads are limited to one per session and eight concurrent uploads server-wide. Chunks must be ordered and have canonical sizes; sessions clear staged data on timeout, cancellation, mode change or disconnect. A stale revision or invalid checksum is rejected without changing the existing Builder.
 
-Rename/export controls, explicit directory selection, and a server-authoritative multiplayer import operation remain separate work.
+Rename/export controls, explicit directory selection and per-instance shape/material metadata remain separate work. The Vulkan UI and multi-client import flow still require a manual smoke test.
 
 ## Safe use
 
