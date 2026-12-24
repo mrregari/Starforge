@@ -100,7 +100,7 @@ public sealed class SpatialBlockMirrorBuilderTests
     }
 
     [Fact]
-    public void WedgeOnMirrorPlaneProducesComplementaryGeometryInsteadOfBeingDiscarded()
+    public void MirroringWedgeProducesItsReflectedHandedness()
     {
         var source = new SpatialBlockPlacement(
             4,
