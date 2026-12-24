@@ -37,8 +37,9 @@ public sealed class ShipBlueprintFileStoreTests
             Guid id = await store.SaveNewAsync(document);
 
             Assert.NotEqual(Guid.Empty, id);
+            string savedPath = Assert.Single(Directory.GetFiles(root));
             Assert.Equal(id.ToString("N") + ShipBlueprintFileStore.FileExtension,
-                Path.GetFileName(Path.Combine(root, id.ToString("N") + ShipBlueprintFileStore.FileExtension)));
+                Path.GetFileName(savedPath));
 
             ShipBlueprintDocument? loaded = await store.LoadAsync(id);
             Assert.NotNull(loaded);
@@ -106,7 +107,7 @@ public sealed class ShipBlueprintFileStoreTests
             Assert.True(valid.IsValid);
             Assert.False(corrupt.IsValid);
             Assert.NotNull(corrupt.Error);
-            Assert.Null(await store.LoadAsync(corruptId));
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(corruptId));
         }
         finally
         {
