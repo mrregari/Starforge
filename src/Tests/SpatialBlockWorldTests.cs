@@ -157,9 +157,12 @@ public sealed class SpatialBlockWorldTests
         Assert.True(world.TryAdd(wedgeB));
         Assert.False(world.TouchesFace(wedgeA, wedgeB));
 
-        // Точка находится в пустой части OBB первого клина.
-        Assert.True(world.TryGetContainingPoint(new Vector3(-0.25f, -0.25f, 0f), out _));
-        Assert.False(world.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
+        // Проверяем point lookup отдельно: второй клин может содержать точку,
+        // находящуюся в пустой части OBB первого клина.
+        var pointWorld = new SpatialBlockWorld(shapeResolver: _ => box);
+        Assert.True(pointWorld.TryAdd(wedgeA));
+        Assert.True(pointWorld.TryGetContainingPoint(new Vector3(-0.25f, -0.25f, 0f), out _));
+        Assert.False(pointWorld.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
     }
 
     [Fact]
