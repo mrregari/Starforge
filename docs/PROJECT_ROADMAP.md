@@ -1,19 +1,27 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 24 декабря 2026.  
-**Актуальный master:** `b70ebc42d87b7cd26d7bad484eefd97e5a414d3a`. В master слиты PR #182–#191. Последние архитектурные изменения: PR #189 вынес состояние подключения клиента в `ClientConnection` и IP authentication throttling в отдельный `AuthenticationRateLimiter`; PR #190 добавил переиспользуемый workspace команд приводов; PR #191 — пулы и переиспользуемые коллекции динамической физики.
-**Открытый PR #192:** `perf/reuse-convex-manifold-workspace`. Он добавляет workspace convex manifold/CCD, inline contact points и буферный ECS query в статическую и динамическую физику. Кодовая часть прошла CI на commit `96bea4822c615e3e849f72c69ff6bb89f74fa4a1`; последующие коммиты в этой ветке обновляли только документы. PR открыт и ещё не входит в master.
-**CI PR #192:** .NET build — 0 warnings / 0 errors; **508/508 тестов**, 30/30 логических групп. Demo Client Linux/Windows и Game/Server Release Linux/Windows опубликованы успешно. Это CI-проверка, а не ручной запуск Vulkan-клиента.
+**Актуальный master:** `9d565da89eb0693f2a6b89451fd9c85757d29460`. В master слиты PR #192 и #193. PR #192 добавил повторное использование SAT/manifold/CCD workspace и буферные ECS queries; PR #193 завершил face-anchored resize, добавил Off/Local placement snap и аудит строительных инструментов Avorion как функционального ориентира. CI master после PR #193: .NET и Release builds — успешно.
+
+**Текущая очередь Builder:** PR #194 открыт поверх master и дополняет режимы Middle/Global/Voxel Grid, Match Support Shape и поддержку per-instance convex shape. PR #195–#200 — незавершённая последовательная ветка зеркалирования, фильтрованного выделения, массовой замены и clipboard mirror; они не входят в master. Для всех этих инструментов остаётся ручная Vulkan/ImGui-проверка.
+
+**Чертежи:** PR #201 добавляет portable JSON blueprint v1; PR #202 — безопасное локальное GUID-хранилище. Оба PR открыты, .NET и Release CI для их текущих head-коммитов завершились успешно. Ветка `feature/blueprint-builder-ui` продолжает #202: добавляет локальную панель библиотеки и cyan 3D preview; изменения интерфейса ещё не прошли CI и требуют ручной проверки в Vulkan-клиенте. Apply пока разрешён только в offline/local Builder; сетевой импорт должен стать отдельной server-authoritative транзакцией.
+
 **Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами и отображается в HUD. Истощение астероида сохраняется в sector snapshot v8. Станционное хранилище, переработка, ремонт за ресурс, другие ресурсы и respawn ещё не реализованы.
+
 **Решение по персонажам:** персонажей и экипаж пока не реализуем. Игрок — аккаунт/сетевая сессия; корабль управляется напрямую. Не добавлять персонажные сущности, компоненты, сетевые сообщения или обязательные зависимости.
+
 **Правило отделения блоков:** группы блоков, потерявшие связность с ядром, не должны оставаться свободно летать. В игровом мире они удаляются по правилам связности. Не превращать их автоматически в отдельные динамические тела без нового решения.
-**Производительность:** сервер уже пишет p50/p95/p99/max времени Update, over-budget ticks, managed allocations и collision counters. PR #190–#192 сокращают аллокации в hot paths, но измеримого прироста FPS/времени тика пока не доказано. Нужны реальные [perf]-логи на воспроизводимых сценариях.
-**Главный пробел проверки:** CI не запускает графический Vulkan-клиент. Ручные smoke/soak проверки singleplayer, нескольких независимых клиентов, dedicated server снаружи сети, reconnect и перезапуска сервера ещё не подтверждены.
+
+**Производительность:** сервер пишет p50/p95/p99/max времени Update, over-budget ticks, managed allocations и collision counters. PR #190–#192 сокращают аллокации в hot paths, но измеримого прироста FPS/времени тика пока не доказано. Нужны реальные [perf]-логи на воспроизводимых сценариях.
+
+**Главный пробел проверки:** CI не запускает графический Vulkan-клиент. Ручные smoke/soak проверки singleplayer, нескольких независимых клиентов, dedicated server снаружи сети, reconnect, верфи и перезапуска сервера ещё не подтверждены.
+
 **Источник истины:** текущие статусы и порядок работ ниже. Старые контрольные точки и очереди, если расходятся с этой сводкой, считаются историческими и не должны выполняться без сверки.
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#191 уже в master; PR #192 открыт. Исторические статусы ниже уточняются этой актуализацией от 24.12.2026.
+Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#193 находятся в master; PR #192 и #193 закрыты слиянием. Исторические статусы ниже уточняются этой актуализацией от 24.12.2026.
 
 ---
 
@@ -54,7 +62,7 @@ Starforge — многопользовательская космическая 
 
 # 3. Текущее состояние проекта
 
-Проверенная кодовая база: `master` на commit `dbbcdbc043b478d92a824fe64bfe3621468bb465` (23 декабря 2026). В master находятся многоточечные contact manifolds и итерационный solver (PR #132), developer test-spawn/reset (PR #144), local singleplayer server / ESC cancellation / arena collision toggle (PR #168), sweep-and-prune dynamic broadphase (PR #169), rolling server tick profiler (PR #170), dynamic collision metrics (PR #171) и кэширование actuator order/state pruning вне fixed tick (PR #173). Последняя проверка CI — 473/473 теста; все четыре Game/Server release-пакета успешно собраны для Linux/Windows.
+Проверенная кодовая база: `master` на commit `9d565da89eb0693f2a6b89451fd9c85757d29460` (24 декабря 2026). В master входят PR #182–#193, включая повторное использование физического workspace и буферов (PR #190–#192), а также face-anchored resize и режимы Off/Local placement snap (PR #193). CI после последнего merge: .NET и Release builds — успешно; ручная проверка Vulkan-клиента отдельно не подтверждена.
 
 ## Уже реализовано
 
@@ -71,13 +79,13 @@ Starforge — многопользовательская космическая 
 | Секторы | Явное членство сущности по постоянному SectorId, независимому от координат карты и локального Transform; GalaxyRegistry проверяет существование назначения |
 | Прототипы | YAML, наследование, фабрики компонентов, проверка неизвестных компонентов/свойств |
 | Моды | Загрузка прототипов и переопределение базового контента |
-| Стройка | Gridless spatial Builder, face-aligned placement, Match Support Size, Move/Rotate/Size Gizmo, legacy-save compatibility, личная Builder-комната, copy/paste, batch operations, Undo/Redo и постоянные приватные сохранения по PlayerId (PR #70, #113) |
+| Стройка | Gridless spatial Builder, face-anchored resize, Off/Local placement snap, Match Support Size, Move/Rotate/Size Gizmo, legacy-save compatibility, личная Builder-комната, copy/paste, batch operations, Undo/Redo и приватные сохранения по PlayerId (PR #70, #113, #193). Дополнительные режимы snap/shape — открытый PR #194. |
 | Публикация корабля | Серверная проверка ядра/связности и перенос блочной сетки в принадлежащий игроку gameplay-корабль; при включённом world persistence секторный snapshot записывается до подтверждения (PR #71) |
-| Полёт | Серверно-авторитетная 6DOF-модель, broadphase sweep-and-prune, static/dynamic linear и rotational CCD, contact manifolds до четырёх точек, итерационный impulse solver. Переиспользование actuator workspace и dynamic collision pools — PR #190/#191 в master; convex manifold/CCD workspace — PR #192 открыт |
+| Полёт | Серверно-авторитетная 6DOF-модель, broadphase sweep-and-prune, static/dynamic linear и rotational CCD, contact manifolds до четырёх точек, итерационный impulse solver. Переиспользование actuator workspace, dynamic collision pools и convex manifold/CCD workspace находятся в master (PR #190–#192). Измеримый прирост FPS/времени тика пока не доказан. |
 | Геометрия | Плоская блочная сетка и адаптивное дерево фрагментов; PR #41 сохраняет базовую сетку в snapshot v3 |
 | Adaptive voxel | Есть геометрическая/данная основа для пространственного subdivision и переменного размера блоков. Полное адаптивное повреждение, локальное дробление брони и его сетевой/persistence lifecycle отложены |
 | Fracture rendering | Raycast через повреждённую геометрию, объединённый mesh, Vulkan GPU buffers |
-| Проверка | Master `b70ebc42` включает PR #189–#191. Открытый PR #192: 508/508 тестов, 30/30 групп, 0 warnings/errors; Demo Client и четыре Game/Server publish-цели Linux/Windows успешны. Ручной Vulkan/multiplayer smoke test не подтверждён. |
+| Проверка | Master `9d565da8` прошёл .NET и Release workflows после PR #193. PR #194: .NET и Release CI успешны на текущем head. PR #201 и #202: .NET и Release CI успешны на их текущих head. Ветка blueprint UI ещё ожидает PR/CI. Ручной Vulkan/multiplayer smoke test не подтверждён. |
 
 ## Реализовано частично — важные ограничения
 
@@ -86,7 +94,7 @@ Starforge — многопользовательская космическая 
 - Builder намеренно приватный. Другие игроки не видят процесс строительства; они получают корабль после публикации. Это новое осознанное правило, а не ошибка синхронизации.
 - Тестовый урон существует, но не является общей боевой системой и не повреждает произвольные чужие корабли с репликацией всем наблюдателям. Полное развитие урона/повреждений остаётся отложенным.
 - `BlockStructure` уже хранит свободные OBB-экземпляры с произвольными размерами, ориентацией, отдельными InstanceId и связностью по контактам граней. Legacy BlockWorld остаётся адаптером для старых editor-команд; полный voxel damage и локальное дробление брони отложены.
-- Серверная collision response включает static/dynamic discrete contacts, linear/rotational CCD, contact manifolds до четырёх точек и итерационный impulse solver. Корабль использует один консервативный proxy корпуса. PR #169 добавил sweep-and-prune; PR #170/#171 — rolling timing/allocation/physics telemetry; PR #190 — reusable actuator command workspace; PR #191 — dynamic collision pools и reusable buffers. PR #192 (open) добавляет повторное использование SAT/manifold/CCD buffers и убирает дополнительные allocations из статического и динамического collision paths. Остаточные impact damage, физические обломки и adaptive voxel damage не следует начинать до согласованного lifecycle и реальных измерений.
+- Серверная collision response включает static/dynamic discrete contacts, linear/rotational CCD, contact manifolds до четырёх точек и итерационный impulse solver. Корабль использует один консервативный proxy корпуса. PR #169 добавил sweep-and-prune; PR #170/#171 — rolling timing/allocation/physics telemetry; PR #190 — reusable actuator command workspace; PR #191 — dynamic collision pools и reusable buffers. PR #192 в master добавил повторное использование SAT/manifold/CCD buffers и убрал дополнительные allocations из статического и динамического collision paths. Остаточные impact damage, физические обломки и adaptive voxel damage не следует начинать до согласованного lifecycle и реальных измерений.
 - PR #36 добавил отдельные EntityManager и EntitySystemRunner на сектор. PR #64 добавил загрузку снимков, 30-секундный autosave и безопасную выгрузку неактивных runtime после успешной записи. Offline catch-up и NPC-активность без игроков не реализованы.
 - GalaxyRegistry содержит development-набор фиксированных описаний секторов и связи; постоянной загрузки/генерации всей галактики пока нет.
 - Связи между секторами валидируются реестром, но пока не управляют переходами; реальных gate entities ещё нет.
@@ -205,7 +213,7 @@ Starforge — многопользовательская космическая 
 - Сетевая интерполяция, предсказание и серверная коррекция движения.
 - Физика обломков — после появления стабильной базовой модели.
 
-**Статус:** базовая 6DOF-модель, тяга, инерция, static/dynamic collision, linear/rotational CCD, manifold и impulse solver реализованы и покрыты автоматическими тестами. Sweep-and-prune, actuator workspace и dynamic collision pools находятся в master (PR #169–#191); PR #192 с reusable manifold/CCD workspace прошёл CI, но пока открыт. Следующий шаг — не новые микроправки физики, а реальное профилирование под нагрузкой и проверка стабильности на запущенном сервере. Отсоединённые от ядра группы блоков по текущему правилу удаляются; полноценное adaptive voxel damage отложено. Гравитация, температура/охлаждение, аккумуляторы/топливо — будущие этапы.
+**Статус:** базовая 6DOF-модель, тяга, инерция, static/dynamic collision, linear/rotational CCD, manifold и impulse solver реализованы и покрыты автоматическими тестами. Sweep-and-prune, actuator workspace, dynamic collision pools и reusable manifold/CCD workspace находятся в master (PR #169–#192). Следующий шаг — не новые микроправки физики, а реальное профилирование под нагрузкой и проверка стабильности на запущенном сервере. Отсоединённые от ядра группы блоков по текущему правилу удаляются; полноценное adaptive voxel damage отложено. Гравитация, температура/охлаждение, аккумуляторы/топливо — будущие этапы.
 
 ### Подэтап после PR #108: распределение исполнительных модулей 6DOF
 
@@ -625,7 +633,7 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 20. [x] Vulkan mesh rendering для convex shapes, единая геометрия local/remote и shape-aware place/paste/move/rotate previews — PR #101.
 21. [x] Первые buildable Wedge/CornerWedge/BeveledBox prototypes в Example-мод, с ContentLoader integration test — PR #102.
 22. [ ] Ручная Vulkan/ImGui UX-проверка всех инструментов для convex shapes.
-23. [ ] Чертежи/шаблоны: portable JSON v1 и проверка геометрии/контактного графа (PR #201); локальная GUID-файловая библиотека с bounded read/atomic save (PR #202). Остались Builder UI-библиотека, rename/export controls, preview перед импортом и сохранение shape overrides.
+23. [ ] Чертежи/шаблоны: portable JSON v1 и BFS-восстановление связной геометрии (PR #201), локальная GUID-библиотека (PR #202), Builder UI с сохранением, совместимостью, cyan-preview и offline Apply (PR #203). Остались rename/export, явный выбор каталога, server-authoritative multiplayer import и shape overrides.
 24. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**

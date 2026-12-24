@@ -82,7 +82,14 @@ V1 also reflects the shape data available in the base content model. Per-instanc
 - One library is limited to 4096 files; each document remains limited to 4 MiB. Writes go through a temporary file and atomic rename. Temporary files are cleaned up after failure.
 - On Linux/macOS, the library directory is restricted to owner-only access and files to owner read/write. Symlinks and reparse points are rejected rather than followed.
 
-The file store is a persistence API, not a finished in-game library UI. Choosing a directory, browsing entries in the Builder, rename/export controls, and a ghost preview before import remain separate work.
+The current client Builder exposes a local blueprint panel:
+- Save the current private ship under a new GUID file.
+- Refresh the list, inspect compatibility status, preview a selected blueprint, or delete an entry.
+- Preview reconstructs a separate temporary `BlockStructure` and substitutes it into the render list with a cyan tint. The active Builder ship is not modified while previewing.
+- In offline/local Builder mode, Apply replaces the private ship only after the preview has been fully restored and validated. The gameplay ship clone is recreated with matching grid dimensions so the next publish can copy the structure.
+- In networked Builder mode, preview is allowed but Apply is disabled. A server-authoritative import command is still required; client-only replacement would desynchronize the private room from the server.
+
+Rename/export controls, explicit directory selection, and a server-authoritative multiplayer import operation remain separate work.
 
 ## Safe use
 

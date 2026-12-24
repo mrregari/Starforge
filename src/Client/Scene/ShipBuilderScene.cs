@@ -85,8 +85,16 @@ public sealed class ShipBuilderScene
     private const int ShotDamage = 10;
 
     private readonly BlockRegistry _registry;
-    private readonly BlockStructure _builderShip;
-    private readonly BlockStructure _gameplayShip;
+    private BlockStructure _builderShip;
+    private BlockStructure _gameplayShip;
+    private readonly ShipBlueprintFileStore _blueprintStore;
+    private readonly List<ShipBlueprintFileEntry> _blueprintEntries = [];
+    private Task<BlueprintOperationResult>? _blueprintOperation;
+    private Guid? _selectedBlueprintId;
+    private BlockStructure? _blueprintPreviewStructure;
+    private ShipBlueprintDocument? _blueprintPreviewDocument;
+    private bool _blueprintPreviewPending;
+    private string _blueprintStatus = "Локальная библиотека чертежей загружается...";
     private readonly FreeCamera _builderCamera;
     private readonly FreeCamera _gameplayCamera;
     private readonly List<BlockStructure> _structures = [];
@@ -210,10 +218,24 @@ public sealed class ShipBuilderScene
         BlockRotationAxis Axis,
         int QuarterTurns);
 
+    private sealed record BlueprintOperationResult(
+        IReadOnlyList<ShipBlueprintFileEntry>? Entries,
+        Guid? SelectedId,
+        bool ReplaceSelection,
+        BlockStructure? PreviewStructure,
+        ShipBlueprintDocument? PreviewDocument,
+        bool ReplacePreview,
+        string Status);
+
     public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
         _registry = registry;
         _networkClient = networkClient;
+        string localDataDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localDataDirectory))
+            localDataDirectory = AppContext.BaseDirectory;
+        _blueprintStore = new ShipBlueprintFileStore(
+            Path.Combine(localDataDirectory, "Starforge", "Blueprints"));
         if (registry.Buildable.Count == 0)
             throw new InvalidOperationException("Нет ни одного блока, доступного для стройки (buildable: true).");
 
@@ -247,6 +269,7 @@ public sealed class ShipBuilderScene
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         _debugPreviousPosition = Ship.Transform.Position;
         PrintStats();
+        RefreshBlueprintLibrary();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
         Console.WriteLine("Полёт: мышь — направление носа; WASD — движение; X/Z — крен. E — добыча астероида под прицелом.");
@@ -350,6 +373,18 @@ public sealed class ShipBuilderScene
     }
 
     public bool IsNetworked => _networkClient is not null;
+    public IReadOnlyList<ShipBlueprintFileEntry> BlueprintEntries => _blueprintEntries;
+    public Guid? SelectedBlueprintId => _selectedBlueprintId;
+    public bool BlueprintOperationPending => _blueprintOperation is { IsCompleted: false };
+    public string BlueprintStatus => _blueprintStatus;
+    public bool HasBlueprintPreview => _blueprintPreviewStructure is not null;
+    public bool BlueprintPreviewPending => _blueprintPreviewPending;
+    public bool CanApplyBlueprintPreview => Mode == ClientGameMode.Builder
+        && _networkClient is null
+        && _blueprintPreviewStructure is not null
+        && _blueprintPreviewDocument is not null;
+    public StructureStats? BlueprintPreviewStats => _blueprintPreviewStructure?.Stats;
+    public string BlueprintPreviewName => _blueprintPreviewDocument?.Name ?? string.Empty;
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
@@ -451,6 +486,264 @@ public sealed class ShipBuilderScene
 
         DebugArenaVisible = visible;
     }
+    /// <summary>Обновляет список локальных чертежей без блокировки игрового кадра.</summary>
+    public void RefreshBlueprintLibrary()
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Другая операция с библиотекой ещё выполняется.";
+            return;
+        }
+
+        _blueprintStatus = "Обновление локальной библиотеки...";
+        _blueprintOperation = RefreshBlueprintLibraryAsync();
+    }
+
+    /// <summary>Сохраняет текущую авторитетную локальную геометрию верфи под новым GUID.</summary>
+    public void SaveCurrentBlueprint(string name)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Сохранять чертёж можно только из личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        ShipBlueprintDocument document;
+        try
+        {
+            document = ShipBlueprintService.Capture(Ship, name);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or InvalidDataException
+                or InvalidOperationException)
+        {
+            _blueprintStatus = $"Не удалось подготовить чертёж: {exception.Message}";
+            return;
+        }
+
+        _blueprintStatus = "Сохранение чертежа...";
+        _blueprintOperation = SaveBlueprintAsync(document);
+    }
+
+    /// <summary>Загружает чертёж, проверяет прототипы и строит отдельную preview-структуру.</summary>
+    public void PreviewBlueprint(Guid id)
+    {
+        if (Mode != ClientGameMode.Builder || BlueprintOperationPending)
+        {
+            _blueprintStatus = "Предпросмотр недоступен: проверьте режим верфи и состояние библиотеки.";
+            return;
+        }
+
+        _blueprintPreviewPending = true;
+        _blueprintStatus = "Проверка чертежа и построение предпросмотра...";
+        _blueprintOperation = PreviewBlueprintAsync(id);
+    }
+
+    public void DeleteBlueprint(Guid id)
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        bool clearSelection = _selectedBlueprintId == id;
+        bool clearPreview = _blueprintPreviewDocument is not null && _selectedBlueprintId == id;
+        _blueprintStatus = "Удаление чертежа...";
+        _blueprintOperation = DeleteBlueprintAsync(id, clearSelection, clearPreview);
+    }
+
+    /// <summary>
+    /// Применяет просмотренную конструкцию только в автономной верфи.
+    /// Сетевой импорт требует отдельной server-authoritative транзакции.
+    /// </summary>
+    public bool ApplyBlueprintPreview()
+    {
+        if (!CanApplyBlueprintPreview
+            || _blueprintPreviewStructure is null
+            || _blueprintPreviewDocument is null)
+        {
+            _blueprintStatus = _networkClient is not null
+                ? "Применение чертежа в сетевой верфи пока не поддерживается серверным протоколом."
+                : "Сначала выберите совместимый чертёж для предпросмотра.";
+            return false;
+        }
+
+        BlockStructure replacementBuilder = _blueprintPreviewStructure;
+        ShipBlueprintDocument document = _blueprintPreviewDocument;
+        BlockStructure replacementGameplay;
+        try
+        {
+            replacementGameplay = new BlockStructure(
+                "Игровой корабль",
+                replacementBuilder.Grid.SizeX,
+                replacementBuilder.Grid.SizeY,
+                replacementBuilder.Grid.SizeZ,
+                _registry,
+                document.CorePrototypeId);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            _blueprintStatus = $"Не удалось подготовить игровой корабль: {exception.Message}";
+            return false;
+        }
+
+        // Preview полностью восстановлен и проверен до этой точки. Меняем ссылки только
+        // после успешного Restore, поэтому ошибка импорта не затрагивает текущий корабль.
+        _builderShip = replacementBuilder;
+        _gameplayShip = replacementGameplay;
+        Ship = _builderShip;
+        Ship.Transform.Position = Vector3.Zero;
+        Ship.Transform.Rotation = Quaternion.Identity;
+        Ship.Parameters.Set("Название", ParameterValue.Text(document.Name));
+        _gameplayShip.Parameters.Set("Название", ParameterValue.Text(document.Name));
+
+        Vector3 previewCenter = (Ship.Stats.BoundsMin + Ship.Stats.BoundsMax) * 0.5f;
+        float previewDistance = Math.Clamp(Ship.Stats.BoundsSize.Length() * 1.35f, 18f, 80f);
+        _builderCamera.BeginOrbit(previewCenter, previewDistance);
+        RefreshActiveStructures();
+        CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
+        CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
+        _selectedBlocks.Clear();
+        _selectedSpatialBlocks.Clear();
+        _spatialGhostPreview = null;
+        _spatialGhostPreviews.Clear();
+        _ghostPreview.Clear();
+        _clipboard = null;
+        _spatialClipboard = null;
+        _targetStructure = null;
+        _spatialTargetStructure = null;
+        _weaponCountStructure = null;
+        _feedbackStructure = null;
+        _debugPreviousPosition = Ship.Transform.Position;
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = $"Чертёж «{document.Name}» загружен в личную верфь. Игровой корабль заменится при публикации.";
+        PrintStats();
+        return true;
+    }
+
+    public void CancelBlueprintPreview()
+    {
+        if (_blueprintPreviewPending)
+        {
+            _blueprintStatus = "Загрузка предпросмотра ещё выполняется. Дождитесь завершения операции.";
+            return;
+        }
+
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = "Предпросмотр чертежа закрыт; текущий корабль не изменён.";
+    }
+
+    private async Task<BlueprintOperationResult> RefreshBlueprintLibraryAsync()
+    {
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, null, ReplaceSelection: false,
+            null, null, ReplacePreview: false,
+            $"В библиотеке: {entries.Count} чертеж(а/ей). Несовместимые файлы отмечены отдельно.");
+    }
+
+    private async Task<BlueprintOperationResult> SaveBlueprintAsync(ShipBlueprintDocument document)
+    {
+        Guid id = await _blueprintStore.SaveNewAsync(document);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, id, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            $"Чертёж «{document.Name}» сохранён.");
+    }
+
+    private async Task<BlueprintOperationResult> PreviewBlueprintAsync(Guid id)
+    {
+        ShipBlueprintDocument? document = await _blueprintStore.LoadCompatibleAsync(id, _registry);
+        if (document is null)
+            throw new InvalidDataException("Выбранный файл чертежа не найден.");
+
+        BlockStructure preview = await Task.Run(() => ShipBlueprintService.Restore(document, _registry));
+        return new BlueprintOperationResult(
+            null, id, ReplaceSelection: true,
+            preview, document, ReplacePreview: true,
+            $"Предпросмотр «{document.Name}»: {preview.Stats.BlockCount} блок(ов), " +
+            $"масса {preview.Stats.TotalMass:0.0}, габариты {preview.Stats.BoundsSize.X:0.0} × " +
+            $"{preview.Stats.BoundsSize.Y:0.0} × {preview.Stats.BoundsSize.Z:0.0} м.");
+    }
+
+    private async Task<BlueprintOperationResult> DeleteBlueprintAsync(
+        Guid id,
+        bool clearSelection,
+        bool clearPreview)
+    {
+        bool deleted = await _blueprintStore.DeleteAsync(id);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, clearSelection ? null : id, ReplaceSelection: clearSelection,
+            null, null, ReplacePreview: clearPreview,
+            deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
+    }
+
+    private void CompleteBlueprintOperationIfReady()
+    {
+        if (_blueprintOperation is not { IsCompleted: true } completed)
+            return;
+
+        _blueprintOperation = null;
+        try
+        {
+            BlueprintOperationResult result = completed.GetAwaiter().GetResult();
+            if (result.Entries is not null)
+            {
+                _blueprintEntries.Clear();
+                _blueprintEntries.AddRange(result.Entries);
+            }
+            if (result.ReplaceSelection)
+                _selectedBlueprintId = result.SelectedId;
+                _blueprintPreviewPending = false;
+            if (result.ReplacePreview)
+            {
+                _blueprintPreviewStructure = result.PreviewStructure;
+                _blueprintPreviewDocument = result.PreviewDocument;
+                if (_blueprintPreviewStructure is not null)
+                {
+                    CancelSpatialMoveGizmo();
+                    CancelSpatialScaleGizmo();
+                    CancelSpatialRotationGizmo();
+                    CancelLegacyMoveGizmo();
+                    CancelLegacyRotationGizmo();
+                    _selectedBlocks.Clear();
+                    _selectedSpatialBlocks.Clear();
+                    _spatialGhostPreview = null;
+                    _spatialGhostPreviews.Clear();
+                    _ghostPreview.Clear();
+                    _ghostPreviewValid = false;
+                    _targetStructure = null;
+                    _spatialTargetStructure = null;
+                    ActiveTool = ShipBuilderTool.Select;
+                }
+            }
+            _blueprintStatus = result.Status;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or ArgumentException
+                or InvalidOperationException)
+        {
+            _blueprintStatus = $"Ошибка библиотеки чертежей: {exception.Message}";
+        }
+    }
+
     public void SetDebugTelemetryVisible(bool visible) => DebugTelemetryVisible = visible;
 
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
@@ -746,6 +1039,18 @@ public sealed class ShipBuilderScene
 
     public bool CancelCurrentAction()
     {
+        if (_blueprintPreviewPending)
+        {
+            _blueprintStatus = "Загрузка предпросмотра ещё выполняется. Дождитесь её завершения.";
+            return true;
+        }
+
+        if (_blueprintPreviewStructure is not null)
+        {
+            CancelBlueprintPreview();
+            return true;
+        }
+
         if (_spatialMoveGizmoDragging || _spatialScaleGizmoDragging
             || _spatialRotationGizmoDragging || _legacyMoveGizmoDragging
             || _legacyRotationGizmoDragging)
@@ -862,6 +1167,8 @@ public sealed class ShipBuilderScene
         bool uiWantsMouse = false,
         bool uiWantsKeyboard = false)
     {
+        CompleteBlueprintOperationIfReady();
+
         bool toggleMode = input.ConsumeToggleMode();
         if (toggleMode && !uiWantsKeyboard)
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
@@ -1020,6 +1327,23 @@ public sealed class ShipBuilderScene
         }
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
+        if (Mode == ClientGameMode.Builder && _blueprintPreviewStructure is not null)
+        {
+            // Preview визуально заменяет корабль. Не допускаем редактирование скрытой
+            // исходной структуры и поглощаем клики, чтобы они не сработали после отмены.
+            input.ConsumeSelectClick(out _, out _);
+            input.ConsumeUndoBuilderEdit();
+            input.ConsumeRedoBuilderEdit();
+            input.ConsumeCopySelection();
+            input.ConsumeRemoveClick();
+            input.ConsumePasteSelection();
+            input.ConsumePlaceClick(out _, out _);
+            input.ConsumeFire();
+            input.ConsumeMineAsteroid();
+            FindTarget();
+            return;
+        }
+
         int selection = input.ConsumeBlockSelection();
         if (!uiWantsKeyboard && selection >= 1 && selection <= _registry.Buildable.Count)
         {
@@ -1752,7 +2076,20 @@ public sealed class ShipBuilderScene
         var viewProjection = Camera.ViewMatrix * projection;
 
         foreach (var structure in _structures)
-            AddStructure(structure, viewProjection, items);
+        {
+            // Отдельный preview-чертёж подменяет только визуальный слой активного
+            // Builder-корабля. Состояние Ship и gameplayShip не меняется до Apply.
+            if (Mode == ClientGameMode.Builder
+                && ReferenceEquals(structure, Ship)
+                && _blueprintPreviewStructure is not null)
+            {
+                AddStructure(_blueprintPreviewStructure, viewProjection, items, blueprintPreview: true);
+            }
+            else
+            {
+                AddStructure(structure, viewProjection, items);
+            }
+        }
 
         if (Mode == ClientGameMode.Gameplay && DebugArenaAvailable && DebugArenaVisible)
             DebugTestArena.AppendDrawItems(viewProjection, items, DebugSpeedKilometersPerHour);
@@ -1879,7 +2216,11 @@ public sealed class ShipBuilderScene
     /// Рисует все блоки структуры. Цвет берётся из прототипа блока, а яркость зависит от оставшегося здоровья:
     /// повреждённый блок темнее. Положение блока считается в системе структуры и переводится в мир её матрицей.
     /// </summary>
-    private void AddStructure(BlockStructure structure, Matrix4x4 viewProjection, List<DrawItem> items)
+    private void AddStructure(
+        BlockStructure structure,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items,
+        bool blueprintPreview = false)
     {
         var structureMatrix = structure.WorldMatrix;
         var lightInStructure = LightDirection;
@@ -1903,25 +2244,29 @@ public sealed class ShipBuilderScene
 
             // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
             bool hasSpatialInstance = structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacySpatial);
-            bool selected = structure == Ship
+            bool selected = !blueprintPreview && structure == Ship
                 && (_selectedBlocks.Contains((x, y, z))
                     || hasSpatialInstance && _selectedSpatialBlocks.Contains(legacySpatial.InstanceId));
-            bool targeted = !IsSpatialTargetActive && structure == _targetStructure
+            bool targeted = !blueprintPreview && !IsSpatialTargetActive && structure == _targetStructure
                 && _target.X == x && _target.Y == y && _target.Z == z;
-            if (IsSpatialTargetActive && structure == _spatialTargetStructure && hasSpatialInstance)
+            if (!blueprintPreview && IsSpatialTargetActive
+                && structure == _spatialTargetStructure && hasSpatialInstance)
                 targeted = legacySpatial.InstanceId == _spatialTarget.Block.InstanceId;
-            float tint = !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
-            Vector3 blockColor = definition.Color * brightness;
+            float tint = blueprintPreview ? 0.18f
+                : !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
+            Vector3 blockColor = blueprintPreview
+                ? new Vector3(0.12f, 0.82f, 1f)
+                : definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
-            if (structure == Ship && hasSpatialInstance)
+            if (!blueprintPreview && structure == Ship && hasSpatialInstance)
                 blockColor = ApplyEngineActivityTint(blockColor, legacySpatial.InstanceId);
 
             var model = Matrix4x4.CreateTranslation(structure.CellToLocal(x, y, z)) * structureMatrix;
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(blockColor, 1f),
+                Color = new Vector4(blockColor, blueprintPreview ? 0.72f : 1f),
                 LightTint = new Vector4(lightInStructure, tint),
                 NormalScale = Vector4.One,
                 MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
@@ -1944,16 +2289,21 @@ public sealed class ShipBuilderScene
                 spatialBlock.Block.Health / (float)definition.GetMaximumHealth(spatialBlock.Geometry.Dimensions),
                 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
-            bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
-            bool targeted = IsSpatialTargetActive && structure == _spatialTargetStructure
+            bool selected = !blueprintPreview
+                && structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
+            bool targeted = !blueprintPreview && IsSpatialTargetActive
+                && structure == _spatialTargetStructure
                 && spatialBlock.InstanceId == _spatialTarget.Block.InstanceId;
-            float tint = !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
-                ? 0.55f
-                : targeted ? 0.45f : 0f;
-            Vector3 blockColor = definition.Color * brightness;
+            float tint = blueprintPreview ? 0.18f
+                : !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
+                    ? 0.55f
+                    : targeted ? 0.45f : 0f;
+            Vector3 blockColor = blueprintPreview
+                ? new Vector3(0.12f, 0.82f, 1f)
+                : definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
-            if (structure == Ship)
+            if (!blueprintPreview && structure == Ship)
                 blockColor = ApplyEngineActivityTint(blockColor, spatialBlock.InstanceId);
 
             Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
@@ -1965,7 +2315,7 @@ public sealed class ShipBuilderScene
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(blockColor, 1f),
+                Color = new Vector4(blockColor, blueprintPreview ? 0.72f : 1f),
                 LightTint = new Vector4(blockLight, tint),
                 NormalScale = GetInverseScale(dimensions),
                 MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
@@ -4647,6 +4997,15 @@ public sealed class ShipBuilderScene
     {
         if (Mode == mode || _pendingModeChange.HasValue)
             return;
+
+        if (mode == ClientGameMode.Gameplay
+            && (_blueprintPreviewPending || _blueprintPreviewStructure is not null))
+        {
+            _blueprintStatus = _blueprintPreviewPending
+                ? "Дождитесь завершения предпросмотра или отмените его перед выходом из верфи."
+                : "Сначала отмените предпросмотр или примените чертёж в автономной верфи.";
+            return;
+        }
 
         if (_networkClient is not null)
         {
