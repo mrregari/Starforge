@@ -901,7 +901,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV8_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
+    public void SectorSnapshotV9_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);
@@ -919,7 +919,7 @@ public sealed class SectorPersistenceTests
         source.Sectors.Register(asteroid, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
-        Assert.Equal(SectorSnapshotService.EighthVersion, captured.Version);
+        Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
 
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(
             SectorSnapshotBinaryCodec.Serialize(captured));
