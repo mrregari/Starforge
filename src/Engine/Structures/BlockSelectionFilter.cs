@@ -1,3 +1,5 @@
+using Engine.World;
+
 namespace Engine.Structures;
 
 /// <summary>Способ поиска блоков для массового выделения в верфи.</summary>
@@ -14,9 +16,9 @@ public static class BlockSelectionFilter
 {
     public static bool Matches(
         string candidatePrototypeId,
-        World.BlockShapeKind candidateShape,
+        BlockShapeKind candidateShape,
         string selectedPrototypeId,
-        World.BlockShapeKind selectedShape,
+        BlockShapeKind selectedShape,
         BlockSelectionFilterKind filter)
     {
         if (string.IsNullOrWhiteSpace(candidatePrototypeId)
