@@ -1407,6 +1407,12 @@ public sealed class ShipBuilderScene
                     if (message.Accepted)
                         ClearSelection();
                 }
+                else if (_pendingBlockMirrors.Remove(message.RequestId))
+                {
+                    Console.WriteLine(message.Message);
+                    if (message.Accepted)
+                        PrintStats();
+                }
                 else
                 {
                     _pendingMoves.Remove(message.RequestId);
@@ -2243,6 +2249,69 @@ public sealed class ShipBuilderScene
         }
 
         ClearSelection();
+        PrintStats();
+        Console.WriteLine(message);
+        return true;
+    }
+
+    /// <summary>Создаёт зеркальную копию текущей mixed-группы в заданной ship-local плоскости.</summary>
+    public bool MirrorSelectedGroup()
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            Console.WriteLine("Зеркальное копирование группы доступно только в личной верфи.");
+            return false;
+        }
+
+        var sourceIds = new HashSet<long>(_selectedSpatialBlocks);
+        foreach (var cell in _selectedBlocks)
+        {
+            if (!Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock legacyBlock))
+            {
+                Console.WriteLine("Зеркальное копирование отклонено: одна из legacy-ячеек больше не существует.");
+                return false;
+            }
+
+            sourceIds.Add(legacyBlock.InstanceId);
+        }
+
+        if (sourceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount)
+        {
+            Console.WriteLine("Выбери от 1 до 256 блоков перед зеркальным копированием.");
+            return false;
+        }
+
+        long[] orderedSourceIds = sourceIds.Order().ToArray();
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendMirrorBlockGroup(
+                orderedSourceIds,
+                _spatialMirrorPlaneNormal,
+                _spatialMirrorPlaneCoordinate,
+                out long requestId))
+            {
+                Console.WriteLine("Не удалось отправить запрос зеркального копирования.");
+                return false;
+            }
+
+            _pendingBlockMirrors.Add(requestId);
+            Console.WriteLine(
+                $"Отправлено зеркальное копирование {orderedSourceIds.Length} блок(ов); " +
+                "ожидается подтверждение сервера.");
+            return true;
+        }
+
+        if (!Ship.TryMirrorSpatialBlocks(
+            orderedSourceIds,
+            _spatialMirrorPlaneNormal,
+            _spatialMirrorPlaneCoordinate,
+            out _,
+            out string message))
+        {
+            Console.WriteLine(message);
+            return false;
+        }
+
         PrintStats();
         Console.WriteLine(message);
         return true;
