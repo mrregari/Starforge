@@ -648,9 +648,10 @@ public sealed class BlockStructureSpatialTests
             new Vector3(0.5f, 0.2f, -0.1f),
             Vector3.UnitX,
             dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f),
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(new Vector3(1f, 0f, -0.125f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0.2f, -0.1f), placement.Geometry.Center);
         Assert.Equal(dimensions, placement.Geometry.Dimensions);
         Assert.Equal(Quaternion.Identity, placement.Geometry.Orientation);
     }
@@ -671,9 +672,10 @@ public sealed class BlockStructureSpatialTests
             hitPoint,
             normal,
             dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f),
             out SpatialBlockPlacement placement));
 
-        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.125f);
+        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.2f);
         Vector3 expectedCenter = target.Center
             + Vector3.Transform(expectedLocalCenter, orientation);
         Assert.InRange(Vector3.Distance(expectedCenter, placement.Geometry.Center), 0f, 1e-5f);
@@ -689,12 +691,15 @@ public sealed class BlockStructureSpatialTests
         ushort blockId = CreateRegistry().Get("hull").Id;
 
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
-            blockId, target, Vector3.Zero, Vector3.Zero, dimensions, out _));
+            blockId, target, Vector3.Zero, Vector3.Zero, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
             blockId, target, Vector3.Zero,
-            Vector3.Normalize(new Vector3(1f, 1f, 0f)), dimensions, out _));
+            Vector3.Normalize(new Vector3(1f, 1f, 0f)), dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
-            0, target, Vector3.UnitX * 0.5f, Vector3.UnitX, dimensions, out _));
+            0, target, Vector3.UnitX * 0.5f, Vector3.UnitX, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
     }
 
     [Fact]
@@ -711,12 +716,13 @@ public sealed class BlockStructureSpatialTests
             hitPoint,
             Vector3.UnitX,
             new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Local, 0.25f),
             out SpatialBlockPlacement placement));
 
         Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
         Assert.Single(ids);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
-        Assert.Equal(new Vector3(1f, 0f, 0.125f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, 0f), placement.Geometry.Center);
         Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
