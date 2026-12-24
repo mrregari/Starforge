@@ -1199,6 +1199,77 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains(mixedRestoreDelta.Blocks!, block =>
             block.X == 4 && block.Y == 5 && block.Z == 4 && block.BlockId == 0);
 
+        // The server reflects an existing legacy grid block and a selected spatial support
+        // across the same arbitrary-plane-aware mirror API, without touching the peer's Builder.
+        await Task.Delay(1_000); // Allow the shared Builder mutation token bucket to refill.
+        await first.SendAsync(new ClientBlockMirrorCommand(
+            NetworkMessageTypes.MirrorBlocks,
+            RequestId: 116,
+            LegacyCells: [new BlockCell(5, 4, 4)],
+            SpatialInstanceIds: [firstSpatialId],
+            PlaneNormalX: 1f,
+            PlaneNormalY: 0f,
+            PlaneNormalZ: 0f,
+            PlaneOffset: 0f));
+        ServerMessage mirrorResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 116,
+            NetworkTimeout);
+        Assert.True(mirrorResult.Accepted, mirrorResult.Message);
+        ServerMessage mirrorDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState removedByMirror = Assert.Single(
+            mirrorDelta.Blocks!, block => block.X == 5 && block.Y == 4 && block.Z == 4);
+        Assert.Equal((ushort)0, removedByMirror.BlockId);
+        Assert.Equal(2, mirrorDelta.SpatialBlocks!.Length);
+        SpatialBlockState mirroredLegacy = Assert.Single(
+            mirrorDelta.SpatialBlocks!, block => block.InstanceId != firstSpatialId);
+        Assert.Equal(-1f, mirroredLegacy.CenterX, 4);
+        Assert.Equal(0f, mirroredLegacy.CenterY, 4);
+        Assert.Equal(0f, mirroredLegacy.CenterZ, 4);
+        SpatialBlockState mirroredSupport = Assert.Single(
+            mirrorDelta.SpatialBlocks, block => block.InstanceId == firstSpatialId);
+        Assert.Equal(-2.5f, mirroredSupport.CenterX, 4);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 117));
+        ServerMessage mirrorUndoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 117,
+            NetworkTimeout);
+        Assert.True(mirrorUndoResult.Accepted, mirrorUndoResult.Message);
+        ServerMessage mirrorUndoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState restoredByMirrorUndo = Assert.Single(
+            mirrorUndoDelta.Blocks!, block => block.X == 5 && block.Y == 4 && block.Z == 4);
+        Assert.Equal(hullId, restoredByMirrorUndo.BlockId);
+        SpatialBlockState[] afterMirrorUndo = mirrorUndoDelta.SpatialBlocks!;
+        Assert.Single(afterMirrorUndo);
+        Assert.Equal(firstSpatialId, afterMirrorUndo[0].InstanceId);
+        Assert.Equal(2.5f, afterMirrorUndo[0].CenterX, 4);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 118));
+        ServerMessage mirrorRedoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 118,
+            NetworkTimeout);
+        Assert.True(mirrorRedoResult.Accepted, mirrorRedoResult.Message);
+        ServerMessage mirrorRedoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(2, mirrorRedoDelta.SpatialBlocks!.Length);
+        SpatialBlockState redoneMirror = Assert.Single(
+            mirrorRedoDelta.SpatialBlocks, block => block.InstanceId == mirroredLegacy.InstanceId);
+        Assert.Equal(-1f, redoneMirror.CenterX, 4);
+        SpatialBlockState redoneSupport = Assert.Single(
+            mirrorRedoDelta.SpatialBlocks, block => block.InstanceId == firstSpatialId);
+        Assert.Equal(-2.5f, redoneSupport.CenterX, 4);
+
+        await first.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 119));
+        ServerMessage finalMirrorUndoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 119,
+            NetworkTimeout);
+        Assert.True(finalMirrorUndoResult.Accepted, finalMirrorUndoResult.Message);
+        ServerMessage finalMirrorUndoDelta = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(hullId, Assert.Single(finalMirrorUndoDelta.Blocks!,
+            block => block.X == 5 && block.Y == 4 && block.Z == 4).BlockId);
+        Assert.Single(finalMirrorUndoDelta.SpatialBlocks!, block => block.InstanceId == firstSpatialId);
+
         // Builder edits remain private. The peer must not receive the new OBB geometry before publish.
         Assert.False(await second.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 

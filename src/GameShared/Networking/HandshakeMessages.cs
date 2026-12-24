@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 37;
+    public const int Version = 39;
 }
 
 public static class NetworkMessageTypes
@@ -18,6 +18,7 @@ public static class NetworkMessageTypes
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
     public const string ReplaceBlockTypes = "replaceBlockTypes";
+    public const string MirrorBlocks = "mirrorBlocks";
     public const string MoveBlocks = "moveBlocks";
     public const string MoveMixedBlocks = "moveMixedBlocks";
     public const string RotateMixedBlocks = "rotateMixedBlocks";
@@ -267,6 +268,42 @@ public sealed record ClientReplaceBlockTypesCommand(
         && LegacyCells.Distinct().Count() == LegacyCells.Length
         && SpatialInstanceIds.All(id => id > 0)
         && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length;
+}
+
+/// <summary>Зеркалирует смешанную группу legacy-ячеек и spatial-экземпляров в личной верфи.</summary>
+public sealed record ClientBlockMirrorCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacyCells,
+    long[]? SpatialInstanceIds,
+    float PlaneNormalX,
+    float PlaneNormalY,
+    float PlaneNormalZ,
+    float PlaneOffset)
+{
+    public bool IsValid
+    {
+        get
+        {
+            var planeNormal = new Vector3(PlaneNormalX, PlaneNormalY, PlaneNormalZ);
+            float normalLengthSquared = planeNormal.LengthSquared();
+            return Type == NetworkMessageTypes.MirrorBlocks
+                && RequestId > 0
+                && LegacyCells is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+                && SpatialInstanceIds is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+                && LegacyCells.Length + SpatialInstanceIds.Length is > 0 and <= BlockStructure.MaximumBatchPlacementCount
+                && LegacyCells.Distinct().Count() == LegacyCells.Length
+                && SpatialInstanceIds.All(id => id > 0)
+                && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length
+                && float.IsFinite(PlaneNormalX)
+                && float.IsFinite(PlaneNormalY)
+                && float.IsFinite(PlaneNormalZ)
+                && float.IsFinite(normalLengthSquared)
+                && normalLengthSquared >= 1e-12f
+                && float.IsFinite(PlaneOffset)
+                && MathF.Abs(PlaneOffset) <= 1_000_000f;
+        }
+    }
 }
 
 /// <summary>Одна исходная ячейка группы, перемещаемой сервером с сохранением состояния блоков.</summary>

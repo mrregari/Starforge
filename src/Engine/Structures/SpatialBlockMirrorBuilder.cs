@@ -36,46 +36,68 @@ public static class SpatialBlockMirrorBuilder
         float planeCoordinate,
         out SpatialBlockPlacement mirrored)
     {
+        if (!Enum.IsDefined(axis))
+        {
+            mirrored = default;
+            return false;
+        }
+
+        Vector3 normal = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.Zero
+        };
+        return TryCreateMirror(source, sourceShape, normal, planeCoordinate, out mirrored);
+    }
+
+    /// <summary>
+    /// Создаёт отражённое размещение относительно произвольной ship-local плоскости:
+    /// dot(point, normalize(normal)) = planeOffset. Ненормализованная нормаль
+    /// нормализуется внутри метода; offset всегда измеряется в метрах вдоль unit normal.
+    /// </summary>
+    public static bool TryCreateMirror(
+        SpatialBlockPlacement source,
+        BlockShapeKind sourceShape,
+        Vector3 planeNormal,
+        float planeOffset,
+        out SpatialBlockPlacement mirrored)
+    {
         mirrored = default;
+        float normalLengthSquared = planeNormal.LengthSquared();
         if (source.BlockId == 0
             || !source.Geometry.IsValid
             || !Enum.IsDefined(sourceShape)
             || (source.ShapeOverride is { } sourceOverride
                 && (!Enum.IsDefined(sourceOverride) || sourceOverride != sourceShape))
-            || !Enum.IsDefined(axis)
-            || !float.IsFinite(planeCoordinate))
+            || !IsFinite(planeNormal)
+            || !float.IsFinite(normalLengthSquared)
+            || normalLengthSquared < MinimumRotationLengthSquared
+            || !float.IsFinite(planeOffset))
             return false;
 
+        Vector3 normal = planeNormal / MathF.Sqrt(normalLengthSquared);
         Vector3 center = source.Geometry.Center;
-        switch (axis)
-        {
-            case BlockRotationAxis.X:
-                center.X = 2f * planeCoordinate - center.X;
-                break;
-            case BlockRotationAxis.Y:
-                center.Y = 2f * planeCoordinate - center.Y;
-                break;
-            case BlockRotationAxis.Z:
-                center.Z = 2f * planeCoordinate - center.Z;
-                break;
-            default:
-                return false;
-        }
-
+        float signedDistance = Vector3.Dot(center, normal) - planeOffset;
+        center -= 2f * signedDistance * normal;
         if (!IsFinite(center))
             return false;
 
-        Matrix4x4 structureReflection = axis switch
-        {
-            BlockRotationAxis.X => Matrix4x4.CreateScale(-1f, 1f, 1f),
-            BlockRotationAxis.Y => Matrix4x4.CreateScale(1f, -1f, 1f),
-            BlockRotationAxis.Z => Matrix4x4.CreateScale(1f, 1f, -1f),
-            _ => default
-        };
+        // Householder reflection: H = I - 2 * n * n^T. It has determinant -1.
+        // Combined with the local-X shape reflection this produces a right-handed rotation.
+        float xx = 1f - 2f * normal.X * normal.X;
+        float yy = 1f - 2f * normal.Y * normal.Y;
+        float zz = 1f - 2f * normal.Z * normal.Z;
+        float xy = -2f * normal.X * normal.Y;
+        float xz = -2f * normal.X * normal.Z;
+        float yz = -2f * normal.Y * normal.Z;
+        var structureReflection = new Matrix4x4(
+            xx, xy, xz, 0f,
+            xy, yy, yz, 0f,
+            xz, yz, zz, 0f,
+            0f, 0f, 0f, 1f);
 
-        // System.Numerics composes row-vector transforms left-to-right:
-        // p' = p * localReflection * sourceRotation * structureReflection.
-        // The two reflections cancel their negative determinant, leaving a valid rotation.
         Matrix4x4 mirroredRotation =
             Matrix4x4.CreateScale(-1f, 1f, 1f)
             * Matrix4x4.CreateFromQuaternion(source.Geometry.Orientation)
