@@ -170,6 +170,41 @@ public sealed class ShipBlueprintFileStoreTests
     }
 
     [Fact]
+    public async Task RejectsSymbolicLinksWithoutTouchingExternalTarget()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string workspace = CreateTemporaryDirectory();
+        string root = Path.Combine(workspace, "library");
+        string externalPath = Path.Combine(workspace, "outside.sfblueprint");
+        try
+        {
+            Directory.CreateDirectory(root);
+            await File.WriteAllBytesAsync(externalPath, ShipBlueprintService.Serialize(CreateDocument()));
+
+            Guid id = Guid.NewGuid();
+            string linkPath = Path.Combine(root, id.ToString("N") + ShipBlueprintFileStore.FileExtension);
+            File.CreateSymbolicLink(linkPath, externalPath);
+
+            var store = new ShipBlueprintFileStore(root);
+            ShipBlueprintFileEntry entry = Assert.Single(await store.ListAsync());
+            Assert.Equal(id, entry.Id);
+            Assert.False(entry.IsValid);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(id));
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(id, CreateDocument()));
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.DeleteAsync(id));
+            Assert.True(File.Exists(externalPath));
+        }
+        finally
+        {
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LoadCompatibleAsync_ValidatesCurrentPrototypeRegistry()
     {
         string root = CreateTemporaryDirectory();
