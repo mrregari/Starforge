@@ -831,6 +831,38 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.BlueprintImportBegin)
+                {
+                    ClientBlueprintImportBegin? begin =
+                        JsonSerializer.Deserialize<ClientBlueprintImportBegin>(line, JsonOptions);
+                    await ProcessBlueprintImportBeginAsync(connection, begin, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.BlueprintImportChunk)
+                {
+                    ClientBlueprintImportChunk? chunk =
+                        JsonSerializer.Deserialize<ClientBlueprintImportChunk>(line, JsonOptions);
+                    await ProcessBlueprintImportChunkAsync(connection, chunk, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.BlueprintImportCommit)
+                {
+                    ClientBlueprintImportCommit? commit =
+                        JsonSerializer.Deserialize<ClientBlueprintImportCommit>(line, JsonOptions);
+                    await ProcessBlueprintImportCommitAsync(connection, commit, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.BlueprintImportCancel)
+                {
+                    ClientBlueprintImportCancel? cancel =
+                        JsonSerializer.Deserialize<ClientBlueprintImportCancel>(line, JsonOptions);
+                    await ProcessBlueprintImportCancelAsync(connection, cancel, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ChangeSector)
                 {
                     ClientSectorTransition? transition =
@@ -1618,6 +1650,7 @@ public sealed class TcpGameServer(
                     builderControl.SetInput(ShipControlState.Neutral);
                 }
 
+                sender.ClearBlueprintImportState();
                 sender.IsBuilderMode = true;
             }
         }
@@ -1718,6 +1751,7 @@ public sealed class TcpGameServer(
 
                 sender.HasSuspendedMotion = false;
                 sender.IsPublishingShip = false;
+                sender.ClearBlueprintImportState();
                 sender.IsBuilderMode = false;
             }
         }
@@ -2557,6 +2591,247 @@ public sealed class TcpGameServer(
 
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessBlueprintImportBeginAsync(
+        ClientConnection sender,
+        ClientBlueprintImportBegin? command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Некорректное начало передачи чертежа.";
+        if (command is not null && command.IsValid)
+        {
+            lock (_simulationLock)
+            {
+                if (!sender.IsBuilderMode)
+                    message = "Импорт чертежа доступен только в личной строительной комнате.";
+                else
+                    accepted = sender.TryBeginBlueprintUpload(command, out message);
+            }
+        }
+
+        if (accepted)
+            return;
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command?.RequestId ?? 0,
+            Accepted: false,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+    }
+
+    private async Task ProcessBlueprintImportChunkAsync(
+        ClientConnection sender,
+        ClientBlueprintImportChunk? command,
+        CancellationToken cancellationToken)
+    {
+        if (command is null || !command.IsValid)
+        {
+            if (command is not null)
+                sender.CancelBlueprintImport(command.RequestId, token: null);
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command?.RequestId ?? 0,
+                Accepted: false,
+                Message: "Передан некорректный фрагмент чертежа; начните предпросмотр заново.",
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        bool appended = sender.TryAppendBlueprintChunk(
+            command,
+            out byte[]? payload,
+            out long expectedRevision,
+            out string expectedSha256,
+            out string appendError);
+        if (!appended)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: false,
+                Message: appendError,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        if (payload is null)
+            return;
+
+        ShipBlueprintDocument document;
+        BlockStructure candidate;
+        try
+        {
+            byte[] expectedHash = Convert.FromHexString(expectedSha256);
+            byte[] actualHash = SHA256.HashData(payload);
+            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
+            CryptographicOperations.ZeroMemory(expectedHash);
+            CryptographicOperations.ZeroMemory(actualHash);
+            if (!hashMatches)
+                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
+
+            document = ShipBlueprintService.Deserialize(payload);
+            candidate = await Task.Run(
+                () => ShipBlueprintService.Restore(document, content.Blocks),
+                cancellationToken);
+        }
+        catch (Exception exception) when (
+            exception is InvalidDataException
+                or ArgumentException
+                or InvalidOperationException
+                or FormatException)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: false,
+                Message: $"Сервер отклонил чертёж: {exception.Message}",
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+        }
+
+        Guid token = Guid.NewGuid();
+        StructureStats stats = candidate.Stats;
+        string rejection = string.Empty;
+        lock (_simulationLock)
+        {
+            if (!sender.IsBuilderMode)
+                rejection = "Импорт чертежа доступен только в личной строительной комнате.";
+            else if (sender.Revision != expectedRevision)
+                rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
+            else
+            {
+                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                    token,
+                    expectedRevision,
+                    candidate,
+                    document.Name,
+                    stats.BlockCount,
+                    stats.TotalMass,
+                    stats.BoundsSize,
+                    DateTimeOffset.UtcNow.AddSeconds(90)));
+            }
+        }
+
+        if (rejection.Length > 0)
+        {
+            await sender.SendAsync(new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: false,
+                Message: rejection,
+                Revision: sender.Revision), cancellationToken);
+            return;
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: true,
+            Message: $"Сервер проверил чертёж «{document.Name}». Подтвердите замену личного корабля.",
+            Revision: sender.Revision,
+            BlueprintImportToken: token,
+            BlueprintName: document.Name,
+            BlueprintBlockCount: stats.BlockCount,
+            BlueprintMass: stats.TotalMass,
+            BlueprintBoundsX: stats.BoundsSize.X,
+            BlueprintBoundsY: stats.BoundsSize.Y,
+            BlueprintBoundsZ: stats.BoundsSize.Z), cancellationToken);
+    }
+
+    private async Task ProcessBlueprintImportCommitAsync(
+        ClientConnection sender,
+        ClientBlueprintImportCommit? command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Некорректное подтверждение импорта чертежа.";
+        BlockStructure? previousWorld = null;
+        BlockStructure? importedWorld = null;
+        long previousRevision = 0;
+
+        lock (_simulationLock)
+        {
+            if (command is null || !command.IsValid)
+            {
+                message = "Подтверждение импорта содержит некорректный токен.";
+            }
+            else if (!sender.TryGetBlueprintImportPreview(
+                command.Token,
+                command.ExpectedRevision,
+                out ClientConnection.PendingBlueprintImport? preview,
+                out message))
+            {
+                // Expired or stale previews are invalidated by the session.
+            }
+            else if (preview is null || !sender.IsBuilderMode)
+            {
+                message = "Импорт разрешён только в личной строительной комнате.";
+            }
+            else
+            {
+                previousWorld = sender.BuilderWorld;
+                importedWorld = preview.Structure;
+                previousRevision = sender.Revision;
+                sender.ReplaceBuilderWorld(importedWorld);
+                sender.ClearBlueprintImportPreview(preview.Token);
+                sender.Revision++;
+                accepted = true;
+                message = $"Чертёж «{preview.Name}» применён к серверной личной верфи.";
+            }
+        }
+
+        if (accepted && !await SaveBuilderRoomAsync(sender, cancellationToken))
+        {
+            lock (_simulationLock)
+            {
+                if (previousWorld is not null
+                    && importedWorld is not null
+                    && ReferenceEquals(sender.BuilderWorld, importedWorld)
+                    && sender.Revision == previousRevision + 1)
+                {
+                    sender.ReplaceBuilderWorld(previousWorld);
+                    sender.Revision = previousRevision;
+                }
+            }
+
+            accepted = false;
+            message = "Импорт отменён: сервер не смог надёжно сохранить личную верфь.";
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command?.RequestId ?? 0,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessBlueprintImportCancelAsync(
+        ClientConnection sender,
+        ClientBlueprintImportCancel? command,
+        CancellationToken cancellationToken)
+    {
+        bool cancelled = command is not null
+            && command.IsValid
+            && sender.CancelBlueprintImport(command.UploadRequestId, command.Token);
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command?.RequestId ?? 0,
+            Accepted: cancelled,
+            Message: cancelled
+                ? "Предпросмотр импорта чертежа отменён."
+                : "Активная передача или предпросмотр чертежа не найдены.",
+            Revision: sender.Revision), cancellationToken);
     }
 
     private async Task ProcessSpatialPlaceCommandAsync(
@@ -3732,7 +4007,11 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.WorldSnapshot,
             Revision: connection.Revision,
             Blocks: blocks.ToArray(),
-            SpatialBlocks: CaptureSpatialBlocks(world));
+            SpatialBlocks: CaptureSpatialBlocks(world),
+            GridSizeX: world.Grid.SizeX,
+            GridSizeY: world.Grid.SizeY,
+            GridSizeZ: world.Grid.SizeZ,
+            CorePrototypeId: GetCorePrototypeId(world));
     }
 
     /// <summary>
@@ -3762,7 +4041,18 @@ public sealed class TcpGameServer(
             NetworkMessageTypes.WorldDelta,
             Revision: connection.Revision,
             Blocks: changes.ToArray(),
-            SpatialBlocks: CaptureSpatialBlocks(world));
+            SpatialBlocks: CaptureSpatialBlocks(world),
+            GridSizeX: world.Grid.SizeX,
+            GridSizeY: world.Grid.SizeY,
+            GridSizeZ: world.Grid.SizeZ,
+            CorePrototypeId: GetCorePrototypeId(world));
+    }
+
+    private static string GetCorePrototypeId(BlockStructure world)
+    {
+        Block core = world.Grid.GetBlock(world.Core.X, world.Core.Y, world.Core.Z);
+        return world.Registry.Find(core.Id)?.PrototypeId
+            ?? throw new InvalidDataException("Ядро корабля содержит неизвестный прототип.");
     }
 
     private static SpatialBlockState[] CaptureSpatialBlocks(BlockStructure world) =>
