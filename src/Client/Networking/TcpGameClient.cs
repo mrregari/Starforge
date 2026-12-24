@@ -563,6 +563,127 @@ public sealed class TcpGameClient : IDisposable
         return command.IsValid && _outgoing.Writer.TryWrite(command);
     }
 
+    /// <summary>
+    /// Начинает передачу blueprint порциями. RequestId известен сразу, а Task завершается после
+    /// помещения всех сообщений в упорядоченную исходящую очередь.
+    /// </summary>
+    public (long RequestId, Task<bool> SendTask) QueueBlueprintImportPreview(
+        ShipBlueprintDocument document,
+        long expectedRevision)
+    {
+        if (_shutdown.IsCancellationRequested || expectedRevision < 0 || document is null)
+            return (0, Task.FromResult(false));
+
+        byte[] payload;
+        try
+        {
+            payload = ShipBlueprintService.Serialize(document);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
+        {
+            return (0, Task.FromResult(false));
+        }
+
+        if (payload.Length is <= 0 or > ShipBlueprintService.MaximumDocumentBytes)
+            return (0, Task.FromResult(false));
+
+        long requestId = Interlocked.Increment(ref _nextRequestId);
+        int chunkCount = (payload.Length + ClientBlueprintImportBegin.ChunkBytes - 1)
+            / ClientBlueprintImportBegin.ChunkBytes;
+        var begin = new ClientBlueprintImportBegin(
+            NetworkMessageTypes.BlueprintImportBegin,
+            requestId,
+            expectedRevision,
+            payload.Length,
+            chunkCount,
+            Convert.ToHexString(SHA256.HashData(payload)));
+        if (!begin.IsValid)
+            return (0, Task.FromResult(false));
+
+        return (requestId, SendBlueprintImportPayloadAsync(begin, payload, _shutdown.Token));
+    }
+
+    private async Task<bool> SendBlueprintImportPayloadAsync(
+        ClientBlueprintImportBegin begin,
+        byte[] payload,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _outgoing.Writer.WriteAsync(begin, cancellationToken);
+            for (int index = 0; index < begin.ChunkCount; index++)
+            {
+                int offset = index * ClientBlueprintImportBegin.ChunkBytes;
+                int length = Math.Min(ClientBlueprintImportBegin.ChunkBytes, payload.Length - offset);
+                byte[] chunkData = payload.AsSpan(offset, length).ToArray();
+                var chunk = new ClientBlueprintImportChunk(
+                    NetworkMessageTypes.BlueprintImportChunk,
+                    begin.RequestId,
+                    index,
+                    chunkData);
+                await _outgoing.Writer.WriteAsync(chunk, cancellationToken);
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is OperationCanceledException
+                or ChannelClosedException
+                or InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+        }
+    }
+
+    /// <summary>Подтверждает одноразовый серверный предпросмотр чертежа.</summary>
+    public bool SendBlueprintImportCommit(Guid token, long expectedRevision, out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || token == Guid.Empty || expectedRevision < 0)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientBlueprintImportCommit(
+            NetworkMessageTypes.BlueprintImportCommit,
+            requestId,
+            token,
+            expectedRevision);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
+    /// <summary>Отменяет ещё загружаемый blueprint либо подтверждённый сервером предпросмотр.</summary>
+    public bool SendBlueprintImportCancel(
+        long uploadRequestId,
+        Guid? token,
+        out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested || uploadRequestId < 0
+            || (uploadRequestId == 0 && token is null)
+            || token == Guid.Empty)
+            return false;
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientBlueprintImportCancel(
+            NetworkMessageTypes.BlueprintImportCancel,
+            requestId,
+            uploadRequestId,
+            token);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
     /// <summary>Запрашивает отмену или повтор последней серверно-подтверждённой строительной операции.</summary>
     public bool SendBuilderHistory(bool redo) => SendBuilderHistory(redo, out _);
 
