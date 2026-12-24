@@ -517,6 +517,100 @@ public sealed class BlockStructureSpatialTests
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
     }
 
+    [Theory]
+    [InlineData(SpatialBlockFace.NegativeX, -1f, 0f, 0f)]
+    [InlineData(SpatialBlockFace.PositiveX, 1f, 0f, 0f)]
+    [InlineData(SpatialBlockFace.NegativeY, 0f, -1f, 0f)]
+    [InlineData(SpatialBlockFace.PositiveY, 0f, 1f, 0f)]
+    [InlineData(SpatialBlockFace.NegativeZ, 0f, 0f, -1f)]
+    [InlineData(SpatialBlockFace.PositiveZ, 0f, 0f, 1f)]
+    public void FaceAnchoredResizeKeepsOppositeFaceFixedOnAllSixSides(
+        SpatialBlockFace face,
+        float normalX,
+        float normalY,
+        float normalZ)
+    {
+        var structure = CreateStructure();
+        Vector3 normal = new(normalX, normalY, normalZ);
+        Vector3 originalCenter = normal;
+        Quaternion orientation = Quaternion.Identity;
+        var placement = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(originalCenter, BlockDimensions.Unit, orientation));
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+
+        Vector3 newSize = Vector3.One + Vector3.Abs(normal);
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0], new BlockDimensions(newSize), face));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Vector3 expectedCenter = originalCenter + normal * 0.5f;
+        Vector3 originalOppositeFaceCenter = originalCenter - normal * 0.5f;
+        Vector3 resizedOppositeFaceCenter = resized.Geometry.Center - normal;
+        Assert.Equal(expectedCenter, resized.Geometry.Center);
+        Assert.Equal(originalOppositeFaceCenter, resizedOppositeFaceCenter);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeCanShrinkTowardTheOppositeFace()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out long[] ids));
+
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0],
+            new BlockDimensions(new Vector3(0.5f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Assert.Equal(new Vector3(0.75f, 0f, 0f), resized.Geometry.Center);
+        Assert.Equal(new Vector3(0.5f, 0f, 0f), resized.Geometry.Center - Vector3.UnitX * 0.25f);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeUsesBlockLocalAxisForRotatedBlocks()
+    {
+        var structure = CreateStructure();
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        Vector3 outward = Vector3.Transform(Vector3.UnitX, orientation);
+        var placement = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(outward, BlockDimensions.Unit, orientation));
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+
+        Vector3 originalOppositeFaceCenter = placement.Geometry.ToStructurePoint(-Vector3.UnitX * 0.5f);
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0],
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Vector3 expectedCenter = placement.Geometry.Center + outward * 0.5f;
+        Vector3 resizedOppositeFaceCenter = resized.Geometry.ToStructurePoint(-Vector3.UnitX);
+        Assert.InRange(Vector3.Distance(expectedCenter, resized.Geometry.Center), 0f, 1e-5f);
+        Assert.InRange(Vector3.Distance(originalOppositeFaceCenter, resizedOppositeFaceCenter), 0f, 1e-5f);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeRejectsUndefinedFace()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out long[] ids));
+
+        Assert.False(structure.TryCreateSpatialResizeGeometry(
+            ids[0],
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            (SpatialBlockFace)999,
+            out _));
+    }
+
     [Fact]
     public void InvalidAuthoritativeSpatialReplacementPreservesExistingBlocks()
     {
