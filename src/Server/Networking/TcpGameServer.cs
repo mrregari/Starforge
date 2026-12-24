@@ -4118,7 +4118,7 @@ public sealed class TcpGameServer(
     {
         Block core = world.Grid.GetBlock(world.Core.X, world.Core.Y, world.Core.Z);
         return world.Registry.Find(core.Id)?.PrototypeId
-            ?? throw new InvalidDataException("Ядро корабля содержит неизвестный прототип.");
+            ?? world.Registry.DefaultCore.PrototypeId;
     }
 
     private static SpatialBlockState[] CaptureSpatialBlocks(BlockStructure world) =>
