@@ -149,6 +149,28 @@ public partial class BlockStructure
             return false;
         }
 
+        // До первой мутации проверяем новые convex-формы вместе со всеми нетронутыми блоками.
+        // Это обязательно и для legacy-only replacement: одинаковая ячейка сетки не гарантирует,
+        // что новая форма не пересечётся с соседним spatial-экземпляром.
+        var geometryReplacements = new List<SpatialBlock>(changedCount);
+        foreach (var update in legacyUpdates)
+        {
+            long instanceId = _legacySpatialIdsByCell[update.Index];
+            if (instanceId == 0 || !_spatialWorld.TryGet(instanceId, out SpatialBlock current))
+            {
+                message = "Замена отклонена: legacy-блок потерял связь со spatial-хранилищем.";
+                return false;
+            }
+
+            geometryReplacements.Add(current with { Block = update.Replacement });
+        }
+        geometryReplacements.AddRange(spatialUpdates.Values);
+        if (!CanReplaceSpatialGeometry(geometryReplacements))
+        {
+            message = "Замена отклонена: новые convex-формы пересекают блоки или нарушают контакт с ядром.";
+            return false;
+        }
+
         // Меняем grid только после полной валидации. Generic параметры старого прототипа
         // удаляем, но сохраняем quaternion ориентации как свойство геометрии legacy-блока.
         foreach (var update in legacyUpdates)
