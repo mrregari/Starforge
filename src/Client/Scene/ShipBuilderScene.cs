@@ -550,8 +550,10 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        bool clearSelection = _selectedBlueprintId == id;
+        bool clearPreview = _blueprintPreviewDocument is not null && _selectedBlueprintId == id;
         _blueprintStatus = "Удаление чертежа...";
-        _blueprintOperation = DeleteBlueprintAsync(id);
+        _blueprintOperation = DeleteBlueprintAsync(id, clearSelection, clearPreview);
     }
 
     /// <summary>
@@ -668,15 +670,16 @@ public sealed class ShipBuilderScene
             $"{preview.Stats.BoundsSize.Y:0.0} × {preview.Stats.BoundsSize.Z:0.0} м.");
     }
 
-    private async Task<BlueprintOperationResult> DeleteBlueprintAsync(Guid id)
+    private async Task<BlueprintOperationResult> DeleteBlueprintAsync(
+        Guid id,
+        bool clearSelection,
+        bool clearPreview)
     {
         bool deleted = await _blueprintStore.DeleteAsync(id);
         IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
-        bool clearSelection = _selectedBlueprintId == id;
         return new BlueprintOperationResult(
-            entries, clearSelection ? null : _selectedBlueprintId, ReplaceSelection: clearSelection,
-            null, null, ReplacePreview: _blueprintPreviewDocument is not null
-                && _selectedBlueprintId == id,
+            entries, clearSelection ? null : id, ReplaceSelection: clearSelection,
+            null, null, ReplacePreview: clearPreview,
             deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
     }
 
