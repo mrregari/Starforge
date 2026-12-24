@@ -165,6 +165,11 @@ internal sealed class ClientConnection : IDisposable
         error = "Передача чертежа доступна только в личной строительной комнате.";
         if (!IsBuilderMode || !command.IsValid)
             return false;
+        if (BlueprintImportPreview is { } existingPreview
+            && DateTimeOffset.UtcNow > existingPreview.ExpiresAtUtc)
+        {
+            BlueprintImportPreview = null;
+        }
         if (BlueprintImportPreview is not null)
         {
             error = "Сначала подтвердите или отмените уже проверенный чертёж.";
@@ -218,9 +223,13 @@ internal sealed class ClientConnection : IDisposable
             return false;
         }
 
+        int expectedChunkLength = command.Index == _blueprintUploadChunkCount - 1
+            ? _blueprintUploadTotalBytes - command.Index * ClientBlueprintImportBegin.ChunkBytes
+            : ClientBlueprintImportBegin.ChunkBytes;
         if (command.Index != _blueprintUploadNextChunkIndex
             || command.Index >= _blueprintUploadChunkCount
             || command.Data is null
+            || command.Data.Length != expectedChunkLength
             || command.Data.Length > _blueprintUploadTotalBytes - _blueprintUploadBuffer.Length)
         {
             ClearBlueprintUpload();
