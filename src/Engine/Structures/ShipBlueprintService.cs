@@ -266,10 +266,18 @@ public static class ShipBlueprintService
                 acceptedIndices.Add(index);
             }
 
-            if (batch.Count == 0
-                || !structure.TryPlaceSpatialBlocks(batch, out _))
+            if (batch.Count == 0)
+            {
+                ShipBlueprintBlock next = document.Blocks[pending[0]];
                 throw new InvalidDataException(
-                    "Чертёж нельзя восстановить: оставшиеся блоки пересекаются, не касаются ядра, нарушают связность или не помещаются в лимит spatial-экземпляров.");
+                    $"Чертёж нельзя восстановить: нет связанного следующего пакета; уже размещено {document.Blocks.Length - pending.Count}, " +
+                    $"осталось {pending.Count}, следующий блок «{next.PrototypeId}» в ({next.CenterX}, {next.CenterY}, {next.CenterZ}).");
+            }
+
+            if (!structure.TryPlaceSpatialBlocks(batch, out _))
+                throw new InvalidDataException(
+                    $"Чертёж нельзя восстановить: движок отклонил пакет из {batch.Count} блоков; " +
+                    $"уже размещено {document.Blocks.Length - pending.Count}.");
 
             var accepted = acceptedIndices.ToHashSet();
             pending.RemoveAll(accepted.Contains);
