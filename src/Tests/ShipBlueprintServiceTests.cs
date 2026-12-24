@@ -160,7 +160,7 @@ public sealed class ShipBlueprintServiceTests
         static ShipBlueprintBlock Entry(float x) =>
             new(
                 "hull",
-                x + 0.5f, 0.5f, 0f,
+                x, 0f, 0f,
                 1f, 1f, 1f,
                 0f, 0f, 0f, 1f);
 
@@ -181,7 +181,7 @@ public sealed class ShipBlueprintServiceTests
             .Count(block => block.InstanceId != restored.CoreSpatialInstanceId));
         Assert.Contains(restored.EnumerateSpatialBlocks(), block =>
             block.InstanceId != restored.CoreSpatialInstanceId
-            && Vector3.Distance(block.Geometry.Center, new Vector3(3.5f, 0.5f, 0f)) < 1e-4f);
+            && Vector3.Distance(block.Geometry.Center, new Vector3(3f, 0f, 0f)) < 1e-4f);
     }
 
     [Fact]
