@@ -233,7 +233,7 @@ public static class SectorSnapshotBinaryCodec
                 for (int i = 0; i < entityCount; i++)
                 {
                     long id = reader.ReadInt64();
-                    string spatialPrototypeId = ReadString(reader);
+                    string prototypeId = ReadString(reader);
                     string entityName = ReadString(reader);
 
                     TransformSnapshot? transform = null;
