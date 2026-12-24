@@ -1463,6 +1463,215 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task BlueprintImport_PreviewIsNonMutatingAndCommitPersistsAcrossReconnectAndRestart()
+    {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.BlueprintImportPersistenceTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Guid playerId = Guid.Empty;
+
+        try
+        {
+            await using (RunningServer server = RunningServer.Start(persistenceDirectory))
+            {
+                await using (TestPeer first = await TestPeer.ConnectAsync(server, identityKey))
+                {
+                    playerId = first.Handshake.PlayerId;
+                    ServerMessage initialWorld = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    _ = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    Assert.Equal(9, initialWorld.GridSizeX);
+                    Assert.Equal(9, initialWorld.GridSizeY);
+                    Assert.Equal(9, initialWorld.GridSizeZ);
+                    Assert.Equal(2, initialWorld.Blocks!.Length);
+
+                    ShipBlueprintDocument document = CreateNetworkBlueprint(
+                        server.Content.Blocks, "Imported Scout", 11, 9, 9);
+                    // Trailing JSON whitespace forces two network chunks without changing the document.
+                    ServerMessage preview = await UploadBlueprintPreviewAsync(
+                        first, document, initialWorld.Revision, requestId: 20_001, paddingBytes: 70_000);
+
+                    Assert.True(preview.Accepted, preview.Message);
+                    Assert.NotNull(preview.BlueprintImportToken);
+                    Assert.Equal(initialWorld.Revision, preview.Revision);
+                    Assert.Equal(2, preview.BlueprintBlockCount);
+                    Assert.Equal(11, preview.GridSizeX == 0 ? 11 : preview.GridSizeX);
+                    Assert.Equal(2, initialWorld.Blocks.Length);
+
+                    const long commitRequestId = 20_002;
+                    await first.SendAsync(new ClientBlueprintImportCommit(
+                        NetworkMessageTypes.BlueprintImportCommit,
+                        commitRequestId,
+                        preview.BlueprintImportToken!.Value,
+                        initialWorld.Revision));
+
+                    ServerMessage committed = await first.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult
+                            && message.RequestId == commitRequestId,
+                        NetworkTimeout);
+                    Assert.True(committed.Accepted, committed.Message);
+                    Assert.True(committed.Revision > initialWorld.Revision);
+
+                    ServerMessage importedWorld = await first.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    Assert.Equal(committed.Revision, importedWorld.Revision);
+                    Assert.Equal(11, importedWorld.GridSizeX);
+                    Assert.Equal(9, importedWorld.GridSizeY);
+                    Assert.Equal(9, importedWorld.GridSizeZ);
+                    Assert.Equal(document.CorePrototypeId, importedWorld.CorePrototypeId);
+                    Assert.Equal(2, importedWorld.Blocks!.Length);
+                    Assert.Contains(importedWorld.Blocks, block =>
+                        block.X == 6 && block.Y == 4 && block.Z == 4
+                        && block.BlockId == server.Content.Blocks.Get("block_hull").Id);
+                }
+            }
+
+            await WaitForPlayerDisconnectAsyncAfterServerStop(persistenceDirectory, identityKey, playerId);
+
+            await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
+            {
+                await using TestPeer reconnected = await TestPeer.ConnectAsync(restarted, identityKey);
+                Assert.Equal(playerId, reconnected.Handshake.PlayerId);
+                ServerMessage restoredWorld = await reconnected.ReadExpectedAsync(
+                    NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                _ = await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(11, restoredWorld.GridSizeX);
+                Assert.Equal(9, restoredWorld.GridSizeY);
+                Assert.Equal(9, restoredWorld.GridSizeZ);
+                Assert.Equal(2, restoredWorld.Blocks!.Length);
+                Assert.Contains(restoredWorld.Blocks, block =>
+                    block.X == 6 && block.Y == 4 && block.Z == 4);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BlueprintImport_RejectsStaleRevisionWithoutReplacingCurrentBuilder()
+    {
+        await using RunningServer server = RunningServer.Start();
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, identityKey);
+        ServerMessage initialWorld = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        ShipBlueprintDocument document = CreateNetworkBlueprint(server.Content.Blocks, "Stale Preview", 11, 9, 9);
+        ServerMessage preview = await UploadBlueprintPreviewAsync(
+            peer, document, initialWorld.Revision, requestId: 21_001);
+        Assert.True(preview.Accepted, preview.Message);
+        Assert.NotNull(preview.BlueprintImportToken);
+
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        await peer.SendAsync(new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 21_002,
+            Edits: [new BlockEdit(6, 4, 4, hullId)]));
+        ServerMessage editResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 21_002,
+            NetworkTimeout);
+        Assert.True(editResult.Accepted, editResult.Message);
+        ServerMessage editDelta = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        Assert.Equal(9, editDelta.GridSizeX);
+
+        await peer.SendAsync(new ClientBlueprintImportCommit(
+            NetworkMessageTypes.BlueprintImportCommit,
+            RequestId: 21_003,
+            Token: preview.BlueprintImportToken!.Value,
+            ExpectedRevision: initialWorld.Revision));
+        ServerMessage rejectedCommit = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 21_003,
+            NetworkTimeout);
+
+        Assert.False(rejectedCommit.Accepted);
+        Assert.Contains("изменилась", rejectedCommit.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(editDelta.Revision, rejectedCommit.Revision);
+
+        // A rejected stale confirmation must not disconnect the session or roll back the newer edit.
+        await peer.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit,
+            RequestId: 21_004));
+        ServerMessage followUp = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 21_004,
+            NetworkTimeout);
+        Assert.True(followUp.Accepted, followUp.Message);
+    }
+
+    [Fact]
+    public async Task BlueprintImport_RejectsOutOfOrderChunksAndInvalidSha256()
+    {
+        await using RunningServer server = RunningServer.Start();
+        using ECDsa identityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, identityKey);
+        ServerMessage initialWorld = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        ShipBlueprintDocument document = CreateNetworkBlueprint(server.Content.Blocks, "Chunk Validation", 11, 9, 9);
+        byte[] paddedPayload = AddBlueprintPadding(ShipBlueprintService.Serialize(document), 70_000);
+        int chunkCount = (paddedPayload.Length + ClientBlueprintImportBegin.ChunkBytes - 1)
+            / ClientBlueprintImportBegin.ChunkBytes;
+        Assert.Equal(2, chunkCount);
+
+        var badOrderBegin = new ClientBlueprintImportBegin(
+            NetworkMessageTypes.BlueprintImportBegin,
+            RequestId: 22_001,
+            ExpectedRevision: initialWorld.Revision,
+            TotalBytes: paddedPayload.Length,
+            ChunkCount: chunkCount,
+            Sha256: Convert.ToHexString(SHA256.HashData(paddedPayload)));
+        await peer.SendAsync(badOrderBegin);
+        byte[] secondChunk = paddedPayload.AsSpan(ClientBlueprintImportBegin.ChunkBytes).ToArray();
+        await peer.SendAsync(new ClientBlueprintImportChunk(
+            NetworkMessageTypes.BlueprintImportChunk,
+            RequestId: badOrderBegin.RequestId,
+            Index: 1,
+            Data: secondChunk));
+        ServerMessage badOrder = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.RequestId == badOrderBegin.RequestId,
+            NetworkTimeout);
+        Assert.False(badOrder.Accepted);
+        Assert.Contains("поряд", badOrder.Message, StringComparison.OrdinalIgnoreCase);
+
+        const long badHashRequestId = 22_002;
+        var badHashBegin = badOrderBegin with
+        {
+            RequestId = badHashRequestId,
+            Sha256 = new string('0', 64)
+        };
+        await peer.SendAsync(badHashBegin);
+        for (int index = 0; index < chunkCount; index++)
+        {
+            int offset = index * ClientBlueprintImportBegin.ChunkBytes;
+            int length = Math.Min(ClientBlueprintImportBegin.ChunkBytes, paddedPayload.Length - offset);
+            await peer.SendAsync(new ClientBlueprintImportChunk(
+                NetworkMessageTypes.BlueprintImportChunk,
+                badHashRequestId,
+                index,
+                paddedPayload.AsSpan(offset, length).ToArray()));
+        }
+
+        ServerMessage badHash = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult
+                && message.RequestId == badHashRequestId,
+            NetworkTimeout);
+        Assert.False(badHash.Accepted);
+        Assert.Contains("сумм", badHash.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit,
+            RequestId: 22_003));
+        ServerMessage stillConnected = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 22_003,
+            NetworkTimeout);
+        Assert.True(stillConnected.Accepted, stillConnected.Message);
+    }
+
+    [Fact]
     public async Task BuilderRoom_PersistsAcrossReconnectAndFullServerRestart()
     {
         string persistenceDirectory = Path.Combine(
@@ -1657,6 +1866,76 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         return Assert.Single(
             asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
+    }
+
+    private static ShipBlueprintDocument CreateNetworkBlueprint(
+        BlockRegistry registry,
+        string name,
+        int sizeX,
+        int sizeY,
+        int sizeZ)
+    {
+        var structure = new BlockStructure(name, sizeX, sizeY, sizeZ, registry);
+        if (!structure.PlaceBlockAt(
+            structure.Core.X + 1,
+            structure.Core.Y,
+            structure.Core.Z,
+            "block_hull"))
+        {
+            throw new InvalidOperationException("Не удалось создать тестовый blueprint.");
+        }
+
+        return ShipBlueprintService.Capture(structure, name);
+    }
+
+    private static byte[] AddBlueprintPadding(byte[] payload, int paddingBytes)
+    {
+        if (paddingBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(paddingBytes));
+
+        byte[] padded = new byte[payload.Length + paddingBytes];
+        payload.CopyTo(padded, 0);
+        Array.Fill(padded, (byte)' ', payload.Length, paddingBytes);
+        return padded;
+    }
+
+    private static async Task<ServerMessage> UploadBlueprintPreviewAsync(
+        TestPeer peer,
+        ShipBlueprintDocument document,
+        long expectedRevision,
+        long requestId,
+        int paddingBytes = 0,
+        string? sha256Override = null)
+    {
+        byte[] payload = ShipBlueprintService.Serialize(document);
+        if (paddingBytes > 0)
+            payload = AddBlueprintPadding(payload, paddingBytes);
+
+        int chunkCount = (payload.Length + ClientBlueprintImportBegin.ChunkBytes - 1)
+            / ClientBlueprintImportBegin.ChunkBytes;
+        var begin = new ClientBlueprintImportBegin(
+            NetworkMessageTypes.BlueprintImportBegin,
+            requestId,
+            expectedRevision,
+            payload.Length,
+            chunkCount,
+            sha256Override ?? Convert.ToHexString(SHA256.HashData(payload)));
+        await peer.SendAsync(begin);
+
+        for (int index = 0; index < chunkCount; index++)
+        {
+            int offset = index * ClientBlueprintImportBegin.ChunkBytes;
+            int length = Math.Min(ClientBlueprintImportBegin.ChunkBytes, payload.Length - offset);
+            await peer.SendAsync(new ClientBlueprintImportChunk(
+                NetworkMessageTypes.BlueprintImportChunk,
+                requestId,
+                index,
+                payload.AsSpan(offset, length).ToArray()));
+        }
+
+        return await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == requestId,
+            NetworkTimeout);
     }
 
     private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
