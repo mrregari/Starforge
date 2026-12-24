@@ -157,6 +157,8 @@ public sealed class ShipBuilderScene
     private BlockRotationAxis _spatialMirrorAxis = BlockRotationAxis.X;
     private Vector3 _spatialMirrorPlaneNormal = Vector3.UnitX;
     private float _spatialMirrorPlaneCoordinate;
+    private Vector3 _clipboardMirrorPlaneNormal = Vector3.UnitX;
+    private float _clipboardMirrorPlaneOffset;
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
     private bool _spatialPlacementGridVisible = true;
@@ -890,6 +892,8 @@ public sealed class ShipBuilderScene
     public Vector3 SpatialMirrorPlaneNormal => _spatialMirrorPlaneNormal;
     public float SpatialMirrorPlaneCoordinate => _spatialMirrorPlaneCoordinate;
     public float SpatialMirrorPlaneOffset => _spatialMirrorPlaneCoordinate;
+    public Vector3 ClipboardMirrorPlaneNormal => _clipboardMirrorPlaneNormal;
+    public float ClipboardMirrorPlaneOffset => _clipboardMirrorPlaneOffset;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
     public float SpatialPlacementGridSize => _spatialPlacementGridSize;
@@ -1141,6 +1145,46 @@ public sealed class ShipBuilderScene
             return false;
 
         _spatialMirrorPlaneCoordinate = Math.Clamp(value, -1_000_000f, 1_000_000f);
+        return true;
+    }
+
+    /// <summary>Выбирает ось нормали зеркала относительно корня clipboard.</summary>
+    public void SetClipboardMirrorAxis(BlockRotationAxis axis)
+    {
+        if (!Enum.IsDefined(axis))
+            return;
+
+        _clipboardMirrorPlaneNormal = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.UnitX
+        };
+    }
+
+    /// <summary>Задаёт произвольную нормаль зеркала в координатах корня clipboard.</summary>
+    public bool TrySetClipboardMirrorPlaneNormal(Vector3 normal)
+    {
+        float lengthSquared = normal.LengthSquared();
+        if (!float.IsFinite(normal.X)
+            || !float.IsFinite(normal.Y)
+            || !float.IsFinite(normal.Z)
+            || !float.IsFinite(lengthSquared)
+            || lengthSquared < 1e-12f)
+            return false;
+
+        _clipboardMirrorPlaneNormal = Vector3.Normalize(normal);
+        return true;
+    }
+
+    /// <summary>Задаёт signed offset зеркала clipboard в метрах от его корня.</summary>
+    public bool TrySetClipboardMirrorPlaneOffset(float value)
+    {
+        if (!float.IsFinite(value))
+            return false;
+
+        _clipboardMirrorPlaneOffset = Math.Clamp(value, -1_000_000f, 1_000_000f);
         return true;
     }
 
@@ -5017,6 +5061,69 @@ public sealed class ShipBuilderScene
                 anchorZ + block.Z,
                 block.BlockId))
             .ToArray();
+    }
+
+    /// <summary>
+    /// Отражает данные clipboard относительно его локального начала координат.
+    /// У spatial clipboard это система корневого OBB; у legacy/mixed clipboard — корневая grid-система.
+    /// Legacy-элементы повышаются до spatial, если отражение нельзя точно сохранить в целочисленной сетке.
+    /// </summary>
+    public bool MirrorClipboard()
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            Console.WriteLine("Зеркалирование clipboard доступно только в личной верфи.");
+            return false;
+        }
+
+        if (_clipboard is not { Length: > 0 } && _spatialClipboard is not { Length: > 0 })
+        {
+            Console.WriteLine("Буфер обмена пуст.");
+            return false;
+        }
+
+        BlockClipboardLegacyEntry[] legacyEntries = _clipboard?
+            .Select(block => new BlockClipboardLegacyEntry(
+                block.X, block.Y, block.Z, block.BlockId))
+            .ToArray() ?? [];
+        BlockClipboardSpatialEntry[] spatialEntries = _spatialClipboard?
+            .Select(block => new BlockClipboardSpatialEntry(
+                block.BlockId,
+                block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation,
+                block.ShapeOverride))
+            .ToArray() ?? [];
+
+        if (!BlockClipboardMirrorBuilder.TryMirror(
+            _registry,
+            legacyEntries,
+            spatialEntries,
+            _clipboardMirrorPlaneNormal,
+            _clipboardMirrorPlaneOffset,
+            out BlockClipboardLegacyEntry[] mirroredLegacy,
+            out BlockClipboardSpatialEntry[] mirroredSpatial,
+            out string message))
+        {
+            Console.WriteLine(message);
+            return false;
+        }
+
+        _clipboard = mirroredLegacy.Length == 0
+            ? null
+            : mirroredLegacy.Select(block => new ClipboardBlock(
+                block.X, block.Y, block.Z, block.BlockId)).ToArray();
+        _spatialClipboard = mirroredSpatial.Length == 0
+            ? null
+            : mirroredSpatial.Select(block => new SpatialClipboardBlock(
+                block.BlockId,
+                block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation,
+                block.ShapeOverride)).ToArray();
+
+        Console.WriteLine(message);
+        return true;
     }
 
     private void PasteSelection()
