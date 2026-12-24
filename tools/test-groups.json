@@ -114,7 +114,8 @@
     {
       "name": "Комнаты строительства",
       "classes": [
-        "BuilderRoomPersistenceTests"
+        "BuilderRoomPersistenceTests",
+        "ShipBlueprintServiceTests"
       ]
     },
     {
