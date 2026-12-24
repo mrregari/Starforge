@@ -1,3 +1,4 @@
+using System.Numerics;
 using Engine.World;
 
 namespace Engine.Structures;
@@ -104,7 +105,6 @@ public partial class BlockStructure
             legacyUpdates.Add((index, cell.X, cell.Y, cell.Z, replacement, orientation));
         }
 
-        var requestedSpatialSet = new HashSet<long>();
         var spatialUpdates = new Dictionary<long, SpatialBlock>();
         foreach (long instanceId in spatialInstanceIds)
         {
@@ -118,7 +118,6 @@ public partial class BlockStructure
                 return false;
             }
 
-            requestedSpatialSet.Add(instanceId);
             if (current.Block.Id == replacementBlockId)
                 continue;
 
