@@ -100,7 +100,8 @@
         "SpatialBlockPlacementBuilderTests",
         "SpatialBlockMirrorBuilderTests",
         "BlockSelectionFilterTests",
-        "BlockStructureReplacementTests"
+        "BlockStructureReplacementTests",
+        "BlockStructureMirrorTests"
       ]
     },
     {
