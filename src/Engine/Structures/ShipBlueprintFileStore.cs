@@ -97,21 +97,33 @@ public sealed class ShipBlueprintFileStore
     {
         ValidateId(id);
         byte[] contents = ShipBlueprintService.Serialize(document);
-        SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        await _libraryLock.WaitAsync(cancellationToken);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            EnsurePrivateDirectory();
-            string destination = GetPath(id);
-            if (File.Exists(destination))
-                RejectReparsePoint(destination);
+            SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsurePrivateDirectory();
+                string destination = GetPath(id);
+                bool exists = File.Exists(destination);
+                if (exists)
+                    RejectReparsePoint(destination);
+                else if (CountBlueprintFiles() >= MaximumFileCount)
+                    throw new InvalidOperationException(
+                        $"В библиотеке уже находится максимальное количество чертежей: {MaximumFileCount}.");
 
-            await WriteAtomicallyAsync(destination, contents, overwrite: true, cancellationToken);
+                await WriteAtomicallyAsync(destination, contents, overwrite: true, cancellationToken);
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
         finally
         {
-            gate.Release();
+            _libraryLock.Release();
         }
     }
 
@@ -201,9 +213,7 @@ public sealed class ShipBlueprintFileStore
                     Error: null));
             }
             catch (Exception exception) when (
-                exception is InvalidDataException
-                    or IOException
-                    or UnauthorizedAccessException)
+                exception is IOException || exception is UnauthorizedAccessException)
             {
                 entries.Add(new ShipBlueprintFileEntry(
                     id,
