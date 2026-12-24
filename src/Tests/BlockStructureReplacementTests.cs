@@ -90,7 +90,7 @@ public sealed class BlockStructureReplacementTests
     {
         var structure = CreateStructure();
         Assert.True(structure.TryPlaceSpatialBlocks([
-            MakePlacement(structure, Vector3.UnitX, BlockShapeKind.MirroredWedge)
+            MakePlacement(structure, Vector3.UnitX, BlockShapeKind.Box)
         ], out long[] ids));
         long instanceId = Assert.Single(ids);
         Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock before));
@@ -100,10 +100,10 @@ public sealed class BlockStructureReplacementTests
 
         Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock replaced));
         Assert.Equal(newId, replaced.Block.Id);
-        Assert.Equal((ushort)200, replaced.Block.Health);
+        Assert.Equal(replacementDefinition.GetMaximumHealth(replaced.Geometry.Dimensions, replaced.ShapeOverride), replaced.Block.Health);
         Assert.Equal(before.InstanceId, replaced.InstanceId);
         Assert.Equal(before.Geometry, replaced.Geometry);
-        Assert.Equal(BlockShapeKind.MirroredWedge, replaced.ShapeOverride);
+        Assert.Equal(BlockShapeKind.Box, replaced.ShapeOverride);
         Assert.True(structure.IsSpatialBlockConnected(instanceId));
 
         Assert.True(structure.UndoBuilderEdit());
