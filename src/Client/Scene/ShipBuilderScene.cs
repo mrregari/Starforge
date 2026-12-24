@@ -2020,7 +2020,20 @@ public sealed class ShipBuilderScene
         var viewProjection = Camera.ViewMatrix * projection;
 
         foreach (var structure in _structures)
-            AddStructure(structure, viewProjection, items);
+        {
+            // Отдельный preview-чертёж подменяет только визуальный слой активного
+            // Builder-корабля. Состояние Ship и gameplayShip не меняется до Apply.
+            if (Mode == ClientGameMode.Builder
+                && ReferenceEquals(structure, Ship)
+                && _blueprintPreviewStructure is not null)
+            {
+                AddStructure(_blueprintPreviewStructure, viewProjection, items, blueprintPreview: true);
+            }
+            else
+            {
+                AddStructure(structure, viewProjection, items);
+            }
+        }
 
         if (Mode == ClientGameMode.Gameplay && DebugArenaAvailable && DebugArenaVisible)
             DebugTestArena.AppendDrawItems(viewProjection, items, DebugSpeedKilometersPerHour);
@@ -2147,7 +2160,11 @@ public sealed class ShipBuilderScene
     /// Рисует все блоки структуры. Цвет берётся из прототипа блока, а яркость зависит от оставшегося здоровья:
     /// повреждённый блок темнее. Положение блока считается в системе структуры и переводится в мир её матрицей.
     /// </summary>
-    private void AddStructure(BlockStructure structure, Matrix4x4 viewProjection, List<DrawItem> items)
+    private void AddStructure(
+        BlockStructure structure,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items,
+        bool blueprintPreview = false)
     {
         var structureMatrix = structure.WorldMatrix;
         var lightInStructure = LightDirection;
@@ -2171,25 +2188,29 @@ public sealed class ShipBuilderScene
 
             // Выделение игрока показываем холодным голубым цветом; прицел остаётся отдельной подсветкой.
             bool hasSpatialInstance = structure.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacySpatial);
-            bool selected = structure == Ship
+            bool selected = !blueprintPreview && structure == Ship
                 && (_selectedBlocks.Contains((x, y, z))
                     || hasSpatialInstance && _selectedSpatialBlocks.Contains(legacySpatial.InstanceId));
-            bool targeted = !IsSpatialTargetActive && structure == _targetStructure
+            bool targeted = !blueprintPreview && !IsSpatialTargetActive && structure == _targetStructure
                 && _target.X == x && _target.Y == y && _target.Z == z;
-            if (IsSpatialTargetActive && structure == _spatialTargetStructure && hasSpatialInstance)
+            if (!blueprintPreview && IsSpatialTargetActive
+                && structure == _spatialTargetStructure && hasSpatialInstance)
                 targeted = legacySpatial.InstanceId == _spatialTarget.Block.InstanceId;
-            float tint = !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
-            Vector3 blockColor = definition.Color * brightness;
+            float tint = blueprintPreview ? 0.18f
+                : !structure.IsConnected(x, y, z) ? 0.55f : targeted ? 0.45f : 0f;
+            Vector3 blockColor = blueprintPreview
+                ? new Vector3(0.12f, 0.82f, 1f)
+                : definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
-            if (structure == Ship && hasSpatialInstance)
+            if (!blueprintPreview && structure == Ship && hasSpatialInstance)
                 blockColor = ApplyEngineActivityTint(blockColor, legacySpatial.InstanceId);
 
             var model = Matrix4x4.CreateTranslation(structure.CellToLocal(x, y, z)) * structureMatrix;
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(blockColor, 1f),
+                Color = new Vector4(blockColor, blueprintPreview ? 0.72f : 1f),
                 LightTint = new Vector4(lightInStructure, tint),
                 NormalScale = Vector4.One,
                 MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
@@ -2212,16 +2233,21 @@ public sealed class ShipBuilderScene
                 spatialBlock.Block.Health / (float)definition.GetMaximumHealth(spatialBlock.Geometry.Dimensions),
                 0f, 1f);
             float brightness = 0.4f + 0.6f * healthFraction;
-            bool selected = structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
-            bool targeted = IsSpatialTargetActive && structure == _spatialTargetStructure
+            bool selected = !blueprintPreview
+                && structure == Ship && _selectedSpatialBlocks.Contains(spatialBlock.InstanceId);
+            bool targeted = !blueprintPreview && IsSpatialTargetActive
+                && structure == _spatialTargetStructure
                 && spatialBlock.InstanceId == _spatialTarget.Block.InstanceId;
-            float tint = !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
-                ? 0.55f
-                : targeted ? 0.45f : 0f;
-            Vector3 blockColor = definition.Color * brightness;
+            float tint = blueprintPreview ? 0.18f
+                : !structure.IsSpatialBlockConnected(spatialBlock.InstanceId)
+                    ? 0.55f
+                    : targeted ? 0.45f : 0f;
+            Vector3 blockColor = blueprintPreview
+                ? new Vector3(0.12f, 0.82f, 1f)
+                : definition.Color * brightness;
             if (selected)
                 blockColor = Vector3.Lerp(blockColor, new Vector3(0.2f, 0.75f, 1f), 0.8f);
-            if (structure == Ship)
+            if (!blueprintPreview && structure == Ship)
                 blockColor = ApplyEngineActivityTint(blockColor, spatialBlock.InstanceId);
 
             Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
@@ -2233,7 +2259,7 @@ public sealed class ShipBuilderScene
             items.Add(new DrawItem
             {
                 Mvp = model * viewProjection,
-                Color = new Vector4(blockColor, 1f),
+                Color = new Vector4(blockColor, blueprintPreview ? 0.72f : 1f),
                 LightTint = new Vector4(blockLight, tint),
                 NormalScale = GetInverseScale(dimensions),
                 MeshId = ConvexBlockMeshBuilder.GetMeshId(definition.Shape),
