@@ -58,21 +58,33 @@ public sealed class SectorPersistenceTests
         SectorEntitySnapshot capturedEntity = Assert.Single(captured.Entities);
         ShipStructureSnapshot capturedStructure = capturedEntity.Structure!;
         SpatialBlockSnapshot capturedSpatial = Assert.Single(capturedStructure.SpatialBlocks!);
-        // Изолируем persistence от контакта конкретной формы с соседним блоком:
-        // тестируем сериализацию нового enum value после корректного создания структуры.
-        capturedSpatial = capturedSpatial with
+        Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
+        Assert.Equal("block_hull", capturedSpatial.PrototypeId);
+        Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
+
+        // Отдельно проверяем round-trip нового enum value в бинарном секторном снимке.
+        // Основной тест ниже сохраняет и восстанавливает физически валидную BeveledBox.
+        SpatialBlockSnapshot mirroredSpatial = capturedSpatial with
         {
             Health = 1,
             ShapeOverride = BlockShapeKind.MirroredWedge
         };
-        capturedStructure = capturedStructure with { SpatialBlocks = [capturedSpatial] };
-        capturedEntity = capturedEntity with { Structure = capturedStructure };
-        captured = captured with { Entities = [capturedEntity] };
-        SectorSnapshotService.Validate(captured);
-
-        Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
-        Assert.Equal("block_hull", capturedSpatial.PrototypeId);
-        Assert.Equal(BlockShapeKind.MirroredWedge, capturedSpatial.ShapeOverride);
+        ShipStructureSnapshot mirroredStructure = capturedStructure with
+        {
+            SpatialBlocks = [mirroredSpatial]
+        };
+        SectorEntitySnapshot mirroredEntity = capturedEntity with
+        {
+            Structure = mirroredStructure
+        };
+        SectorSnapshot mirroredSnapshot = captured with { Entities = [mirroredEntity] };
+        SectorSnapshotService.Validate(mirroredSnapshot);
+        byte[] mirroredPayload = SectorSnapshotBinaryCodec.Serialize(mirroredSnapshot);
+        SectorSnapshot decodedMirror = SectorSnapshotBinaryCodec.Deserialize(mirroredPayload);
+        SpatialBlockSnapshot decodedMirroredSpatial = Assert.Single(
+            Assert.Single(decodedMirror.Entities).Structure!.SpatialBlocks!);
+        Assert.Equal(BlockShapeKind.MirroredWedge, decodedMirroredSpatial.ShapeOverride);
+        Assert.Equal(SectorSnapshotService.TenthVersion, decodedMirror.Version);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
@@ -113,7 +125,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(capturedSpatial.Center, loadedSpatial.Center);
             Assert.Equal(capturedSpatial.Size, loadedSpatial.Size);
             Assert.Equal(capturedSpatial.Orientation, loadedSpatial.Orientation);
-            Assert.Equal(BlockShapeKind.MirroredWedge, loadedSpatial.ShapeOverride);
+            Assert.Equal(BlockShapeKind.BeveledBox, loadedSpatial.ShapeOverride);
 
             var destinationManager = new SectorRuntimeManager(galaxy, content);
             SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
@@ -136,7 +148,7 @@ public sealed class SectorPersistenceTests
             SpatialBlock restoredShapeBlock = Assert.Single(
                 restoredStructure.EnumerateSpatialBlocks(),
                 block => block.InstanceId == expectedSpatialId);
-            Assert.Equal(BlockShapeKind.MirroredWedge, restoredShapeBlock.ShapeOverride);
+            Assert.Equal(BlockShapeKind.BeveledBox, restoredShapeBlock.ShapeOverride);
             Assert.Equal(
                 shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
                 restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
