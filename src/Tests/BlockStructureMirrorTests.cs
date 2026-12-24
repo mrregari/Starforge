@@ -182,7 +182,8 @@ public sealed class BlockStructureMirrorTests
             MakePlacement(structure, Vector3.UnitX)
         ], out long[] ids));
         long sourceId = Assert.Single(ids);
-        Assert.True(structure.TryGetSpatialBlock(structure.CoreSpatialInstanceId, out SpatialBlock core));
+        Assert.True(structure.TryGetLegacySpatialBlock(
+            structure.Core.X, structure.Core.Y, structure.Core.Z, out SpatialBlock core));
 
         Assert.False(structure.TryMirrorSpatialBlocks(
             [core.InstanceId], Vector3.UnitX, 0f, out _, out _));
