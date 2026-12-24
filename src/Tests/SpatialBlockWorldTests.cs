@@ -158,8 +158,8 @@ public sealed class SpatialBlockWorldTests
         Assert.False(world.TouchesFace(wedgeA, wedgeB));
 
         // Точка находится в пустой части OBB первого клина.
-        Assert.False(world.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
         Assert.True(world.TryGetContainingPoint(new Vector3(-0.25f, -0.25f, 0f), out _));
+        Assert.False(world.TryGetContainingPoint(new Vector3(0.25f, 0.25f, 0f), out _));
     }
 
     [Fact]
