@@ -320,6 +320,27 @@ public sealed class TcpGameClient : IDisposable
         return message.IsValid && _outgoing.Writer.TryWrite(message);
     }
 
+    /// <summary>Отправляет серверу атомарную замену типа смешанной группы блоков.</summary>
+    public bool SendReplaceBlockTypes(
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds,
+        ushort replacementBlockId)
+    {
+        if (_shutdown.IsCancellationRequested
+            || legacyCells is null
+            || spatialInstanceIds is null
+            || legacyCells.Count + spatialInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount)
+            return false;
+
+        var command = new ClientReplaceBlockTypesCommand(
+            NetworkMessageTypes.ReplaceBlockTypes,
+            Interlocked.Increment(ref _nextRequestId),
+            legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            replacementBlockId);
+        return command.IsValid && _outgoing.Writer.TryWrite(command);
+    }
+
     /// <summary>Запрашивает атомарный перенос группы и возвращает ID запроса для локальной синхронизации.</summary>
     public bool SendMoveBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,
