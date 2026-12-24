@@ -15,8 +15,11 @@ namespace Starforge.Client;
 public static class ShipBuilderUi
 {
     private static readonly ImInputString ChatDraft = new(1024, ""u8);
+    private static readonly ImInputString BlueprintName = new(128, "Новый чертёж"u8);
     private static readonly byte[] ChatInputLabel = "СООБЩЕНИЕ\0"u8.ToArray();
     private static readonly byte[] ChatInputHint = "Напишите сообщение...\0"u8.ToArray();
+    private static readonly byte[] BlueprintNameLabel = "НАЗВАНИЕ ЧЕРТЕЖА\0"u8.ToArray();
+    private static readonly byte[] BlueprintNameHint = "Например, Scout Mk. II\0"u8.ToArray();
 
     public static bool DeveloperConsoleVisible { get; private set; }
 
@@ -40,7 +43,10 @@ public static class ShipBuilderUi
     public static void Draw(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
     {
         if (scene.Mode == ClientGameMode.Builder)
+        {
             DrawBuilder(scene, viewportWidth, viewportHeight);
+            DrawBlueprintLibrary(scene, viewportWidth, viewportHeight);
+        }
         else
         {
             DrawGameplay(scene, viewportWidth, viewportHeight);
@@ -295,6 +301,114 @@ public static class ShipBuilderUi
             ImGui.Text("CTRL+V PREVIEW PASTE  |  LMB CONFIRM  |  DELETE REMOVE"u8);
         }
         ImGui.End();
+    }
+
+    private static void DrawBlueprintLibrary(
+        ShipBuilderScene scene,
+        int viewportWidth,
+        int viewportHeight)
+    {
+        float width = Math.Clamp(viewportWidth - 540f, 360f, 520f);
+        float x = Math.Max(278f, (viewportWidth - width) * 0.5f);
+        float y = Math.Max(320f, viewportHeight - 322f);
+        ImGui.SetNextWindowPos(new float2(x, y), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(width, 286f), ImGuiCond.FirstUseEver);
+
+        if (ImGui.Begin("STARFORGE / BLUEPRINT LIBRARY"u8))
+        {
+            ImGui.Text($"LOCAL BLUEPRINTS  {scene.BlueprintEntries.Count} / {ShipBlueprintFileStore.MaximumFileCount}");
+            ImGui.TextWrapped("Локальная библиотека сохраняет геометрию конструкции. Текущее здоровье и состояние повреждений не входят в blueprint v1.");
+            ImGui.Separator();
+
+            DrawBlueprintNameInput();
+            bool busy = scene.BlueprintOperationPending;
+            if (!busy && ImGui.Button("SAVE CURRENT SHIP##blueprint-save"u8))
+                scene.SaveCurrentBlueprint(BlueprintName.ToString());
+            ImGui.SameLine();
+            if (!busy && ImGui.Button("REFRESH##blueprint-refresh"u8))
+                scene.RefreshBlueprintLibrary();
+            if (busy)
+                ImGui.Text("BLUEPRINT OPERATION IN PROGRESS...");
+
+            if (scene.BlueprintEntries.Count == 0)
+            {
+                ImGui.Text("Библиотека пуста. Сохраните текущий корабль, чтобы создать первый чертёж.");
+            }
+            else
+            {
+                foreach (ShipBlueprintFileEntry entry in scene.BlueprintEntries)
+                {
+                    ImGui.Separator();
+                    string validity = entry.IsValid ? "READY" : "INCOMPATIBLE";
+                    ImGui.Text($"{entry.Name}  |  {entry.BlockCount} blocks  |  {entry.FileSizeBytes / 1024} KiB  |  {validity}");
+                    if (!entry.IsValid)
+                    {
+                        ImGui.TextWrapped(entry.Error ?? "Файл чертежа недоступен.");
+                    }
+                    else if (!busy && ImGui.Button($"PREVIEW##blueprint-preview-{entry.Id:N}"))
+                    {
+                        scene.PreviewBlueprint(entry.Id);
+                    }
+
+                    if (!busy)
+                    {
+                        ImGui.SameLine();
+                        if (ImGui.Button($"DELETE##blueprint-delete-{entry.Id:N}"))
+                            scene.DeleteBlueprint(entry.Id);
+                    }
+                }
+            }
+
+            if (scene.HasBlueprintPreview)
+            {
+                ImGui.Separator();
+                ImGui.Text($"PREVIEW  {scene.BlueprintPreviewName}");
+                if (scene.BlueprintPreviewStats is StructureStats stats)
+                {
+                    Vector3 size = stats.BoundsSize;
+                    ImGui.Text($"BLOCKS {stats.BlockCount}  |  MASS {stats.TotalMass:0.0}");
+                    ImGui.Text($"BOUNDS {size.X:0.00} × {size.Y:0.00} × {size.Z:0.00} m");
+                    ImGui.Text($"HEALTH {stats.TotalHealth} / {stats.MaxHealth} HP  |  DISCONNECTED {stats.DisconnectedCount}");
+                }
+
+                if (scene.IsNetworked)
+                {
+                    ImGui.TextWrapped("Предпросмотр локальный. Применение в сетевой верфи отключено до появления серверной атомарной команды импорта.");
+                }
+                else if (scene.CanApplyBlueprintPreview && !busy
+                    && ImGui.Button("APPLY TO PRIVATE SHIP##blueprint-apply"))
+                {
+                    scene.ApplyBlueprintPreview();
+                }
+
+                if (ImGui.Button("CANCEL PREVIEW##blueprint-cancel"))
+                    scene.CancelBlueprintPreview();
+            }
+
+            ImGui.Separator();
+            ImGui.TextWrapped(scene.BlueprintStatus);
+        }
+        ImGui.End();
+    }
+
+    private static unsafe void DrawBlueprintNameInput()
+    {
+        fixed (byte* labelPointer = BlueprintNameLabel)
+        fixed (byte* hintPointer = BlueprintNameHint)
+        fixed (byte* bufferPointer = BlueprintName.Buffer)
+        {
+            if (ImGui.PInvoke.InputTextWithHint(
+                labelPointer,
+                hintPointer,
+                bufferPointer,
+                (nuint)BlueprintName.Capacity,
+                default,
+                0,
+                null))
+            {
+                BlueprintName.EvaluateLength();
+            }
+        }
     }
 
     private static void DrawGameplay(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
