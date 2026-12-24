@@ -2,6 +2,7 @@ using System.Numerics;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Networking;
 using GameShared.Systems;
 
