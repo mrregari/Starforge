@@ -25,7 +25,7 @@ public sealed class ShipBlueprintFileStoreTests
             ]);
     }
 
-    private static BlockRegistry CreateRegistry()
+    private static BlockRegistry CreateRegistry(bool includeHull = true)
     {
         var prototypes = new PrototypeManager();
         prototypes.LoadYaml("""
@@ -39,15 +39,18 @@ public sealed class ShipBlueprintFileStoreTests
                   isCore: "true"
                   canResize: "false"
             """);
-        prototypes.LoadYaml("""
-            id: hull
-            name: Hull
-            components:
-              - type: shipBlock
-                properties:
-                  mass: "2"
-                  maxHealth: "100"
-            """);
+        if (includeHull)
+        {
+            prototypes.LoadYaml("""
+                id: hull
+                name: Hull
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "2"
+                      maxHealth: "100"
+                """);
+        }
         return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
 
@@ -374,11 +377,8 @@ public sealed class ShipBlueprintFileStoreTests
                 new byte[ShipBlueprintService.MaximumDocumentBytes + 1]);
 
             var store = new ShipBlueprintFileStore(Path.Combine(workspace, "library"));
-            var emptyPrototypes = new PrototypeManager();
-            BlockRegistry emptyRegistry = BlockRegistry.Build(emptyPrototypes, GameComponentFactories.CreateDefault());
-
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                store.ImportAsync(incompatiblePath, emptyRegistry));
+                store.ImportAsync(incompatiblePath, CreateRegistry(includeHull: false)));
             await Assert.ThrowsAsync<InvalidDataException>(() =>
                 store.ImportAsync(oversizedPath, CreateRegistry()));
             Assert.Empty(await store.ListAsync());
