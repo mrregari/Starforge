@@ -21,6 +21,8 @@ public static class ShipBuilderUi
     private static readonly byte[] BlueprintNameLabel = "НАЗВАНИЕ ЧЕРТЕЖА\0"u8.ToArray();
     private static readonly byte[] BlueprintNameHint = "Например, Scout Mk. II\0"u8.ToArray();
     private static Guid? BlueprintDeleteConfirmationId;
+    private static int BlueprintListPage;
+    private const int BlueprintListPageSize = 5;
 
     public static bool DeveloperConsoleVisible { get; private set; }
 
@@ -343,7 +345,22 @@ public static class ShipBuilderUi
             }
             else
             {
-                foreach (ShipBlueprintFileEntry entry in scene.BlueprintEntries)
+                int pageCount = Math.Max(1,
+                    (scene.BlueprintEntries.Count + BlueprintListPageSize - 1) / BlueprintListPageSize);
+                BlueprintListPage = Math.Clamp(BlueprintListPage, 0, pageCount - 1);
+                ImGui.Text($"PAGE {BlueprintListPage + 1} / {pageCount}");
+                if (BlueprintListPage > 0 && ImGui.Button("PREVIOUS##blueprint-page-prev"u8))
+                    BlueprintListPage--;
+                if (BlueprintListPage + 1 < pageCount)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.Button("NEXT##blueprint-page-next"u8))
+                        BlueprintListPage++;
+                }
+
+                foreach (ShipBlueprintFileEntry entry in scene.BlueprintEntries
+                    .Skip(BlueprintListPage * BlueprintListPageSize)
+                    .Take(BlueprintListPageSize))
                 {
                     ImGui.Separator();
                     string validity = entry.IsValid ? "READY" : "INCOMPATIBLE";
