@@ -96,7 +96,8 @@
     {
       "name": "Размещение блоков",
       "classes": [
-        "SpatialBlockPlacementBuilderTests"
+        "SpatialBlockPlacementBuilderTests",
+        "SpatialBlockMirrorBuilderTests"
       ]
     },
     {
