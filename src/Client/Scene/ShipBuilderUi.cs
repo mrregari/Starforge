@@ -164,6 +164,26 @@ public static class ShipBuilderUi
             if (ImGui.Checkbox("MATCH SUPPORT SHAPE"u8, ref matchShape))
                 scene.SetMatchShape(matchShape);
 
+            ImGui.Separator();
+            ImGui.Text("MIRROR PLACEMENT"u8);
+            bool mirrorEnabled = scene.SpatialMirrorEnabled;
+            if (ImGui.Checkbox("PLACE A MIRRORED PAIR"u8, ref mirrorEnabled))
+                scene.SetSpatialMirrorEnabled(mirrorEnabled);
+            if (scene.SpatialMirrorEnabled)
+            {
+                ImGui.Text($"PLANE AXIS: {scene.SpatialMirrorAxis} (SHIP LOCAL)");
+                if (ImGui.Button("MIRROR X##builder-mirror-x"u8))
+                    scene.SetSpatialMirrorAxis(BlockRotationAxis.X);
+                if (ImGui.Button("MIRROR Y##builder-mirror-y"u8))
+                    scene.SetSpatialMirrorAxis(BlockRotationAxis.Y);
+                if (ImGui.Button("MIRROR Z##builder-mirror-z"u8))
+                    scene.SetSpatialMirrorAxis(BlockRotationAxis.Z);
+                float mirrorCoordinate = scene.SpatialMirrorPlaneCoordinate;
+                if (ImGui.InputFloat("PLANE COORDINATE (m)"u8, ref mirrorCoordinate))
+                    scene.TrySetSpatialMirrorPlaneCoordinate(mirrorCoordinate);
+                ImGui.Text("BOTH BLOCKS PREVIEW AND COMMIT TOGETHER"u8);
+            }
+
             if (scene.CanUseSpatialPlacement && scene.SelectedBlock.CanResize)
             {
                 Vector3 dimensions = scene.SpatialPlacementDimensions;
