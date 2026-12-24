@@ -1,5 +1,4 @@
 using System.Numerics;
-using Engine.Parameters;
 using Engine.World;
 
 namespace Engine.Structures;
@@ -81,14 +80,9 @@ public partial class BlockStructure
                     return false;
                 }
 
-                if (_blockParameters.TryGetValue(legacyIndex, out ParameterSet? parameters)
-                    && parameters.Names.Any(name =>
-                        name != RotationXParameter
-                        && name != RotationYParameter
-                        && name != RotationZParameter
-                        && name != RotationWParameter))
+                if (_blockParameters.ContainsKey(legacyIndex))
                 {
-                    message = "Зеркальное копирование отклонено: выбранный legacy-блок содержит prototype-параметры, которые нельзя перенести в spatial-копию.";
+                    message = "Зеркальное копирование отклонено: выбранный legacy-блок содержит per-cell параметры, которые пока нельзя перенести в spatial-копию.";
                     return false;
                 }
             }
