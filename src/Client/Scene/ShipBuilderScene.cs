@@ -93,6 +93,7 @@ public sealed class ShipBuilderScene
     private Guid? _selectedBlueprintId;
     private BlockStructure? _blueprintPreviewStructure;
     private ShipBlueprintDocument? _blueprintPreviewDocument;
+    private bool _blueprintPreviewPending;
     private string _blueprintStatus = "Локальная библиотека чертежей загружается...";
     private readonly FreeCamera _builderCamera;
     private readonly FreeCamera _gameplayCamera;
@@ -377,6 +378,7 @@ public sealed class ShipBuilderScene
     public bool BlueprintOperationPending => _blueprintOperation is { IsCompleted: false };
     public string BlueprintStatus => _blueprintStatus;
     public bool HasBlueprintPreview => _blueprintPreviewStructure is not null;
+    public bool BlueprintPreviewPending => _blueprintPreviewPending;
     public bool CanApplyBlueprintPreview => Mode == ClientGameMode.Builder
         && _networkClient is null
         && _blueprintPreviewStructure is not null
@@ -538,6 +540,7 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        _blueprintPreviewPending = true;
         _blueprintStatus = "Проверка чертежа и построение предпросмотра...";
         _blueprintOperation = PreviewBlueprintAsync(id);
     }
@@ -631,6 +634,12 @@ public sealed class ShipBuilderScene
 
     public void CancelBlueprintPreview()
     {
+        if (_blueprintPreviewPending)
+        {
+            _blueprintStatus = "Загрузка предпросмотра ещё выполняется. Дождитесь завершения операции.";
+            return;
+        }
+
         _blueprintPreviewStructure = null;
         _blueprintPreviewDocument = null;
         _blueprintStatus = "Предпросмотр чертежа закрыт; текущий корабль не изменён.";
@@ -699,6 +708,7 @@ public sealed class ShipBuilderScene
             }
             if (result.ReplaceSelection)
                 _selectedBlueprintId = result.SelectedId;
+                _blueprintPreviewPending = false;
             if (result.ReplacePreview)
             {
                 _blueprintPreviewStructure = result.PreviewStructure;
@@ -1029,6 +1039,12 @@ public sealed class ShipBuilderScene
 
     public bool CancelCurrentAction()
     {
+        if (_blueprintPreviewPending)
+        {
+            _blueprintStatus = "Загрузка предпросмотра ещё выполняется. Дождитесь её завершения.";
+            return true;
+        }
+
         if (_blueprintPreviewStructure is not null)
         {
             CancelBlueprintPreview();
@@ -4982,9 +4998,12 @@ public sealed class ShipBuilderScene
         if (Mode == mode || _pendingModeChange.HasValue)
             return;
 
-        if (mode == ClientGameMode.Gameplay && _blueprintPreviewStructure is not null)
+        if (mode == ClientGameMode.Gameplay
+            && (_blueprintPreviewPending || _blueprintPreviewStructure is not null))
         {
-            _blueprintStatus = "Сначала отмените предпросмотр или примените чертёж в автономной верфи.";
+            _blueprintStatus = _blueprintPreviewPending
+                ? "Дождитесь завершения предпросмотра или отмените его перед выходом из верфи."
+                : "Сначала отмените предпросмотр или примените чертёж в автономной верфи.";
             return;
         }
 
