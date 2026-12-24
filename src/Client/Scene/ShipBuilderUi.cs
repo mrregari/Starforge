@@ -17,6 +17,10 @@ public static class ShipBuilderUi
     private static readonly ImInputString ChatDraft = new(1024, ""u8);
     private static readonly byte[] ChatInputLabel = "СООБЩЕНИЕ\0"u8.ToArray();
     private static readonly byte[] ChatInputHint = "Напишите сообщение...\0"u8.ToArray();
+    private static readonly ImInputString BlueprintNameDraft = new(129, ""u8);
+    private static readonly byte[] BlueprintNameInputLabel = "НАЗВАНИЕ ЧЕРТЕЖА\0"u8.ToArray();
+    private static readonly byte[] BlueprintNameInputHint = "Например, Scout Mk II\0"u8.ToArray();
+    private static Guid? BlueprintDeleteConfirmationId;
 
     public static bool DeveloperConsoleVisible { get; private set; }
 
@@ -231,6 +235,8 @@ public static class ShipBuilderUi
 
             if (ImGui.Button("PUBLISH SHIP"u8))
                 scene.RequestModeChange(ClientGameMode.Gameplay);
+
+            DrawBlueprintLibrary(scene);
         }
         ImGui.End();
 
@@ -295,6 +301,126 @@ public static class ShipBuilderUi
             ImGui.Text("CTRL+V PREVIEW PASTE  |  LMB CONFIRM  |  DELETE REMOVE"u8);
         }
         ImGui.End();
+    }
+
+    private static void DrawBlueprintLibrary(ShipBuilderScene scene)
+    {
+        ImGui.Separator();
+        ImGui.Text("LOCAL BLUEPRINT LIBRARY"u8);
+        ImGui.Text($"FILES  {scene.BlueprintEntries.Count} / {ShipBlueprintFileStore.MaximumFileCount}");
+
+        if (ImGui.Button("REFRESH BLUEPRINTS"u8))
+            scene.RefreshBlueprintLibrary();
+
+        DrawBlueprintNameInput();
+        if (ImGui.Button("SAVE CURRENT SHIP AS BLUEPRINT"u8))
+            scene.SaveCurrentBlueprint(BlueprintNameDraft.ToString().Trim());
+
+        ImGui.Separator();
+        if (scene.BlueprintEntries.Count == 0)
+        {
+            ImGui.Text("LIBRARY EMPTY — SAVE THE CURRENT SHIP TO CREATE A BLUEPRINT"u8);
+        }
+        else
+        {
+            foreach (ShipBlueprintFileEntry entry in scene.BlueprintEntries)
+            {
+                bool selected = entry.Id == scene.SelectedBlueprintId;
+                string prefix = selected ? "> " : "  ";
+                string label = $"{prefix}{entry.Name}##blueprint-{entry.Id:N}";
+                if (ImGui.Button(label))
+                {
+                    scene.SelectBlueprint(entry.Id);
+                    BlueprintDeleteConfirmationId = null;
+                }
+
+                ImGui.Text(entry.IsValid
+                    ? $"{entry.BlockCount} BLOCKS  |  {(entry.FileSizeBytes + 1023) / 1024} KiB  |  {entry.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
+                    : "INVALID / INCOMPATIBLE — CANNOT PREVIEW OR IMPORT");
+                if (!entry.IsValid && !string.IsNullOrWhiteSpace(entry.Error))
+                    ImGui.TextWrapped(entry.Error);
+            }
+        }
+
+        ShipBlueprintFileEntry? selectedEntry = scene.SelectedBlueprintEntry;
+        if (selectedEntry is not null)
+        {
+            ImGui.Separator();
+            ImGui.TextWrapped($"SELECTED  {selectedEntry.Name}");
+            if (selectedEntry.IsValid)
+            {
+                if (ImGui.Button("BUILD 3D PREVIEW"u8))
+                    scene.PreviewBlueprint(selectedEntry.Id);
+            }
+            else
+            {
+                ImGui.TextWrapped(selectedEntry.Error ?? "This blueprint is not compatible with current content.");
+            }
+
+            if (scene.HasBlueprintPreview)
+            {
+                StructureStats? previewStats = scene.BlueprintPreviewStats;
+                ImGui.Text("CYAN SHIP = NON-DESTRUCTIVE PREVIEW"u8);
+                if (previewStats is not null)
+                {
+                    Vector3 size = previewStats.BoundsSize;
+                    ImGui.Text($"PREVIEW  {previewStats.BlockCount} BLOCKS  |  MASS {previewStats.TotalMass:0.0}");
+                    ImGui.Text($"BOUNDS  {size.X:0.0} x {size.Y:0.0} x {size.Z:0.0} m");
+                }
+
+                if (scene.CanApplyBlueprintPreview)
+                {
+                    if (ImGui.Button("APPLY TO PRIVATE SHIPYARD"u8))
+                        scene.ApplyBlueprintPreview();
+                }
+                else if (scene.IsNetworked)
+                {
+                    ImGui.TextWrapped("NETWORK IMPORT IS DISABLED UNTIL A SERVER-AUTHORITATIVE BLUEPRINT TRANSACTION EXISTS.");
+                }
+
+                if (ImGui.Button("CANCEL PREVIEW"u8))
+                    scene.CancelBlueprintPreview();
+            }
+
+            if (BlueprintDeleteConfirmationId == selectedEntry.Id)
+            {
+                if (ImGui.Button("CONFIRM DELETE BLUEPRINT"u8))
+                {
+                    scene.DeleteBlueprint(selectedEntry.Id);
+                    BlueprintDeleteConfirmationId = null;
+                }
+                if (ImGui.Button("CANCEL DELETE"u8))
+                    BlueprintDeleteConfirmationId = null;
+            }
+            else if (ImGui.Button("DELETE SELECTED BLUEPRINT"u8))
+            {
+                BlueprintDeleteConfirmationId = selectedEntry.Id;
+            }
+        }
+
+        ImGui.TextWrapped(scene.BlueprintStatus);
+        if (scene.BlueprintOperationPending)
+            ImGui.Text("BLUEPRINT OPERATION IN PROGRESS..."u8);
+    }
+
+    private static unsafe void DrawBlueprintNameInput()
+    {
+        fixed (byte* labelPointer = BlueprintNameInputLabel)
+        fixed (byte* hintPointer = BlueprintNameInputHint)
+        fixed (byte* bufferPointer = BlueprintNameDraft.Buffer)
+        {
+            if (ImGui.PInvoke.InputTextWithHint(
+                labelPointer,
+                hintPointer,
+                bufferPointer,
+                (nuint)BlueprintNameDraft.Capacity,
+                default,
+                0,
+                null))
+            {
+                BlueprintNameDraft.EvaluateLength();
+            }
+        }
     }
 
     private static void DrawGameplay(ShipBuilderScene scene, int viewportWidth, int viewportHeight)
