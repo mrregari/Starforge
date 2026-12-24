@@ -783,6 +783,72 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task SpatialBuilderMirrorPlacement_IsCommittedAsOneServerTransaction()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+        ServerMessage initialWorld = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        Assert.Empty(initialWorld.SpatialBlocks!);
+
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        // The default test ship has a +X support block. Add its -X counterpart,
+        // so both halves of the mirror pair have a real connection to the core.
+        await peer.SendAsync(new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 31_000,
+            Edits: [new BlockEdit(3, 4, 4, hullId)]));
+        ServerMessage supportResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 31_000,
+            NetworkTimeout);
+        Assert.True(supportResult.Accepted, supportResult.Message);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+
+        var original = new SpatialBlockPlacementData(
+            hullId,
+            CenterX: 2f, CenterY: 0f, CenterZ: 0f,
+            SizeX: 1f, SizeY: 2f, SizeZ: 0.25f,
+            RotationX: 0f, RotationY: 0f, RotationZ: 0f, RotationW: 1f,
+            ShapeOverride: BlockShapeKind.Wedge);
+        var mirrored = original with
+        {
+            CenterX = -2f,
+            ShapeOverride = BlockShapeKind.MirroredWedge
+        };
+
+        // Обе стороны пары отправляются одной командой, а не двумя независимыми запросами.
+        await peer.SendAsync(new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 31_001,
+            Placements: [original, mirrored]));
+
+        ServerMessage accepted = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 31_001,
+            NetworkTimeout);
+        Assert.True(accepted.Accepted, accepted.Message);
+        ServerMessage delta = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        SpatialBlockState[] pair = delta.SpatialBlocks!
+            .OrderBy(block => block.CenterX)
+            .ToArray();
+        Assert.Equal(2, pair.Length);
+        Assert.Equal(BlockShapeKind.MirroredWedge, pair[0].ShapeOverride);
+        Assert.Equal(BlockShapeKind.Wedge, pair[1].ShapeOverride);
+        Assert.Equal(-2f, pair[0].CenterX, 4);
+        Assert.Equal(2f, pair[1].CenterX, 4);
+
+        // Пересекающаяся пара отклоняется целиком; половина размещения не остаётся в верфи.
+        await peer.SendAsync(new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 31_002,
+            Placements: [original, original]));
+        ServerMessage rejected = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 31_002,
+            NetworkTimeout);
+        Assert.False(rejected.Accepted);
+        Assert.False(await peer.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(150)));
+    }
+
+    [Fact]
     public async Task SpatialBuilderCommands_AreValidatedPrivatelyAndPublishedToSectorPeers()
     {
         await using RunningServer server = RunningServer.Start();

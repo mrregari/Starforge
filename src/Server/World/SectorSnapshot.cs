@@ -99,7 +99,8 @@ public static class SectorSnapshotService
     public const int SeventhVersion = 7;
     public const int EighthVersion = 8;
     public const int NinthVersion = 9;
-    public const int CurrentVersion = NinthVersion;
+    public const int TenthVersion = 10;
+    public const int CurrentVersion = TenthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -372,9 +373,10 @@ public static class SectorSnapshotService
             && snapshot.Version != SixthVersion
             && snapshot.Version != SeventhVersion
             && snapshot.Version != EighthVersion
+            && snapshot.Version != NinthVersion
             && snapshot.Version != CurrentVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}, {PreviousVersion}, {ThirdVersion}, {FourthVersion}, {FifthVersion}, {SixthVersion} и {CurrentVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{TenthVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))

@@ -61,6 +61,29 @@ public sealed class SectorPersistenceTests
         Assert.Equal("block_hull", capturedSpatial.PrototypeId);
         Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
+
+        // Зеркальный handedness — отдельное значение enum, оно должно пережить binary snapshot v10.
+        SpatialBlockSnapshot mirroredSpatial = capturedSpatial with
+        {
+            Health = 1,
+            ShapeOverride = BlockShapeKind.MirroredWedge
+        };
+        ShipStructureSnapshot mirroredStructure = Assert.Single(captured.Entities).Structure! with
+        {
+            SpatialBlocks = [mirroredSpatial]
+        };
+        SectorEntitySnapshot mirroredEntity = Assert.Single(captured.Entities) with
+        {
+            Structure = mirroredStructure
+        };
+        SectorSnapshot mirroredSnapshot = captured with { Entities = [mirroredEntity] };
+        SectorSnapshotService.Validate(mirroredSnapshot);
+        SectorSnapshot decodedMirror = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(mirroredSnapshot));
+        SpatialBlockSnapshot decodedMirroredSpatial = Assert.Single(
+            Assert.Single(decodedMirror.Entities).Structure!.SpatialBlocks!);
+        Assert.Equal(BlockShapeKind.MirroredWedge, decodedMirroredSpatial.ShapeOverride);
+        Assert.Equal(SectorSnapshotService.TenthVersion, decodedMirror.Version);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
@@ -901,7 +924,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV9_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
+    public void SectorSnapshotV10_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);

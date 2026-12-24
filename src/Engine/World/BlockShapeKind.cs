@@ -13,5 +13,11 @@ public enum BlockShapeKind
     CornerWedge,
 
     /// <summary>Прямоугольный блок со срезанными углами (beveled/chamfered box).</summary>
-    BeveledBox
+    BeveledBox,
+
+    /// <summary>Зеркальная относительно локальной оси X версия клиновидной призмы.</summary>
+    MirroredWedge,
+
+    /// <summary>Зеркальная относительно локальной оси X версия углового клина.</summary>
+    MirroredCornerWedge
 }
