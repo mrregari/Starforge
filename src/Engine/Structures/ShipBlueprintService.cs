@@ -234,53 +234,91 @@ public static class ShipBlueprintService
         if (document.Blocks.Length == 0)
             return structure;
 
-        // Builder edits intentionally cap one placement transaction at 256 blocks.
-        // Restore larger blueprints in connected batches. A later entry may depend on a
-        // bridge that appears later in the file, so skipped entries are retried after each batch.
-        var pending = Enumerable.Range(0, document.Blocks.Length).ToList();
-        while (pending.Count > 0)
+        // Сначала проверяем всю геометрию в отдельном broadphase world. Это позволяет
+        // отклонить overlap до изменения результата и построить contact-граф один раз,
+        // вместо полной CanPlaceSpatialBlocks-пересборки для каждого импортируемого блока.
+        var staging = new SpatialBlockWorld(shapeResolver: blockId =>
+            registry.Find(blockId)?.ShapeGeometry
+            ?? throw new InvalidDataException($"В чертеже найден неизвестный BlockId {blockId}."));
+        foreach (SpatialBlock existing in structure.EnumerateSpatialBlocks())
         {
-            var batch = new List<SpatialBlockPlacement>(BlockStructure.MaximumBatchPlacementCount);
-            var acceptedIndices = new List<int>(BlockStructure.MaximumBatchPlacementCount);
+            if (!staging.TryAdd(existing, rejectOverlaps: false))
+                throw new InvalidDataException("Не удалось скопировать ядро во временный мир чертежа.");
+        }
 
-            foreach (int index in pending)
+        var placementsByInstanceId = new Dictionary<long, SpatialBlockPlacement>(document.Blocks.Length);
+        long firstTemporaryId = long.MaxValue - document.Blocks.Length;
+        for (int index = 0; index < document.Blocks.Length; index++)
+        {
+            ShipBlueprintBlock block = document.Blocks[index];
+            BlockDefinition definition = registry.Get(block.PrototypeId);
+            var geometry = new BlockInstanceGeometry(
+                block.Center,
+                new BlockDimensions(block.Size),
+                Quaternion.Normalize(block.Orientation));
+            var placement = new SpatialBlockPlacement(definition.Id, geometry);
+            long temporaryId = firstTemporaryId + index + 1;
+            var spatialBlock = new SpatialBlock(
+                temporaryId,
+                new Block(definition.Id, definition.GetMaximumHealth(new BlockDimensions(block.Size))),
+                geometry);
+
+            if (!staging.TryAdd(spatialBlock))
+                throw new InvalidDataException(
+                    $"Чертёж содержит пересекающиеся или недопустимые блоки; прототип «{block.PrototypeId}» " +
+                    $"в ({block.CenterX}, {block.CenterY}, {block.CenterZ}).");
+
+            placementsByInstanceId.Add(temporaryId, placement);
+        }
+
+        // BFS от ядра даёт порядок, в котором каждый следующий блок касается уже
+        // достижимой части конструкции. Он не зависит от порядка записей в JSON.
+        long coreInstanceId = structure.CoreSpatialInstanceId;
+        if (coreInstanceId == 0 || !staging.TryGet(coreInstanceId, out SpatialBlock core))
+            throw new InvalidDataException("Восстановление чертежа не нашло корректное ядро.");
+
+        var visited = new HashSet<long> { coreInstanceId };
+        var queue = new Queue<SpatialBlock>();
+        var restoreOrder = new List<SpatialBlockPlacement>(document.Blocks.Length);
+        queue.Enqueue(core);
+
+        while (queue.TryDequeue(out SpatialBlock current))
+        {
+            foreach (SpatialBlock neighbor in staging.QueryNearby(current.Geometry))
             {
-                if (batch.Count >= BlockStructure.MaximumBatchPlacementCount)
-                    break;
-
-                ShipBlueprintBlock block = document.Blocks[index];
-                BlockDefinition definition = registry.Get(block.PrototypeId);
-                var geometry = new BlockInstanceGeometry(
-                    block.Center,
-                    new BlockDimensions(block.Size),
-                    Quaternion.Normalize(block.Orientation));
-                var candidate = new SpatialBlockPlacement(definition.Id, geometry);
-
-                var candidateBatch = new SpatialBlockPlacement[batch.Count + 1];
-                batch.CopyTo(candidateBatch, 0);
-                candidateBatch[^1] = candidate;
-                if (!structure.CanPlaceSpatialBlocks(candidateBatch))
+                if (visited.Contains(neighbor.InstanceId)
+                    || !staging.TouchesFace(current, neighbor))
                     continue;
 
-                batch.Add(candidate);
-                acceptedIndices.Add(index);
+                visited.Add(neighbor.InstanceId);
+                queue.Enqueue(neighbor);
+                if (placementsByInstanceId.TryGetValue(neighbor.InstanceId, out SpatialBlockPlacement placement))
+                    restoreOrder.Add(placement);
             }
+        }
 
-            if (batch.Count == 0)
-            {
-                ShipBlueprintBlock next = document.Blocks[pending[0]];
-                throw new InvalidDataException(
-                    $"Чертёж нельзя восстановить: нет связанного следующего пакета; уже размещено {document.Blocks.Length - pending.Count}, " +
-                    $"осталось {pending.Count}, следующий блок «{next.PrototypeId}» в ({next.CenterX}, {next.CenterY}, {next.CenterZ}).");
-            }
+        if (visited.Count != staging.Count || restoreOrder.Count != document.Blocks.Length)
+        {
+            long disconnectedId = placementsByInstanceId.Keys.FirstOrDefault(id => !visited.Contains(id));
+            ShipBlueprintBlock? disconnected = disconnectedId != 0
+                ? document.Blocks[(int)(disconnectedId - firstTemporaryId - 1)]
+                : null;
+            throw new InvalidDataException(disconnected is ShipBlueprintBlock block
+                ? $"Чертёж содержит блок без пути контакта к ядру: «{block.PrototypeId}» в " +
+                  $"({block.CenterX}, {block.CenterY}, {block.CenterZ})."
+                : "Чертёж содержит блоки без пути контакта к ядру.");
+        }
 
+        // BFS-порядок гарантирует, что каждая следующая группа до 256 блоков
+        // подключается к ядру через уже восстановленные или текущие блоки пакета.
+        for (int offset = 0; offset < restoreOrder.Count; offset += BlockStructure.MaximumBatchPlacementCount)
+        {
+            int count = Math.Min(BlockStructure.MaximumBatchPlacementCount, restoreOrder.Count - offset);
+            SpatialBlockPlacement[] batch = restoreOrder.GetRange(offset, count).ToArray();
             if (!structure.TryPlaceSpatialBlocks(batch, out _))
                 throw new InvalidDataException(
-                    $"Чертёж нельзя восстановить: движок отклонил пакет из {batch.Count} блоков; " +
-                    $"уже размещено {document.Blocks.Length - pending.Count}.");
-
-            var accepted = acceptedIndices.ToHashSet();
-            pending.RemoveAll(accepted.Contains);
+                    $"Чертёж нельзя восстановить: движок отклонил связанный пакет из {batch.Length} блоков; " +
+                    $"до отказа размещено {offset}.");
         }
 
         return structure;
