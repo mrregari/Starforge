@@ -2813,7 +2813,7 @@ public sealed class TcpGameServer(
             Revision: sender.Revision), cancellationToken);
 
         if (accepted)
-            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+            await sender.SendAsync(CreateWorldSnapshot(sender), cancellationToken);
     }
 
     private async Task ProcessBlueprintImportCancelAsync(
