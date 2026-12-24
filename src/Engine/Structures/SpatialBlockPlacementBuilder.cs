@@ -196,6 +196,10 @@ public static class SpatialBlockPlacementBuilder
             int tangentAxisA = (normalAxis + 1) % 3;
             int tangentAxisB = (normalAxis + 2) % 3;
             Vector3 localCornerOffset = Vector3.Zero;
+            SetComponent(ref localCornerOffset, normalAxis,
+                -MathF.Sign(GetComponent(
+                    Vector3.Transform(normal, Quaternion.Inverse(target.Orientation)), normalAxis))
+                * GetComponent(halfPlacement, normalAxis));
             SetComponent(ref localCornerOffset, tangentAxisA, -GetComponent(halfPlacement, tangentAxisA));
             SetComponent(ref localCornerOffset, tangentAxisB, -GetComponent(halfPlacement, tangentAxisB));
             Vector3 structureCornerOffset = Vector3.Transform(localCornerOffset, target.Orientation);
