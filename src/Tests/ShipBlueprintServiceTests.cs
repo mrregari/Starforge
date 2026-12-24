@@ -1,0 +1,233 @@
+using System.Numerics;
+using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Content;
+using GameShared.Systems;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class ShipBlueprintServiceTests
+{
+    private static BlockRegistry CreateRegistry(bool addEarlierPrototype = false)
+    {
+        var prototypes = new PrototypeManager();
+        if (addEarlierPrototype)
+        {
+            prototypes.LoadYaml("""
+                id: aaa_dummy
+                name: Dummy Hull
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "1"
+                      maxHealth: "25"
+                """);
+        }
+
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+                  canResize: "false"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            name: Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+            """);
+        return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+    }
+
+    private static BlockStructure CreateStructure(BlockRegistry? registry = null) =>
+        new("blueprint-test", 7, 7, 7, registry ?? CreateRegistry());
+
+    private static void AddSampleBlocks(BlockStructure structure)
+    {
+        var legacyCell = (X: structure.Core.X + 1, Y: structure.Core.Y, Z: structure.Core.Z);
+        Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+
+        var spatial = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(
+                new Vector3(0f, 1f, 0f),
+                new BlockDimensions(new Vector3(1.5f, 1f, 1f)),
+                Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.3f)));
+        Assert.True(structure.TryPlaceSpatialBlocks([spatial], out _));
+    }
+
+    [Fact]
+    public void JsonRoundTripRestoresGeometryByStablePrototypeIdWithDifferentRuntimeIds()
+    {
+        BlockRegistry sourceRegistry = CreateRegistry();
+        BlockRegistry targetRegistry = CreateRegistry(addEarlierPrototype: true);
+        Assert.NotEqual(sourceRegistry.Get("hull").Id, targetRegistry.Get("hull").Id);
+
+        BlockStructure source = CreateStructure(sourceRegistry);
+        AddSampleBlocks(source);
+
+        ShipBlueprintDocument captured = ShipBlueprintService.Capture(source, "My Scout");
+        byte[] json = ShipBlueprintService.Serialize(captured);
+        ShipBlueprintDocument decoded = ShipBlueprintService.Deserialize(json);
+        BlockStructure restored = ShipBlueprintService.Restore(decoded, targetRegistry);
+
+        Assert.Equal("My Scout", decoded.Name);
+        Assert.Equal(7, restored.Grid.SizeX);
+        Assert.Equal(7, restored.Grid.SizeY);
+        Assert.Equal(7, restored.Grid.SizeZ);
+        Assert.Equal(3, restored.Stats.BlockCount);
+        Assert.Equal(0, restored.Stats.DisconnectedCount);
+
+        SpatialBlock[] restoredBlocks = restored.EnumerateSpatialBlocks()
+            .Where(block => block.InstanceId != restored.CoreSpatialInstanceId)
+            .ToArray();
+        Assert.Equal(2, restoredBlocks.Length);
+        Assert.All(restoredBlocks, block =>
+            Assert.Equal("hull", targetRegistry.Find(block.Block.Id)!.PrototypeId));
+
+        SpatialBlock resized = Assert.Single(restoredBlocks.Where(block =>
+            block.Geometry.Dimensions.Value.X > 1f));
+        Assert.Equal(new Vector3(1.5f, 1f, 1f), resized.Geometry.Dimensions.Value);
+        Assert.InRange(
+            MathF.Abs(resized.Geometry.Orientation.LengthSquared() - 1f),
+            0f,
+            1e-5f);
+        Assert.Equal(
+            targetRegistry.Get("hull").GetMaximumHealth(resized.Geometry.Dimensions, resized.ShapeOverride),
+            resized.Block.Health);
+    }
+
+    [Fact]
+    public void CaptureUsesDeterministicOrderingAndStablePrototypeIds()
+    {
+        BlockStructure first = CreateStructure();
+        BlockStructure second = CreateStructure();
+        AddSampleBlocks(first);
+        AddSampleBlocks(second);
+
+        ShipBlueprintDocument firstDocument = ShipBlueprintService.Capture(first, "Template");
+        ShipBlueprintDocument secondDocument = ShipBlueprintService.Capture(second, "Template");
+
+        Assert.Equal(firstDocument.Blocks, secondDocument.Blocks);
+        Assert.All(firstDocument.Blocks, block => Assert.Equal("hull", block.PrototypeId));
+    }
+
+    [Fact]
+    public void RestoreRejectsUnknownPrototypeAndUnsupportedFormatVersion()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var unknownPrototype = new ShipBlueprintDocument(
+            ShipBlueprintService.CurrentFormatVersion,
+            "Unknown",
+            DateTimeOffset.UtcNow,
+            7, 7, 7,
+            "core",
+            [
+                new ShipBlueprintBlock(
+                    "missing_mod:block",
+                    1f, 0f, 0f,
+                    1f, 1f, 1f,
+                    0f, 0f, 0f, 1f)
+            ]);
+
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Validate(unknownPrototype, registry));
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Validate(unknownPrototype with
+            {
+                FormatVersion = ShipBlueprintService.CurrentFormatVersion + 1
+            }));
+    }
+
+    [Fact]
+    public void RestoreRejectsDisconnectedAndOverlappingBlueprintGeometry()
+    {
+        BlockRegistry registry = CreateRegistry();
+        var disconnected = new ShipBlueprintDocument(
+            ShipBlueprintService.CurrentFormatVersion,
+            "Disconnected",
+            DateTimeOffset.UtcNow,
+            7, 7, 7,
+            "core",
+            [
+                new ShipBlueprintBlock(
+                    "hull",
+                    4f, 0f, 0f,
+                    1f, 1f, 1f,
+                    0f, 0f, 0f, 1f)
+            ]);
+        var overlap = disconnected with
+        {
+            Name = "Overlap",
+            Blocks =
+            [
+                new ShipBlueprintBlock(
+                    "hull",
+                    0f, 0f, 0f,
+                    1f, 1f, 1f,
+                    0f, 0f, 0f, 1f)
+            ]
+        };
+
+        Assert.Throws<InvalidDataException>(() => ShipBlueprintService.Restore(disconnected, registry));
+        Assert.Throws<InvalidDataException>(() => ShipBlueprintService.Restore(overlap, registry));
+    }
+
+    [Fact]
+    public void DeserializeRejectsMalformedJsonAndOversizedPayload()
+    {
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Deserialize("{not-json}"u8));
+
+        byte[] oversized = new byte[ShipBlueprintService.MaximumDocumentBytes + 1];
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Deserialize(oversized));
+    }
+
+    [Fact]
+    public void ValidateRejectsInvalidGridSizeQuaternionAndShapeOverride()
+    {
+        ShipBlueprintDocument valid = new(
+            ShipBlueprintService.CurrentFormatVersion,
+            "Valid",
+            DateTimeOffset.UtcNow,
+            7, 7, 7,
+            "core",
+            [
+                new ShipBlueprintBlock(
+                    "hull",
+                    1f, 0f, 0f,
+                    1f, 1f, 1f,
+                    0f, 0f, 0f, 1f)
+            ]);
+
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Validate(valid with { GridSizeX = 0 }));
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Validate(valid with
+            {
+                Blocks =
+                [
+                    valid.Blocks[0] with { RotationW = float.NaN }
+                ]
+            }));
+        Assert.Throws<InvalidDataException>(() =>
+            ShipBlueprintService.Validate(valid with
+            {
+                Blocks =
+                [
+                    valid.Blocks[0] with { ShapeOverride = (BlockShapeKind)999 }
+                ]
+            }));
+    }
+}
