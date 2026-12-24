@@ -70,6 +70,20 @@ V1 is a construction template, not a damage-state save. It does not preserve cur
 
 V1 also reflects the shape data available in the base content model. Per-instance shape overrides and future material/paint metadata require a compatible format extension and version policy before they can be promised as preserved.
 
+
+## Local file library
+
+`ShipBlueprintFileStore` stores these JSON documents in a local directory:
+
+- `SaveNewAsync(document)` creates a new file under a random GUID; `SaveAsync(id, document)` atomically replaces a known entry.
+- `LoadAsync(id)` performs bounded reading and structural JSON validation. `LoadCompatibleAsync(id, registry)` also validates the current content prototypes and size rules.
+- `ListAsync()` returns metadata for valid entries and keeps corrupt files visible as invalid entries with a safe diagnostic. `DeleteAsync(id)` deletes an entry by GUID.
+- File names are generated from GUIDs with the `.sfblueprint` extension. The display name inside JSON is never used as a path or filename.
+- One library is limited to 4096 files; each document remains limited to 4 MiB. Writes go through a temporary file and atomic rename. Temporary files are cleaned up after failure.
+- On Linux/macOS, the library directory is restricted to owner-only access and files to owner read/write. Symlinks and reparse points are rejected rather than followed.
+
+The file store is a persistence API, not a finished in-game library UI. Choosing a directory, browsing entries in the Builder, rename/export controls, and a ghost preview before import remain separate work.
+
 ## Safe use
 
 Treat blueprint files as untrusted input. Always call `Deserialize` and `Validate(document, registry)` before using a document, and use `Restore` rather than manually writing block state into a live ship. The service builds and validates the full contact graph before returning the restored structure.
