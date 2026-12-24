@@ -90,8 +90,9 @@ public partial class BlockStructure
                 return false;
             }
 
-            if (_legacyCellBySpatialId.TryGetValue(instanceId, out int legacyIndex))
+            if (TryGetLegacyCell(instanceId, out var legacyCell))
             {
+                int legacyIndex = Index(legacyCell.X, legacyCell.Y, legacyCell.Z);
                 if (_adaptiveBlocks.ContainsKey(legacyIndex))
                 {
                     message = "Зеркальное копирование отклонено: adaptive-voxel damage tree нельзя безопасно продублировать.";
