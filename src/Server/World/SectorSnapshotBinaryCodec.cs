@@ -329,12 +329,12 @@ public static class SectorSnapshotBinaryCodec
                             for (int spatialIndex = 0; spatialIndex < spatialCount; spatialIndex++)
                             {
                                 long instanceId = reader.ReadInt64();
-                                string prototypeId = ReadString(reader);
+                                string spatialPrototypeId = ReadString(reader);
                                 ushort health = reader.ReadUInt16();
                                 Vector3Snapshot center = ReadVector3(reader);
                                 Vector3Snapshot size = ReadVector3(reader);
                                 QuaternionSnapshot orientation = ReadQuaternion(reader);
-                                BlockShapeKind? shapeOverride = null;
+                                Engine.World.BlockShapeKind? shapeOverride = null;
                                 if (version >= SectorSnapshotService.NinthVersion && reader.ReadBoolean())
                                     shapeOverride = (Engine.World.BlockShapeKind)reader.ReadInt32();
 
