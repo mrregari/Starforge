@@ -703,6 +703,23 @@ public sealed class ShipBuilderScene
             {
                 _blueprintPreviewStructure = result.PreviewStructure;
                 _blueprintPreviewDocument = result.PreviewDocument;
+                if (_blueprintPreviewStructure is not null)
+                {
+                    CancelSpatialMoveGizmo();
+                    CancelSpatialScaleGizmo();
+                    CancelSpatialRotationGizmo();
+                    CancelLegacyMoveGizmo();
+                    CancelLegacyRotationGizmo();
+                    _selectedBlocks.Clear();
+                    _selectedSpatialBlocks.Clear();
+                    _spatialGhostPreview = null;
+                    _spatialGhostPreviews.Clear();
+                    _ghostPreview.Clear();
+                    _ghostPreviewValid = false;
+                    _targetStructure = null;
+                    _spatialTargetStructure = null;
+                    ActiveTool = ShipBuilderTool.Select;
+                }
             }
             _blueprintStatus = result.Status;
         }
@@ -1012,6 +1029,12 @@ public sealed class ShipBuilderScene
 
     public bool CancelCurrentAction()
     {
+        if (_blueprintPreviewStructure is not null)
+        {
+            CancelBlueprintPreview();
+            return true;
+        }
+
         if (_spatialMoveGizmoDragging || _spatialScaleGizmoDragging
             || _spatialRotationGizmoDragging || _legacyMoveGizmoDragging
             || _legacyRotationGizmoDragging)
@@ -1288,6 +1311,23 @@ public sealed class ShipBuilderScene
         }
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
+        if (Mode == ClientGameMode.Builder && _blueprintPreviewStructure is not null)
+        {
+            // Preview визуально заменяет корабль. Не допускаем редактирование скрытой
+            // исходной структуры и поглощаем клики, чтобы они не сработали после отмены.
+            input.ConsumeSelectClick(out _, out _);
+            input.ConsumeUndoBuilderEdit();
+            input.ConsumeRedoBuilderEdit();
+            input.ConsumeCopySelection();
+            input.ConsumeRemoveClick();
+            input.ConsumePasteSelection();
+            input.ConsumePlaceClick(out _, out _);
+            input.ConsumeFire();
+            input.ConsumeMineAsteroid();
+            FindTarget();
+            return;
+        }
+
         int selection = input.ConsumeBlockSelection();
         if (!uiWantsKeyboard && selection >= 1 && selection <= _registry.Buildable.Count)
         {
@@ -4941,6 +4981,12 @@ public sealed class ShipBuilderScene
     {
         if (Mode == mode || _pendingModeChange.HasValue)
             return;
+
+        if (mode == ClientGameMode.Gameplay && _blueprintPreviewStructure is not null)
+        {
+            _blueprintStatus = "Сначала отмените предпросмотр или примените чертёж в автономной верфи.";
+            return;
+        }
 
         if (_networkClient is not null)
         {
