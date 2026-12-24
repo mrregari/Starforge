@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 34;
+    public const int Version = 35;
 }
 
 public static class NetworkMessageTypes
@@ -47,6 +47,10 @@ public static class NetworkMessageTypes
     public const string ChatMessage = "chatMessage";
     public const string MineAsteroid = "mineAsteroid";
     public const string ShipCargoSnapshot = "shipCargoSnapshot";
+    public const string BlueprintImportBegin = "blueprintImportBegin";
+    public const string BlueprintImportChunk = "blueprintImportChunk";
+    public const string BlueprintImportCommit = "blueprintImportCommit";
+    public const string BlueprintImportCancel = "blueprintImportCancel";
 }
 
 /// <summary>Активное пространство клиента. Строительство и игровой мир хранятся отдельно на сервере.</summary>
@@ -127,6 +131,72 @@ public sealed record ClientChatMessage(string Type, long RequestId, string Text)
         && Text.Length is > 0 and <= MaximumTextLength
         && !string.IsNullOrWhiteSpace(Text)
         && Text.All(static character => !char.IsControl(character));
+}
+
+/// <summary>Начало ограниченной передачи portable blueprint в личную верфь.</summary>
+public sealed record ClientBlueprintImportBegin(
+    string Type,
+    long RequestId,
+    long ExpectedRevision,
+    int TotalBytes,
+    int ChunkCount,
+    string Sha256)
+{
+    public const int MaximumBytes = ShipBlueprintService.MaximumDocumentBytes;
+    public const int ChunkBytes = 64 * 1024;
+    public const int MaximumChunks = MaximumBytes / ChunkBytes;
+
+    public bool IsValid =>
+        Type == NetworkMessageTypes.BlueprintImportBegin
+        && RequestId > 0
+        && ExpectedRevision >= 0
+        && TotalBytes is > 0 and <= MaximumBytes
+        && ChunkCount is > 0 and <= MaximumChunks
+        && ChunkCount == (TotalBytes + ChunkBytes - 1) / ChunkBytes
+        && Sha256 is { Length: 64 }
+        && Sha256.All(char.IsAsciiHexDigit);
+}
+
+/// <summary>Последовательный фрагмент JSON-документа. Размер выбран так, чтобы Base64 JSON оставался в лимите TCP frame.</summary>
+public sealed record ClientBlueprintImportChunk(
+    string Type,
+    long RequestId,
+    int Index,
+    byte[]? Data)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.BlueprintImportChunk
+        && RequestId > 0
+        && Index >= 0
+        && Data is { Length: > 0 and <= ClientBlueprintImportBegin.ChunkBytes };
+}
+
+/// <summary>Подтверждение серверно проверенного чертежа по одноразовому токену и базовой ревизии.</summary>
+public sealed record ClientBlueprintImportCommit(
+    string Type,
+    long RequestId,
+    Guid Token,
+    long ExpectedRevision)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.BlueprintImportCommit
+        && RequestId > 0
+        && Token != Guid.Empty
+        && ExpectedRevision >= 0;
+}
+
+/// <summary>Отмена незавершённой передачи или временного серверного предпросмотра.</summary>
+public sealed record ClientBlueprintImportCancel(
+    string Type,
+    long RequestId,
+    long UploadRequestId,
+    Guid? Token)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.BlueprintImportCancel
+        && RequestId > 0
+        && UploadRequestId >= 0
+        && (UploadRequestId > 0 || Token is Guid token && token != Guid.Empty);
 }
 
 /// <summary>Первое сообщение клиента после TCP-подключения.</summary>
@@ -558,4 +628,15 @@ public sealed record ServerMessage(
     string? SenderName = null,
     Guid? SenderPlayerId = null,
     DateTimeOffset? SentAtUtc = null,
-    ShipCargoState? Cargo = null);
+    ShipCargoState? Cargo = null,
+    int GridSizeX = 0,
+    int GridSizeY = 0,
+    int GridSizeZ = 0,
+    string? CorePrototypeId = null,
+    Guid? BlueprintImportToken = null,
+    string? BlueprintName = null,
+    int BlueprintBlockCount = 0,
+    float BlueprintMass = 0f,
+    float BlueprintBoundsX = 0f,
+    float BlueprintBoundsY = 0f,
+    float BlueprintBoundsZ = 0f);
