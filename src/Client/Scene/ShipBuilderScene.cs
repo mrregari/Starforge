@@ -149,10 +149,13 @@ public sealed class ShipBuilderScene
     private SpatialBlockPlacement? _spatialGhostPreview;
     private readonly List<SpatialBlockPlacement> _spatialGhostPreviews = [];
     private SpatialClipboardBlock[]? _spatialClipboard;
-    private readonly SpatialBlockPlacement[] _singleSpatialPlacement = new SpatialBlockPlacement[1];
+    private readonly List<SpatialBlockPlacement> _spatialPlacementBuffer = new(2);
     private Vector3 _spatialPlacementDimensions = Vector3.One;
     private bool _matchSupportSize;
     private bool _matchShape;
+    private bool _spatialMirrorEnabled;
+    private BlockRotationAxis _spatialMirrorAxis = BlockRotationAxis.X;
+    private float _spatialMirrorPlaneCoordinate;
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
     private bool _spatialPlacementGridVisible = true;
@@ -879,6 +882,9 @@ public sealed class ShipBuilderScene
     public bool SpatialPlacementEnabled => Mode == ClientGameMode.Builder;
     public bool MatchSupportSize => _matchSupportSize;
     public bool MatchShape => _matchShape;
+    public bool SpatialMirrorEnabled => _spatialMirrorEnabled;
+    public BlockRotationAxis SpatialMirrorAxis => _spatialMirrorAxis;
+    public float SpatialMirrorPlaneCoordinate => _spatialMirrorPlaneCoordinate;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
     public float SpatialPlacementGridSize => _spatialPlacementGridSize;
@@ -1080,6 +1086,30 @@ public sealed class ShipBuilderScene
 
     public void SetMatchSupportSize(bool enabled) => _matchSupportSize = enabled;
     public void SetMatchShape(bool enabled) => _matchShape = enabled;
+
+    /// <summary>Включает парное зеркальное размещение новых блоков в личной верфи.</summary>
+    public void SetSpatialMirrorEnabled(bool enabled)
+    {
+        if (Mode == ClientGameMode.Builder)
+            _spatialMirrorEnabled = enabled;
+    }
+
+    /// <summary>Выбирает локальную ось плоскости зеркалирования.</summary>
+    public void SetSpatialMirrorAxis(BlockRotationAxis axis)
+    {
+        if (Mode == ClientGameMode.Builder && Enum.IsDefined(axis))
+            _spatialMirrorAxis = axis;
+    }
+
+    /// <summary>Задаёт координату плоскости зеркалирования в метрах относительно корабля.</summary>
+    public bool TrySetSpatialMirrorPlaneCoordinate(float value)
+    {
+        if (!float.IsFinite(value))
+            return false;
+
+        _spatialMirrorPlaneCoordinate = Math.Clamp(value, -1_000_000f, 1_000_000f);
+        return true;
+    }
 
     public void SetSpatialPlacementSnapMode(SpatialBlockSnapMode mode)
     {
@@ -3002,12 +3032,13 @@ public sealed class ShipBuilderScene
 
         if (ActiveTool == ShipBuilderTool.Place)
         {
-            if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
+            if (!TryCreateSpatialPlacements(_spatialPlacementBuffer))
                 return;
 
-            _spatialGhostPreview = placement;
-            _singleSpatialPlacement[0] = placement;
-            _ghostPreviewValid = Ship.CanPlaceSpatialBlocks(_singleSpatialPlacement);
+            _spatialGhostPreview = _spatialPlacementBuffer[0];
+            if (_spatialPlacementBuffer.Count > 1)
+                _spatialGhostPreviews.Add(_spatialPlacementBuffer[1]);
+            _ghostPreviewValid = Ship.CanPlaceSpatialBlocks(_spatialPlacementBuffer);
             return;
         }
 
@@ -5115,6 +5146,31 @@ public sealed class ShipBuilderScene
         return true;
     }
 
+    private bool TryCreateSpatialPlacements(List<SpatialBlockPlacement> placements)
+    {
+        ArgumentNullException.ThrowIfNull(placements);
+        placements.Clear();
+        if (!TryCreateSpatialPlacement(out SpatialBlockPlacement original))
+            return false;
+
+        placements.Add(original);
+        if (!_spatialMirrorEnabled)
+            return true;
+
+        BlockShapeKind sourceShape = original.ShapeOverride ?? SelectedBlock.Shape;
+        if (!SpatialBlockMirrorBuilder.TryCreateMirror(
+            original, sourceShape, _spatialMirrorAxis, _spatialMirrorPlaneCoordinate,
+            out SpatialBlockPlacement mirrored))
+            return false;
+
+        BlockShapeKind mirroredShape = SpatialBlockMirrorBuilder.GetMirroredShape(sourceShape);
+        if (!SpatialBlockMirrorBuilder.HasSameOccupiedGeometry(
+            original, sourceShape, mirrored, mirroredShape))
+            placements.Add(mirrored);
+
+        return true;
+    }
+
     private Vector3 GetSpatialPlacementGridOrigin() =>
         Ship.TryGetSpatialBlock(Ship.CoreSpatialInstanceId, out SpatialBlock core)
             ? core.Geometry.Center
@@ -5315,26 +5371,27 @@ public sealed class ShipBuilderScene
 
     private void PlaceSpatialBlockAtCursor()
     {
-        if (!TryCreateSpatialPlacement(out SpatialBlockPlacement placement))
+        if (!TryCreateSpatialPlacements(_spatialPlacementBuffer))
         {
-            Console.WriteLine("Не удалось построить блок на выбранной грани: проверь наведение и размеры.");
+            Console.WriteLine("Не удалось построить блок или его зеркальную копию: проверь наведение, плоскость и размеры.");
             return;
         }
 
-        _singleSpatialPlacement[0] = placement;
         if (_networkClient is not null)
         {
-            if (!_networkClient.SendPlaceSpatialBlocks(_singleSpatialPlacement))
-                Console.WriteLine("Не удалось отправить размещение свободного блока на сервер.");
+            if (!_networkClient.SendPlaceSpatialBlocks(_spatialPlacementBuffer))
+                Console.WriteLine("Не удалось отправить пакет размещения на сервер.");
             else
-                Console.WriteLine($"Отправлено размещение блока {SelectedBlock.Name}: {FormatDimensions(_spatialPlacementDimensions)} м.");
+                Console.WriteLine(
+                    $"Отправлено размещение блока {SelectedBlock.Name}: {_spatialPlacementBuffer.Count} шт., "
+                    + $"размер {FormatDimensions(_spatialPlacementDimensions)} м.");
             return;
         }
 
         long[] instanceIds = [];
-        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryPlaceSpatialBlocks(_singleSpatialPlacement, out instanceIds)))
+        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryPlaceSpatialBlocks(_spatialPlacementBuffer, out instanceIds)))
         {
-            Console.WriteLine("Размещение отклонено: проверь пересечения и соединение блока с ядром.");
+            Console.WriteLine("Размещение отклонено: проверь пересечения обеих копий и их соединение с ядром.");
             return;
         }
 

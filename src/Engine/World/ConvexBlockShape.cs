@@ -498,7 +498,9 @@ public static class ConvexBlockShapeLibrary
                 [BlockShapeKind.Box] = BuildBox(),
                 [BlockShapeKind.Wedge] = BuildWedge(),
                 [BlockShapeKind.CornerWedge] = BuildCornerWedge(),
-                [BlockShapeKind.BeveledBox] = BuildBeveledBox()
+                [BlockShapeKind.BeveledBox] = BuildBeveledBox(),
+                [BlockShapeKind.MirroredWedge] = BuildMirroredWedge(),
+                [BlockShapeKind.MirroredCornerWedge] = BuildMirroredCornerWedge()
             });
 
     public static IReadOnlyCollection<BlockShapeKind> SupportedKinds => Shapes.Keys.ToArray();
@@ -524,6 +526,21 @@ public static class ConvexBlockShapeLibrary
         Plane(new Vector3(1f, 1f, 0f), 0f),
         Plane(Vector3.UnitZ, 0.5f),
         Plane(-Vector3.UnitZ, 0.5f));
+
+    private static ConvexBlockShape BuildMirroredWedge() => ConvexBlockShape.Create(
+        BlockShapeKind.MirroredWedge,
+        Plane(Vector3.UnitX, 0.5f),
+        Plane(-Vector3.UnitY, 0.5f),
+        Plane(new Vector3(-1f, 1f, 0f), 0f),
+        Plane(Vector3.UnitZ, 0.5f),
+        Plane(-Vector3.UnitZ, 0.5f));
+
+    private static ConvexBlockShape BuildMirroredCornerWedge() => ConvexBlockShape.Create(
+        BlockShapeKind.MirroredCornerWedge,
+        Plane(Vector3.UnitX, 0.5f),
+        Plane(-Vector3.UnitY, 0.5f),
+        Plane(-Vector3.UnitZ, 0.5f),
+        Plane(new Vector3(-1f, 1f, 1f), -0.5f));
 
     private static ConvexBlockShape BuildCornerWedge() => ConvexBlockShape.Create(
         BlockShapeKind.CornerWedge,
