@@ -142,6 +142,10 @@ public sealed class ShipBuilderScene
     private bool _spatialMoveGizmoDragging;
     private bool _spatialScaleGizmoDragging;
     private BlockRotationAxis _spatialScaleGizmoAxis;
+    private SpatialBlockFace _spatialScaleGizmoFace = SpatialBlockFace.PositiveX;
+    private SpatialBlockFace _spatialResizeFace = SpatialBlockFace.PositiveX;
+    private float _spatialScaleStep = 0.25f;
+    private bool _spatialScaleSnapEnabled = true;
     private Vector3 _spatialScaleGizmoDirection;
     private Vector3 _spatialScaleGizmoPivot;
     private Vector3 _spatialScaleGizmoPlaneNormal;
@@ -465,6 +469,9 @@ public sealed class ShipBuilderScene
     public bool CanResizeSelectedSpatialBlock => TryGetSingleSelectedSpatialBlock(out SpatialBlock selected)
         && RegistryCanResize(selected.Block.Id);
     public float SpatialMoveSnap => _spatialMoveSnap;
+    public float SpatialScaleStep => _spatialScaleStep;
+    public bool SpatialScaleSnapEnabled => _spatialScaleSnapEnabled;
+    public SpatialBlockFace SpatialResizeFace => _spatialResizeFace;
     public bool CanUseSpatialMoveGizmo => Mode == ClientGameMode.Builder
         && (ActiveTool == ShipBuilderTool.Move
             || ActiveTool == ShipBuilderTool.Transform && !_transformRotateMode && !_transformScaleMode)
@@ -563,6 +570,24 @@ public sealed class ShipBuilderScene
         _spatialMoveSnap = Math.Clamp(value, 0.01f, 1000f);
     }
 
+    /// <summary>Задаёт отдельный шаг привязки изменения размера, не связанный с перемещением.</summary>
+    public void SetSpatialScaleStep(float value)
+    {
+        if (!float.IsFinite(value) || value <= 0f)
+            return;
+
+        _spatialScaleStep = Math.Clamp(value, 0.001f, 1000f);
+    }
+
+    public void SetSpatialScaleSnapEnabled(bool enabled) =>
+        _spatialScaleSnapEnabled = enabled;
+
+    public void SetSpatialResizeFace(SpatialBlockFace face)
+    {
+        if (Enum.IsDefined(face))
+            _spatialResizeFace = face;
+    }
+
     public void SetBuilderTool(ShipBuilderTool tool)
     {
         if (!Enum.IsDefined(tool))
@@ -647,7 +672,11 @@ public sealed class ShipBuilderScene
     }
 
     /// <summary>Запрашивает серверное или локальное изменение размеров одного выбранного свободного блока.</summary>
-    public bool ResizeSelectedSpatialBlock(Vector3 dimensions)
+    public bool ResizeSelectedSpatialBlock(Vector3 dimensions) =>
+        ResizeSelectedSpatialBlock(dimensions, _spatialResizeFace);
+
+    /// <summary>Запрашивает изменение размера одного выбранного блока относительно явно выбранной грани.</summary>
+    public bool ResizeSelectedSpatialBlock(Vector3 dimensions, SpatialBlockFace face)
     {
         if (Mode != ClientGameMode.Builder
             || !TryGetSingleSelectedSpatialBlock(out SpatialBlock selected))
@@ -658,33 +687,36 @@ public sealed class ShipBuilderScene
 
         BlockDefinition? definition = _registry.Find(selected.Block.Id);
         if (definition is null || !definition.CanResize || !definition.AllowsSize(dimensions)
+            || !Enum.IsDefined(face)
             || !BlockDimensions.TryCreate(dimensions, out BlockDimensions newDimensions))
         {
-            Console.WriteLine("Размер не разрешён прототипом выбранного блока.");
+            Console.WriteLine("Размер или выбранная грань не разрешены прототипом блока.");
             return false;
         }
 
         if (_networkClient is not null)
         {
-            if (!_networkClient.SendResizeSpatialBlock(selected.InstanceId, dimensions))
+            if (!_networkClient.SendResizeSpatialBlock(selected.InstanceId, dimensions, face))
             {
                 Console.WriteLine("Не удалось отправить изменение размера на сервер.");
                 return false;
             }
 
-            Console.WriteLine($"Запрошено изменение размера блока {selected.InstanceId}: {FormatDimensions(dimensions)} м.");
+            _spatialResizeFace = face;
+            Console.WriteLine($"Запрошено изменение размера блока {selected.InstanceId} относительно грани {face}: {FormatDimensions(dimensions)} м.");
             return true;
         }
 
-        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryResizeSpatialBlock(selected.InstanceId, newDimensions)))
+        if (!Ship.TryExecuteBuilderEdit(() => Ship.TryResizeSpatialBlock(selected.InstanceId, newDimensions, face)))
         {
             Console.WriteLine("Изменение размера отклонено: блок пересекается с другими или теряет связь с конструкцией.");
             return false;
         }
 
+        _spatialResizeFace = face;
         _spatialPlacementDimensions = dimensions;
         PrintStats();
-        Console.WriteLine($"Размер блока изменён: {FormatDimensions(dimensions)} м.");
+        Console.WriteLine($"Размер блока изменён относительно грани {face}: {FormatDimensions(dimensions)} м.");
         return true;
     }
 
@@ -2511,7 +2543,8 @@ public sealed class ShipBuilderScene
 
             if (BlockDimensions.TryCreate(dimensions, out BlockDimensions resizedDimensions)
                 && Ship.TryCreateSpatialResizeGeometry(
-                    scaleAnchor.InstanceId, resizedDimensions, out BlockInstanceGeometry resizedGeometry))
+                    scaleAnchor.InstanceId, resizedDimensions, _spatialScaleGizmoFace,
+                    out BlockInstanceGeometry resizedGeometry))
             {
                 _spatialGhostPreviews.Add(new SpatialBlockPlacement(scaleAnchor.Block.Id, resizedGeometry));
                 _ghostPreviewValid = Ship.CanSetSpatialGeometry(scaleAnchor.InstanceId, resizedGeometry);
@@ -2788,41 +2821,70 @@ public sealed class ShipBuilderScene
         Matrix4x4 structureMatrix = Ship.WorldMatrix;
         float length = GetSpatialMoveGizmoLength(anchor.Geometry.Center, structureMatrix);
         float thickness = Math.Clamp(length * 0.035f, 0.045f, 0.18f);
+        Vector3 halfSize = anchor.Geometry.Dimensions.Value * 0.5f;
         AddAxis(BlockRotationAxis.X, new Vector4(1f, 0.78f, 0.08f, 1f));
         AddAxis(BlockRotationAxis.Y, new Vector4(1f, 0.24f, 0.72f, 1f));
         AddAxis(BlockRotationAxis.Z, new Vector4(0.08f, 0.86f, 0.82f, 1f));
 
-        void AddAxis(BlockRotationAxis axis, Vector4 color)
+        void AddAxis(BlockRotationAxis axis, Vector4 baseColor)
         {
-            if (_spatialScaleGizmoDragging && _spatialScaleGizmoAxis == axis)
-                color = Vector4.One;
-
-            Vector3 direction = Vector3.Normalize(Vector3.Transform(
-                GetRotationAxisVector(axis), anchor.Geometry.Orientation));
-            Quaternion axisRotation = RotationFromUnitX(direction);
-            Matrix4x4 barModel = Matrix4x4.CreateScale(length, thickness, thickness)
-                * Matrix4x4.CreateFromQuaternion(axisRotation)
-                * Matrix4x4.CreateTranslation(anchor.Geometry.Center + direction * (length * 0.5f))
-                * structureMatrix;
-            items.Add(new DrawItem
+            foreach (int sign in new[] { -1, 1 })
             {
-                Mvp = barModel * viewProjection,
-                Color = color,
-                LightTint = new Vector4(LightDirection, 1f),
-            });
+                SpatialBlockFace face = ToSpatialBlockFace(axis, sign);
+                Vector4 color = _spatialScaleGizmoDragging && _spatialScaleGizmoFace == face
+                    ? Vector4.One
+                    : baseColor;
+                Vector3 localDirection = GetRotationAxisVector(axis) * sign;
+                Vector3 direction = Vector3.Normalize(Vector3.Transform(
+                    localDirection, anchor.Geometry.Orientation));
+                Vector3 facePivot = anchor.Geometry.Center
+                    + direction * GetAxisExtent(halfSize, axis);
+                Quaternion axisRotation = RotationFromUnitX(direction);
 
-            float tipSize = thickness * 2.7f;
-            Matrix4x4 tipModel = Matrix4x4.CreateScale(tipSize)
-                * Matrix4x4.CreateTranslation(anchor.Geometry.Center + direction * length)
-                * structureMatrix;
-            items.Add(new DrawItem
-            {
-                Mvp = tipModel * viewProjection,
-                Color = color,
-                LightTint = new Vector4(LightDirection, 1f),
-            });
+                Matrix4x4 barModel = Matrix4x4.CreateScale(length, thickness, thickness)
+                    * Matrix4x4.CreateFromQuaternion(axisRotation)
+                    * Matrix4x4.CreateTranslation(facePivot + direction * (length * 0.5f))
+                    * structureMatrix;
+                items.Add(new DrawItem
+                {
+                    Mvp = barModel * viewProjection,
+                    Color = color,
+                    LightTint = new Vector4(LightDirection, 1f),
+                });
+
+                float tipSize = thickness * 2.7f;
+                Matrix4x4 tipModel = Matrix4x4.CreateScale(tipSize)
+                    * Matrix4x4.CreateTranslation(facePivot + direction * length)
+                    * structureMatrix;
+                items.Add(new DrawItem
+                {
+                    Mvp = tipModel * viewProjection,
+                    Color = color,
+                    LightTint = new Vector4(LightDirection, 1f),
+                });
+            }
         }
     }
+
+    private static float GetAxisExtent(Vector3 value, BlockRotationAxis axis) => axis switch
+    {
+        BlockRotationAxis.X => value.X,
+        BlockRotationAxis.Y => value.Y,
+        BlockRotationAxis.Z => value.Z,
+        _ => throw new ArgumentOutOfRangeException(nameof(axis))
+    };
+
+    private static SpatialBlockFace ToSpatialBlockFace(BlockRotationAxis axis, int sign) =>
+        (axis, sign) switch
+        {
+            (BlockRotationAxis.X, -1) => SpatialBlockFace.NegativeX,
+            (BlockRotationAxis.X, 1) => SpatialBlockFace.PositiveX,
+            (BlockRotationAxis.Y, -1) => SpatialBlockFace.NegativeY,
+            (BlockRotationAxis.Y, 1) => SpatialBlockFace.PositiveY,
+            (BlockRotationAxis.Z, -1) => SpatialBlockFace.NegativeZ,
+            (BlockRotationAxis.Z, 1) => SpatialBlockFace.PositiveZ,
+            _ => throw new ArgumentOutOfRangeException(nameof(sign))
+        };
 
     private static Quaternion RotationFromUnitX(Vector3 direction)
     {
@@ -2967,27 +3029,38 @@ public sealed class ShipBuilderScene
             return false;
         rayDirection = Vector3.Normalize(rayDirection);
 
-        Vector3 pivot = anchor.Geometry.Center;
-        float length = GetSpatialMoveGizmoLength(pivot, Ship.WorldMatrix);
+        float length = GetSpatialMoveGizmoLength(anchor.Geometry.Center, Ship.WorldMatrix);
         float hitRadius = Math.Max(0.08f, length * 0.055f);
+        Vector3 halfSize = anchor.Geometry.Dimensions.Value * 0.5f;
         bool found = false;
         BlockRotationAxis selectedAxis = BlockRotationAxis.X;
+        int selectedSign = 1;
+        SpatialBlockFace selectedFace = SpatialBlockFace.PositiveX;
         Vector3 selectedDirection = Vector3.UnitX;
+        Vector3 selectedPivot = anchor.Geometry.Center;
         float nearestDistance = float.PositiveInfinity;
 
         foreach (BlockRotationAxis axis in Enum.GetValues<BlockRotationAxis>())
+        foreach (int sign in new[] { -1, 1 })
         {
+            Vector3 localDirection = GetRotationAxisVector(axis) * sign;
             Vector3 direction = Vector3.Normalize(Vector3.Transform(
-                GetRotationAxisVector(axis), anchor.Geometry.Orientation));
+                localDirection, anchor.Geometry.Orientation));
+            float halfExtent = GetAxisExtent(halfSize, axis);
+            Vector3 facePivot = anchor.Geometry.Center + direction * halfExtent;
+
             if (!ShipBuilderGizmoMath.TryRaycastAxisSegment(
-                rayOrigin, rayDirection, pivot, direction, length, hitRadius, out float distance)
+                rayOrigin, rayDirection, facePivot, direction, length, hitRadius, out float distance)
                 || distance >= nearestDistance)
                 continue;
 
             found = true;
             nearestDistance = distance;
             selectedAxis = axis;
+            selectedSign = sign;
+            selectedFace = ToSpatialBlockFace(axis, sign);
             selectedDirection = direction;
+            selectedPivot = facePivot;
         }
 
         if (!found)
@@ -2998,14 +3071,16 @@ public sealed class ShipBuilderScene
             return false;
         planeNormal = Vector3.Normalize(planeNormal);
         if (!ShipBuilderGizmoMath.TryIntersectRayPlane(
-            rayOrigin, rayDirection, pivot, planeNormal, out Vector3 startPoint, out _))
+            rayOrigin, rayDirection, selectedPivot, planeNormal, out Vector3 startPoint, out _))
             return false;
 
         _spatialScaleGizmoAxis = selectedAxis;
+        _spatialScaleGizmoFace = selectedFace;
+        _spatialResizeFace = selectedFace;
         _spatialScaleGizmoDirection = selectedDirection;
-        _spatialScaleGizmoPivot = pivot;
+        _spatialScaleGizmoPivot = selectedPivot;
         _spatialScaleGizmoPlaneNormal = planeNormal;
-        _spatialScaleGizmoStartCoordinate = Vector3.Dot(startPoint - pivot, selectedDirection);
+        _spatialScaleGizmoStartCoordinate = Vector3.Dot(startPoint - selectedPivot, selectedDirection);
         _spatialScaleGizmoDelta = 0f;
         _spatialScaleGizmoDragging = true;
         return true;
@@ -3033,7 +3108,9 @@ public sealed class ShipBuilderScene
             currentPoint - _spatialScaleGizmoPivot,
             _spatialScaleGizmoDirection);
         float rawDelta = currentCoordinate - _spatialScaleGizmoStartCoordinate;
-        _spatialScaleGizmoDelta = ShipBuilderGizmoMath.SnapOffset(rawDelta, _spatialMoveSnap);
+        _spatialScaleGizmoDelta = _spatialScaleSnapEnabled
+            ? ShipBuilderGizmoMath.SnapOffset(rawDelta, _spatialScaleStep)
+            : rawDelta;
     }
 
     private void CompleteSpatialScaleGizmoDrag()
@@ -3069,7 +3146,7 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        ResizeSelectedSpatialBlock(dimensions);
+        ResizeSelectedSpatialBlock(dimensions, _spatialScaleGizmoFace);
         CancelSpatialScaleGizmo();
     }
 
