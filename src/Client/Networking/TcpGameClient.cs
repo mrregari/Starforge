@@ -470,15 +470,19 @@ public sealed class TcpGameClient : IDisposable
     }
 
     /// <summary>Отправляет запрос на изменение размера одного свободного экземпляра.</summary>
-    public bool SendResizeSpatialBlock(long instanceId, Vector3 dimensions)
+    public bool SendResizeSpatialBlock(
+        long instanceId,
+        Vector3 dimensions,
+        SpatialBlockFace face)
     {
-        if (_shutdown.IsCancellationRequested)
+        if (_shutdown.IsCancellationRequested || !Enum.IsDefined(face))
             return false;
 
         var command = new ClientSpatialBlockResizeCommand(
             NetworkMessageTypes.ResizeSpatialBlock,
             Interlocked.Increment(ref _nextRequestId),
             instanceId,
+            face,
             dimensions.X,
             dimensions.Y,
             dimensions.Z);
