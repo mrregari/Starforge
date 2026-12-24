@@ -3058,7 +3058,7 @@ public sealed class ShipBuilderScene
                 LightTint = new Vector4(
                     Vector3.Transform(LightDirection, Quaternion.Inverse(orientation)), 0.12f),
                 NormalScale = GetInverseScale(block.Geometry.Dimensions.Value),
-                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(definition.Shape, ghost: true),
+                MeshId = ConvexBlockMeshBuilder.GetDrawMeshId(block.ShapeOverride ?? definition.Shape, ghost: true),
             });
         }
     }
