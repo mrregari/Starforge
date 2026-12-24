@@ -4616,27 +4616,36 @@ public sealed class ShipBuilderScene
             });
         }
 
-        static void AddGridLines(
-            float faceCoordinate,
-            float extent,
-            float step,
-            int maximumLines,
-            Action<float> addLine)
+        void AddLinesAlongU()
         {
-            double minimumIndex = Math.Ceiling((faceCoordinate - extent) / step);
-            double maximumIndex = Math.Floor((faceCoordinate + extent) / step);
+            double minimumIndex = Math.Ceiling((faceV - extentV) / gridSize);
+            double maximumIndex = Math.Floor((faceV + extentV) / gridSize);
             if (!double.IsFinite(minimumIndex) || !double.IsFinite(maximumIndex)
                 || maximumIndex < minimumIndex)
                 return;
 
             double lineCount = maximumIndex - minimumIndex + 1d;
-            double stride = Math.Max(1d, Math.Ceiling(lineCount / maximumLines));
+            double stride = Math.Max(1d, Math.Ceiling(lineCount / maximumLinesPerDirection));
             for (double index = minimumIndex; index <= maximumIndex; index += stride)
-                addLine((float)(index * step));
+                AddLineAlongU((float)(index * gridSize));
         }
 
-        AddGridLines(faceV, extentV, gridSize, maximumLinesPerDirection, AddLineAlongU);
-        AddGridLines(faceU, extentU, gridSize, maximumLinesPerDirection, AddLineAlongV);
+        void AddLinesAlongV()
+        {
+            double minimumIndex = Math.Ceiling((faceU - extentU) / gridSize);
+            double maximumIndex = Math.Floor((faceU + extentU) / gridSize);
+            if (!double.IsFinite(minimumIndex) || !double.IsFinite(maximumIndex)
+                || maximumIndex < minimumIndex)
+                return;
+
+            double lineCount = maximumIndex - minimumIndex + 1d;
+            double stride = Math.Max(1d, Math.Ceiling(lineCount / maximumLinesPerDirection));
+            for (double index = minimumIndex; index <= maximumIndex; index += stride)
+                AddLineAlongV((float)(index * gridSize));
+        }
+
+        AddLinesAlongU();
+        AddLinesAlongV();
     }
 
     private static bool TryGetGlobalPlacementGridBasis(
