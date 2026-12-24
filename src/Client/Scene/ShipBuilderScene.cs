@@ -85,8 +85,15 @@ public sealed class ShipBuilderScene
     private const int ShotDamage = 10;
 
     private readonly BlockRegistry _registry;
-    private readonly BlockStructure _builderShip;
-    private readonly BlockStructure _gameplayShip;
+    private BlockStructure _builderShip;
+    private BlockStructure _gameplayShip;
+    private readonly ShipBlueprintFileStore _blueprintStore;
+    private readonly List<ShipBlueprintFileEntry> _blueprintEntries = [];
+    private Task<BlueprintOperationResult>? _blueprintOperation;
+    private Guid? _selectedBlueprintId;
+    private BlockStructure? _blueprintPreviewStructure;
+    private ShipBlueprintDocument? _blueprintPreviewDocument;
+    private string _blueprintStatus = "Локальная библиотека чертежей загружается...";
     private readonly FreeCamera _builderCamera;
     private readonly FreeCamera _gameplayCamera;
     private readonly List<BlockStructure> _structures = [];
@@ -210,10 +217,24 @@ public sealed class ShipBuilderScene
         BlockRotationAxis Axis,
         int QuarterTurns);
 
+    private sealed record BlueprintOperationResult(
+        IReadOnlyList<ShipBlueprintFileEntry>? Entries,
+        Guid? SelectedId,
+        bool ReplaceSelection,
+        BlockStructure? PreviewStructure,
+        ShipBlueprintDocument? PreviewDocument,
+        bool ReplacePreview,
+        string Status);
+
     public ShipBuilderScene(BlockRegistry registry, TcpGameClient? networkClient = null)
     {
         _registry = registry;
         _networkClient = networkClient;
+        string localDataDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localDataDirectory))
+            localDataDirectory = AppContext.BaseDirectory;
+        _blueprintStore = new ShipBlueprintFileStore(
+            Path.Combine(localDataDirectory, "Starforge", "Blueprints"));
         if (registry.Buildable.Count == 0)
             throw new InvalidOperationException("Нет ни одного блока, доступного для стройки (buildable: true).");
 
@@ -247,6 +268,7 @@ public sealed class ShipBuilderScene
         Drone.Parameters.Set("OrbitSpeed", ParameterValue.Number(0.3)); // параметр задаётся после создания объекта
         _debugPreviousPosition = Ship.Transform.Position;
         PrintStats();
+        RefreshBlueprintLibrary();
 
         Console.WriteLine("B — переключить пространство: Мир / Строительство.");
         Console.WriteLine("Полёт: мышь — направление носа; WASD — движение; X/Z — крен. E — добыча астероида под прицелом.");
@@ -350,6 +372,17 @@ public sealed class ShipBuilderScene
     }
 
     public bool IsNetworked => _networkClient is not null;
+    public IReadOnlyList<ShipBlueprintFileEntry> BlueprintEntries => _blueprintEntries;
+    public Guid? SelectedBlueprintId => _selectedBlueprintId;
+    public bool BlueprintOperationPending => _blueprintOperation is { IsCompleted: false };
+    public string BlueprintStatus => _blueprintStatus;
+    public bool HasBlueprintPreview => _blueprintPreviewStructure is not null;
+    public bool CanApplyBlueprintPreview => Mode == ClientGameMode.Builder
+        && _networkClient is null
+        && _blueprintPreviewStructure is not null
+        && _blueprintPreviewDocument is not null;
+    public StructureStats? BlueprintPreviewStats => _blueprintPreviewStructure?.Stats;
+    public string BlueprintPreviewName => _blueprintPreviewDocument?.Name ?? string.Empty;
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
@@ -862,6 +895,8 @@ public sealed class ShipBuilderScene
         bool uiWantsMouse = false,
         bool uiWantsKeyboard = false)
     {
+        CompleteBlueprintOperationIfReady();
+
         bool toggleMode = input.ConsumeToggleMode();
         if (toggleMode && !uiWantsKeyboard)
             SetMode(Mode == ClientGameMode.Builder ? ClientGameMode.Gameplay : ClientGameMode.Builder);
