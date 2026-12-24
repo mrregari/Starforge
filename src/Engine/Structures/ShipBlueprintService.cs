@@ -234,22 +234,46 @@ public static class ShipBlueprintService
         if (document.Blocks.Length == 0)
             return structure;
 
-        var placements = new SpatialBlockPlacement[document.Blocks.Length];
-        for (int i = 0; i < document.Blocks.Length; i++)
+        // Builder edits intentionally cap one placement transaction at 256 blocks.
+        // Restore larger blueprints in connected batches. A later entry may depend on a
+        // bridge that appears later in the file, so skipped entries are retried after each batch.
+        var pending = Enumerable.Range(0, document.Blocks.Length).ToList();
+        while (pending.Count > 0)
         {
-            ShipBlueprintBlock block = document.Blocks[i];
-            BlockDefinition definition = registry.Get(block.PrototypeId);
-            var dimensions = new BlockDimensions(block.Size);
-            var geometry = new BlockInstanceGeometry(
-                block.Center,
-                dimensions,
-                Quaternion.Normalize(block.Orientation));
-            placements[i] = new SpatialBlockPlacement(definition.Id, geometry);
-        }
+            var batch = new List<SpatialBlockPlacement>(BlockStructure.MaximumBatchPlacementCount);
+            var acceptedIndices = new List<int>(BlockStructure.MaximumBatchPlacementCount);
 
-        if (!structure.TryPlaceSpatialBlocks(placements, out _))
-            throw new InvalidDataException(
-                "Чертёж нельзя восстановить: блоки пересекаются, не касаются ядра или нарушают связность конструкции.");
+            foreach (int index in pending)
+            {
+                if (batch.Count >= BlockStructure.MaximumBatchPlacementCount)
+                    break;
+
+                ShipBlueprintBlock block = document.Blocks[index];
+                BlockDefinition definition = registry.Get(block.PrototypeId);
+                var geometry = new BlockInstanceGeometry(
+                    block.Center,
+                    new BlockDimensions(block.Size),
+                    Quaternion.Normalize(block.Orientation));
+                var candidate = new SpatialBlockPlacement(definition.Id, geometry);
+
+                var candidateBatch = new SpatialBlockPlacement[batch.Count + 1];
+                batch.CopyTo(candidateBatch, 0);
+                candidateBatch[^1] = candidate;
+                if (!structure.CanPlaceSpatialBlocks(candidateBatch))
+                    continue;
+
+                batch.Add(candidate);
+                acceptedIndices.Add(index);
+            }
+
+            if (batch.Count == 0
+                || !structure.TryPlaceSpatialBlocks(batch, out _))
+                throw new InvalidDataException(
+                    "Чертёж нельзя восстановить: оставшиеся блоки пересекаются, не касаются ядра, нарушают связность или не помещаются в лимит spatial-экземпляров.");
+
+            var accepted = acceptedIndices.ToHashSet();
+            pending.RemoveAll(accepted.Contains);
+        }
 
         return structure;
     }
