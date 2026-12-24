@@ -190,7 +190,7 @@ public sealed class ShipBlueprintFileStoreTests
                       isCore: "true"
                       canResize: "false"
                 """);
-            var registry = BlockRegistry.Build(prototypes, GameShared.Systems.GameComponentFactories.CreateDefault());
+            var registry = BlockRegistry.Build(prototypes, GameShared.Content.GameComponentFactories.CreateDefault());
 
             await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadCompatibleAsync(id, registry));
         }
