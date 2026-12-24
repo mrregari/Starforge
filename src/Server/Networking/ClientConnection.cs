@@ -155,6 +155,7 @@ internal sealed class ClientConnection : IDisposable
             NetworkMessageTypes.ResizeSpatialBlock or
             NetworkMessageTypes.RemoveSpatialBlocks or
             NetworkMessageTypes.TransformSpatialBlocks or
+            NetworkMessageTypes.ReplaceBlockTypes or
             NetworkMessageTypes.UndoBuilderEdit or
             NetworkMessageTypes.RedoBuilderEdit or
             NetworkMessageTypes.BlueprintImportBegin or

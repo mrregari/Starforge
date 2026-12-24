@@ -37,7 +37,8 @@
       "classes": [
         "BoundedLineReaderTests",
         "MultiplayerNetworkIntegrationTests",
-        "RemoteShipGeometrySynchronizerTests"
+        "RemoteShipGeometrySynchronizerTests",
+        "BlockReplacementProtocolTests"
       ]
     },
     {
@@ -98,7 +99,8 @@
       "classes": [
         "SpatialBlockPlacementBuilderTests",
         "SpatialBlockMirrorBuilderTests",
-        "BlockSelectionFilterTests"
+        "BlockSelectionFilterTests",
+        "BlockStructureReplacementTests"
       ]
     },
     {

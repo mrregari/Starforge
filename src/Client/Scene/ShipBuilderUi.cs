@@ -266,6 +266,12 @@ public static class ShipBuilderUi
                     scene.SelectMatchingBlocks(BlockSelectionFilterKind.Shape);
                 if (ImGui.Button("ADD SAME SHAPE##selection-filter-add"u8))
                     scene.SelectMatchingBlocks(BlockSelectionFilterKind.Shape, additive: true);
+
+                ImGui.Separator();
+                ImGui.Text($"REPLACEMENT TYPE  {scene.SelectedBlock.Name}");
+                if (scene.SelectedBlock.Buildable
+                    && ImGui.Button("REPLACE SELECTED BLOCKS##builder-replace"u8))
+                    scene.ReplaceSelectedBlockTypes();
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");

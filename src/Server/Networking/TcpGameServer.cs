@@ -939,6 +939,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.ReplaceBlockTypes)
+                {
+                    ClientReplaceBlockTypesCommand? replacement =
+                        JsonSerializer.Deserialize<ClientReplaceBlockTypesCommand>(line, JsonOptions);
+                    if (replacement is null)
+                        break;
+
+                    await ProcessReplaceBlockTypesCommandAsync(connection, replacement, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.MoveBlocks)
                 {
                     ClientBlockMoveCommand? move = JsonSerializer.Deserialize<ClientBlockMoveCommand>(line, JsonOptions);
@@ -2308,6 +2319,49 @@ public sealed class TcpGameServer(
         await sender.SendAsync(result, cancellationToken);
 
         // Реплицируем пакетную операцию только владельцу его личной песочницы.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessReplaceBlockTypesCommandAsync(
+        ClientConnection sender,
+        ClientReplaceBlockTypesCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Замена доступна только в личном строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode
+                && command.IsValid
+                && command.LegacyCells is not null
+                && command.SpatialInstanceIds is not null)
+            {
+                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
+                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+                    command.SpatialInstanceIds,
+                    command.ReplacementBlockId,
+                    out message);
+            }
+            else if (!command.IsValid)
+            {
+                message = "Запрос замены содержит некорректное выделение или тип блока.";
+            }
+        }
+
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        // Реплицируем результат замены только владельцу приватной строительной комнаты.
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
