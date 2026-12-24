@@ -420,7 +420,7 @@ public static class ShipBuilderUi
                     scene.ApplyBlueprintPreview();
                 }
 
-                if (ImGui.Button("CANCEL PREVIEW##blueprint-cancel"))
+                if (!busy && ImGui.Button("CANCEL PREVIEW##blueprint-cancel"))
                     scene.CancelBlueprintPreview();
             }
 
