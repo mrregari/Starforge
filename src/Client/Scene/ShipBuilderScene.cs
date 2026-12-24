@@ -141,7 +141,6 @@ public sealed class ShipBuilderScene
     private float _spatialMoveSnap = 0.25f;
     private bool _spatialMoveGizmoDragging;
     private bool _spatialScaleGizmoDragging;
-    private BlockRotationAxis _spatialScaleGizmoAxis;
     private SpatialBlockFace _spatialScaleGizmoFace = SpatialBlockFace.PositiveX;
     private SpatialBlockFace _spatialResizeFace = SpatialBlockFace.PositiveX;
     private float _spatialScaleStep = 0.25f;
@@ -2828,7 +2827,7 @@ public sealed class ShipBuilderScene
 
         void AddAxis(BlockRotationAxis axis, Vector4 baseColor)
         {
-            foreach (int sign in new[] { -1, 1 })
+            for (int sign = -1; sign <= 1; sign += 2)
             {
                 SpatialBlockFace face = ToSpatialBlockFace(axis, sign);
                 Vector4 color = _spatialScaleGizmoDragging && _spatialScaleGizmoFace == face
@@ -3033,7 +3032,6 @@ public sealed class ShipBuilderScene
         float hitRadius = Math.Max(0.08f, length * 0.055f);
         Vector3 halfSize = anchor.Geometry.Dimensions.Value * 0.5f;
         bool found = false;
-        BlockRotationAxis selectedAxis = BlockRotationAxis.X;
         SpatialBlockFace selectedFace = SpatialBlockFace.PositiveX;
         Vector3 selectedDirection = Vector3.UnitX;
         Vector3 selectedPivot = anchor.Geometry.Center;
@@ -3055,7 +3053,6 @@ public sealed class ShipBuilderScene
 
             found = true;
             nearestDistance = distance;
-            selectedAxis = axis;
             selectedFace = ToSpatialBlockFace(axis, sign);
             selectedDirection = direction;
             selectedPivot = facePivot;
@@ -3072,7 +3069,6 @@ public sealed class ShipBuilderScene
             rayOrigin, rayDirection, selectedPivot, planeNormal, out Vector3 startPoint, out _))
             return false;
 
-        _spatialScaleGizmoAxis = selectedAxis;
         _spatialScaleGizmoFace = selectedFace;
         _spatialResizeFace = selectedFace;
         _spatialScaleGizmoDirection = selectedDirection;
