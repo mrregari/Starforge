@@ -155,6 +155,36 @@ public sealed class ShipBlueprintServiceTests
     }
 
     [Fact]
+    public void RestoreRetriesBlocksThatAppearBeforeTheirBridgeInTheDocument()
+    {
+        static ShipBlueprintBlock Entry(float x) =>
+            new(
+                "hull",
+                x + 0.5f, 0.5f, 0f,
+                1f, 1f, 1f,
+                0f, 0f, 0f, 1f);
+
+        // File order is deliberately far -> bridge -> core neighbor.
+        var document = new ShipBlueprintDocument(
+            ShipBlueprintService.CurrentFormatVersion,
+            "Out Of Order",
+            DateTimeOffset.UtcNow,
+            7, 7, 7,
+            "core",
+            [Entry(3f), Entry(2f), Entry(1f)]);
+
+        BlockStructure restored = ShipBlueprintService.Restore(document, CreateRegistry());
+
+        Assert.Equal(4, restored.Stats.BlockCount);
+        Assert.Equal(0, restored.Stats.DisconnectedCount);
+        Assert.Equal(3, restored.EnumerateSpatialBlocks()
+            .Count(block => block.InstanceId != restored.CoreSpatialInstanceId));
+        Assert.Contains(restored.EnumerateSpatialBlocks(), block =>
+            block.InstanceId != restored.CoreSpatialInstanceId
+            && Vector3.Distance(block.Geometry.Center, new Vector3(3.5f, 0.5f, 0f)) < 1e-4f);
+    }
+
+    [Fact]
     public void RestoreRejectsUnknownPrototypeAndUnsupportedFormatVersion()
     {
         BlockRegistry registry = CreateRegistry();
