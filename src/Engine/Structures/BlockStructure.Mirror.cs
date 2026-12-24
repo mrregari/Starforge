@@ -72,11 +72,24 @@ public partial class BlockStructure
                 return false;
             }
 
-            if (_legacyCellBySpatialId.TryGetValue(instanceId, out int legacyIndex)
-                && _adaptiveBlocks.ContainsKey(legacyIndex))
+            if (_legacyCellBySpatialId.TryGetValue(instanceId, out int legacyIndex))
             {
-                message = "Зеркальное копирование отклонено: adaptive-voxel damage tree нельзя безопасно продублировать.";
-                return false;
+                if (_adaptiveBlocks.ContainsKey(legacyIndex))
+                {
+                    message = "Зеркальное копирование отклонено: adaptive-voxel damage tree нельзя безопасно продублировать.";
+                    return false;
+                }
+
+                if (_blockParameters.TryGetValue(legacyIndex, out ParameterSet? parameters)
+                    && parameters.Names.Any(name =>
+                        name != RotationXParameter
+                        && name != RotationYParameter
+                        && name != RotationZParameter
+                        && name != RotationWParameter))
+                {
+                    message = "Зеркальное копирование отклонено: выбранный legacy-блок содержит prototype-параметры, которые нельзя перенести в spatial-копию.";
+                    return false;
+                }
             }
 
             BlockShapeKind sourceShape = source.ShapeOverride ?? definition.Shape;
