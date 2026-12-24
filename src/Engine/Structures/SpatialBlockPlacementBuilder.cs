@@ -3,12 +3,37 @@ using Engine.World;
 
 namespace Engine.Structures;
 
+/// <summary>Режим привязки нового spatial-блока к опорной поверхности.</summary>
+public enum SpatialBlockSnapMode
+{
+    /// <summary>Точное размещение в точке попадания курсора.</summary>
+    Off,
+    /// <summary>Локальная сетка с началом в центре опорного блока.</summary>
+    Local
+}
+
+/// <summary>Настройки сетки размещения. Визуализация сетки хранится отдельно от геометрии.</summary>
+public readonly record struct SpatialBlockPlacementSettings(SpatialBlockSnapMode SnapMode, float GridSize)
+{
+    public const float MinimumGridSize = 0.001f;
+    public const float MaximumGridSize = 1000f;
+
+    public bool IsValid =>
+        Enum.IsDefined(SnapMode)
+        && float.IsFinite(GridSize)
+        && GridSize >= MinimumGridSize
+        && GridSize <= MaximumGridSize;
+}
+
 /// <summary>Строит геометрию нового блока, прилегающего к выбранной грани существующего блока.</summary>
 public static class SpatialBlockPlacementBuilder
 {
+    private const float ContactEpsilon = 1e-4f;
+    private const float HitPointTolerance = 1e-3f;
+
     /// <summary>
-    /// Размещает новый блок без construction-grid: опорная грань остаётся общей,
-    /// а центр на плоскости грани привязывается к ближайшему месту с шагом размера нового блока.
+    /// Размещает новый блок на выбранной грани. Off использует точку попадания без округления;
+    /// Local округляет касательные координаты относительно центра опорного блока.
     /// Ориентация нового блока наследуется от опорного экземпляра.
     /// </summary>
     public static bool TryCreateOnFace(
@@ -17,12 +42,14 @@ public static class SpatialBlockPlacementBuilder
         Vector3 hitPoint,
         Vector3 outwardNormal,
         BlockDimensions dimensions,
+        SpatialBlockPlacementSettings settings,
         out SpatialBlockPlacement placement)
     {
         placement = default;
         if (blockId == 0
             || !targetGeometry.IsValid
             || !dimensions.IsValid
+            || !settings.IsValid
             || !IsFinite(hitPoint)
             || !IsFinite(outwardNormal))
             return false;
@@ -53,39 +80,47 @@ public static class SpatialBlockPlacementBuilder
         Vector3 placementHalf = dimensions.Value * 0.5f;
         Vector3 localCenter = Vector3.Zero;
 
+        // Курсор должен указывать именно на выбранную грань опорного блока.
+        if (MathF.Abs(
+            GetComponent(localHit, normalAxis)
+            - normalSign * GetComponent(targetHalf, normalAxis)) > HitPointTolerance * 4f)
+            return false;
+
+        // Точка прицеливания должна лежать внутри прямоугольника опорной грани.
+        // Новый блок может выступать за её края, но должен иметь ненулевую площадь контакта.
+        for (int axis = 0; axis < 3; axis++)
+        {
+            if (axis == normalAxis)
+                continue;
+
+            if (MathF.Abs(GetComponent(localHit, axis))
+                > GetComponent(targetHalf, axis) + HitPointTolerance)
+                return false;
+        }
+
         // Новый блок касается опорной грани без зазора и без пересечения.
         SetComponent(
             ref localCenter,
             normalAxis,
             normalSign * (GetComponent(targetHalf, normalAxis) + GetComponent(placementHalf, normalAxis)));
 
-        // На плоскости опоры размещаем блоки рядами, размер к размеру.
-        // Это убирает произвольный сдвиг мышью и даёт повторяемые габариты/стыки без мировой сетки.
+        // Касательные координаты задаются выбранным режимом; размер нового блока на шаг сетки не влияет.
         for (int axis = 0; axis < 3; axis++)
         {
             if (axis == normalAxis)
                 continue;
 
-            float targetExtent = GetComponent(targetHalf, axis);
-            float step = GetComponent(dimensions.Value, axis);
-            float span = targetExtent * 2f;
-            int slotCount = (int)MathF.Floor(span / step + 1e-5f);
-            float snappedCenter = 0f;
-
-            if (slotCount > 0)
+            float coordinate = GetComponent(localHit, axis);
+            if (settings.SnapMode == SpatialBlockSnapMode.Local)
             {
-                // Если размер не делит грань целиком, остаток распределяется по краям.
-                // Слоты остаются одинаковыми и никогда не начинают пересекаться из-за Clamp.
-                float occupiedSpan = slotCount * step;
-                float firstCenter = -occupiedSpan * 0.5f + step * 0.5f;
-                float slot = MathF.Round(
-                    (GetComponent(localHit, axis) - firstCenter) / step,
-                    MidpointRounding.AwayFromZero);
-                slot = Math.Clamp(slot, 0f, slotCount - 1f);
-                snappedCenter = firstCenter + slot * step;
+                coordinate = SnapLocalCoordinate(
+                    coordinate,
+                    GetComponent(targetHalf, axis),
+                    GetComponent(placementHalf, axis),
+                    settings.GridSize);
             }
 
-            SetComponent(ref localCenter, axis, snappedCenter);
+            SetComponent(ref localCenter, axis, coordinate);
         }
 
         Vector3 center = targetGeometry.Center
@@ -96,6 +131,19 @@ public static class SpatialBlockPlacementBuilder
         var geometry = new BlockInstanceGeometry(center, dimensions, targetGeometry.Orientation);
         placement = new SpatialBlockPlacement(blockId, geometry);
         return true;
+    }
+
+    private static float SnapLocalCoordinate(float coordinate, float supportHalfExtent, float placementHalfExtent, float gridSize)
+    {
+        // Не позволяем округлению увести блок за грань опоры так, чтобы он потерял контакт.
+        float maximumCenterOffset = supportHalfExtent + placementHalfExtent - ContactEpsilon;
+        if (maximumCenterOffset <= 0f)
+            return 0f;
+
+        float maximumGridIndex = MathF.Floor(maximumCenterOffset / gridSize);
+        float snappedGridIndex = MathF.Round(coordinate / gridSize, MidpointRounding.AwayFromZero);
+        snappedGridIndex = Math.Clamp(snappedGridIndex, -maximumGridIndex, maximumGridIndex);
+        return snappedGridIndex * gridSize;
     }
 
     private static float GetComponent(Vector3 value, int axis) => axis switch
@@ -116,7 +164,5 @@ public static class SpatialBlockPlacementBuilder
     }
 
     private static bool IsFinite(Vector3 value) =>
-        float.IsFinite(value.X)
-        && float.IsFinite(value.Y)
-        && float.IsFinite(value.Z);
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 }

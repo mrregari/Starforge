@@ -138,6 +138,22 @@ public static class ShipBuilderUi
 
             ImGui.Text("GRIDLESS BLOCK GEOMETRY"u8);
             ImGui.Text("PLACE ON SUPPORT FACE  |  NO FIXED CELL GRID"u8);
+            if (scene.SpatialPlacementSnapMode == SpatialBlockSnapMode.Off)
+            {
+                if (ImGui.Button("SNAP MODE: OFF -> LOCAL"u8))
+                    scene.SetSpatialPlacementSnapMode(SpatialBlockSnapMode.Local);
+            }
+            else
+            {
+                if (ImGui.Button("SNAP MODE: LOCAL -> OFF"u8))
+                    scene.SetSpatialPlacementSnapMode(SpatialBlockSnapMode.Off);
+            }
+            float placementGridSize = scene.SpatialPlacementGridSize;
+            if (ImGui.InputFloat("GRID SIZE (m)"u8, ref placementGridSize))
+                scene.TrySetSpatialPlacementGridSize(placementGridSize);
+            bool placementGridVisible = scene.SpatialPlacementGridVisible;
+            if (ImGui.Checkbox("SHOW PLACEMENT GRID"u8, ref placementGridVisible))
+                scene.SetSpatialPlacementGridVisible(placementGridVisible);
             bool matchSupportSize = scene.MatchSupportSize;
             if (ImGui.Checkbox("MATCH SUPPORT SIZE"u8, ref matchSupportSize))
                 scene.SetMatchSupportSize(matchSupportSize);
