@@ -1,9 +1,9 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 24 декабря 2026.  
-**Актуальный master:** `ffe764cd515a906e5abd0f07cb38917e934a8941` (24 декабря 2026). В master слиты PR #182–#196 и цепочка чертежей #201–#204. PR #194 завершил пять режимов snap и per-instance ShapeOverride; PR #195 добавил парное ship-local Mirror Placement (protocol v36/snapshot v10); PR #196 — фильтрованное выделение по PrototypeId/convex-форме. Все три PR прошли 30/30 групп тестов и Demo Client/Game/Server Release Linux/Windows.
+**Актуальный master:** `fe3c0d3920ce0463d69874cd2beb5aa17fb7b76f` (24 декабря 2026). В master слиты PR #182–#197 и цепочка чертежей #201–#204. PR #194 завершил пять режимов snap и per-instance ShapeOverride; PR #195 добавил парное Mirror Placement новых блоков (protocol v36/snapshot v10); PR #196 — фильтрованное выделение по PrototypeId/convex-форме; PR #197 — атомарную массовую замену типа с сохранением состояния, Undo/Redo и приватной серверной репликацией. PR #194–#197 прошли 30/30 групп тестов и Demo Client/Game/Server Release Linux/Windows.
 
-**Текущая очередь Builder:** PR #197 переносит на master атомарную массовую замену типа блоков в смешанном legacy/spatial выделении; геометрия, ориентация, InstanceId, ShapeOverride и доля здоровья сохраняются, есть Undo/Redo и серверное сохранение. Adaptive-voxel damage trees пока отклоняются без потери данных. PR ожидает CI и merge. Далее — PR #198 (mirror выделенных групп) и #200 (clipboard mirror); PR #199 закрыт без слияния. Требуется ручная Vulkan/ImGui-проверка.
+**Текущая очередь Builder:** PR #198 переносит на master серверно-авторитетное зеркалирование выбранных mixed legacy/spatial-групп через произвольную ship-local плоскость. Изменённые legacy-блоки продвигаются в spatial с сохранением InstanceId; невыделенные OBB остаются на месте; операция приватна, сохраняется и поддерживает Undo/Redo. Mirror Placement новых блоков использует ту же произвольную нормаль и offset. PR ожидает CI и merge. Далее — PR #200 (clipboard mirror); PR #199 закрыт без слияния. Требуется ручная Vulkan/ImGui-проверка.
 
 **Чертежи:** PR #201–#204 слиты в master. Доступны portable JSON v1 на стабильных PrototypeId, безопасная локальная GUID-библиотека, Builder UI с cyan 3D preview и двухфазный серверно-авторитетный импорт в сетевую личную верфь. Сетевой Apply требует серверного одноразового token и неизменившейся Revision; сервер сам восстанавливает структуру, сохраняет её и отправляет полный WorldSnapshot. Не сохраняются в v1 текущий урон/adaptive voxel trees/runtime-параметры/ownership и per-instance shape overrides. Rename/export, выбор пользовательского каталога и расширение формата остаются открытыми задачами. Ручная Vulkan/двухклиентская проверка ещё не выполнена.
 
@@ -240,16 +240,16 @@ Starforge — многопользовательская космическая 
 - Клиентский ghost placement и серверное подтверждение/откат.
 - Чертежи: создание, сохранение, загрузка, валидация и версионирование.
 - Сохранение устойчивых PrototypeId блоков, а не временных числовых ID из реестра.
-- Парное зеркальное размещение новых блоков по локальной плоскости корабля слито (PR #195); зеркалирование уже выделенных групп и произвольная плоскость остаются отдельными задачами.
+- Парное зеркальное размещение новых блоков слито (PR #195); произвольная ship-local плоскость и зеркалирование выбранных mixed legacy/spatial-групп реализуются вместе в PR #198.
 - Массовое выделение по стабильному PrototypeId и фактической convex-форме реализовано (PR #196).
-- Атомарная массовая замена типа в смешанном legacy/spatial выделении — PR #197 в работе; adaptive-voxel блоки пока явно отклоняются.
+- Атомарная массовая замена типа в смешанном legacy/spatial выделении реализована (PR #197); adaptive-voxel блоки пока явно отклоняются, чтобы сохранить damage tree.
 - Копирование и инструменты группового редактирования.
 - Публикация Builder -> Gameplay должна переносить валидированную конструкцию; дальнейшая поддержка повреждённого/ремонтируемого состояния должна быть определена отдельно.
 - Ручное subdivision, merge/coalesce и ремонт фрагментов — отдельные инструменты после базового редактора.
 
 **Правило:** личная строительная комната остаётся изолированной. Совместное редактирование опубликованных кораблей, если оно появится, будет отдельной серверной системой прав и репликации.
 
-**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, gridless spatial Builder, face-aligned placement, пять режимов snap, Match Support Size/Shape, per-instance convex shape, Move/Rotate/Size Gizmo, парное Mirror Placement новых блоков и фильтрованное выделение по PrototypeId/convex-форме реализованы (PR #101–#102, #113, #194–#196). Portable/local/network blueprint workflows находятся в master (PR #201–#204). Атомарная массовая замена типа блоков реализуется в PR #197. Следующие инструменты: mirror выделенных групп, clipboard mirror, rename/export blueprint и ручной Vulkan/двухклиентский smoke test; adaptive fracture отложен.
+**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, gridless spatial Builder, face-aligned placement, пять режимов snap, Match Support Size/Shape, per-instance convex shape, Move/Rotate/Size Gizmo, парное Mirror Placement новых блоков, фильтрованное выделение и атомарная массовая замена типа реализованы (PR #101–#102, #113, #194–#197). Portable/local/network blueprint workflows находятся в master (PR #201–#204). Зеркалирование выбранных групп по произвольной плоскости реализуется в PR #198. Следующие инструменты: clipboard mirror, rename/export blueprint и ручной Vulkan/двухклиентский smoke test; adaptive fracture отложен.
 
 ## Этап VI (отложен). Возможные персонажи и экипаж — открытое дизайнерское решение
 
@@ -639,8 +639,9 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 23. [x] Чертежи/шаблоны: portable JSON v1, безопасная локальная GUID-библиотека, Builder UI с cyan-preview и server-authoritative multiplayer import (PR #201–#204, protocol v35). Остались rename/export, выбор каталога, расширение metadata и ручная Vulkan/двухклиентская проверка.
 24. [x] Mirror Placement: атомарное парное размещение новых spatial-блоков, ship-local X/Y/Z и зеркальные Wedge/CornerWedge — PR #195 слит; ручная Vulkan-проверка остаётся.
 25. [x] Фильтрованное выделение по PrototypeId и фактической convex-форме для legacy/spatial блоков с additive selection и ограничением 256 — PR #196 слит; ручная Vulkan-проверка остаётся.
-26. [ ] Атомарная массовая замена типа в смешанном legacy/spatial выделении с сохранением геометрии, ориентации, InstanceId, ShapeOverride и integrity ratio; Undo/Redo, серверная валидация, приватная репликация — PR #197, ожидает CI/merge и ручную Vulkan-проверку. Adaptive-voxel повреждённые блоки отклоняются до отдельной миграции.
-27. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
+26. [x] Атомарная массовая замена типа в смешанном legacy/spatial выделении с сохранением геометрии, ориентации, InstanceId, ShapeOverride и integrity ratio; Undo/Redo, серверная валидация и приватная репликация — PR #197 слит. Adaptive-voxel повреждённые блоки отклоняются до отдельной миграции.
+27. [ ] Зеркалирование выбранных mixed legacy/spatial-групп по произвольной ship-local плоскости, promotion legacy с тем же InstanceId, проверка convex-контактов, приватная серверная репликация и Undo/Redo — PR #198, ожидает CI/merge и ручную Vulkan-проверку.
+28. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
 

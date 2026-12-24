@@ -950,6 +950,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.MirrorBlocks)
+                {
+                    ClientBlockMirrorCommand? mirror =
+                        JsonSerializer.Deserialize<ClientBlockMirrorCommand>(line, JsonOptions);
+                    if (mirror is null)
+                        break;
+
+                    await ProcessMirrorBlocksCommandAsync(connection, mirror, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.MoveBlocks)
                 {
                     ClientBlockMoveCommand? move = JsonSerializer.Deserialize<ClientBlockMoveCommand>(line, JsonOptions);
@@ -2362,6 +2373,47 @@ public sealed class TcpGameServer(
             sender.Revision), cancellationToken);
 
         // Реплицируем результат замены только владельцу приватной строительной комнаты.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
+    private async Task ProcessMirrorBlocksCommandAsync(
+        ClientConnection sender,
+        ClientBlockMirrorCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Зеркалирование доступно только в личном строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode && command.IsValid)
+            {
+                accepted = sender.BuilderWorld.TryMirrorBlocks(
+                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+                    command.SpatialInstanceIds!,
+                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
+                    command.PlaneOffset,
+                    out message);
+            }
+            else if (!command.IsValid)
+            {
+                message = "Запрос зеркалирования содержит некорректное выделение или плоскость.";
+            }
+        }
+
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        // Приватное преобразование реплицируется только владельцу Builder-комнаты.
         if (accepted)
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }

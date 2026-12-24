@@ -155,6 +155,7 @@ public sealed class ShipBuilderScene
     private bool _matchShape;
     private bool _spatialMirrorEnabled;
     private BlockRotationAxis _spatialMirrorAxis = BlockRotationAxis.X;
+    private Vector3 _spatialMirrorPlaneNormal = Vector3.UnitX;
     private float _spatialMirrorPlaneCoordinate;
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
@@ -206,6 +207,7 @@ public sealed class ShipBuilderScene
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
     private readonly HashSet<long> _pendingBuilderHistory = [];
     private readonly HashSet<long> _pendingBlockReplacements = [];
+    private readonly HashSet<long> _pendingBlockMirrors = [];
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
@@ -885,7 +887,9 @@ public sealed class ShipBuilderScene
     public bool MatchShape => _matchShape;
     public bool SpatialMirrorEnabled => _spatialMirrorEnabled;
     public BlockRotationAxis SpatialMirrorAxis => _spatialMirrorAxis;
+    public Vector3 SpatialMirrorPlaneNormal => _spatialMirrorPlaneNormal;
     public float SpatialMirrorPlaneCoordinate => _spatialMirrorPlaneCoordinate;
+    public float SpatialMirrorPlaneOffset => _spatialMirrorPlaneCoordinate;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
     public float SpatialPlacementGridSize => _spatialPlacementGridSize;
@@ -1098,9 +1102,37 @@ public sealed class ShipBuilderScene
     /// <summary>Выбирает локальную ось плоскости зеркалирования.</summary>
     public void SetSpatialMirrorAxis(BlockRotationAxis axis)
     {
-        if (Mode == ClientGameMode.Builder && Enum.IsDefined(axis))
-            _spatialMirrorAxis = axis;
+        if (Mode != ClientGameMode.Builder || !Enum.IsDefined(axis))
+            return;
+
+        _spatialMirrorAxis = axis;
+        _spatialMirrorPlaneNormal = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.UnitX
+        };
     }
+
+    /// <summary>Задаёт нормаль произвольной плоскости в ship-local координатах.</summary>
+    public bool TrySetSpatialMirrorPlaneNormal(Vector3 normal)
+    {
+        float lengthSquared = normal.LengthSquared();
+        if (!float.IsFinite(normal.X)
+            || !float.IsFinite(normal.Y)
+            || !float.IsFinite(normal.Z)
+            || !float.IsFinite(lengthSquared)
+            || lengthSquared < 1e-12f)
+            return false;
+
+        _spatialMirrorPlaneNormal = Vector3.Normalize(normal);
+        return true;
+    }
+
+    /// <summary>Задаёт signed offset в уравнении dot(point, normal) = offset.</summary>
+    public bool TrySetSpatialMirrorPlaneOffset(float value) =>
+        TrySetSpatialMirrorPlaneCoordinate(value);
 
     /// <summary>Задаёт координату плоскости зеркалирования в метрах относительно корабля.</summary>
     public bool TrySetSpatialMirrorPlaneCoordinate(float value)
@@ -1805,6 +1837,13 @@ public sealed class ShipBuilderScene
                 }
 
                 if (_pendingBlockReplacements.Remove(message.RequestId))
+                {
+                    Console.WriteLine(message.Message);
+                    if (message.Accepted)
+                        ClearSelection();
+                }
+
+                if (_pendingBlockMirrors.Remove(message.RequestId))
                 {
                     Console.WriteLine(message.Message);
                     if (message.Accepted)
@@ -2795,6 +2834,67 @@ public sealed class ShipBuilderScene
         }
 
         if (!Ship.TryReplaceBlockTypes(legacyCells, spatialIds, SelectedBlock.Id, out string message))
+        {
+            Console.WriteLine(message);
+            return false;
+        }
+
+        ClearSelection();
+        PrintStats();
+        Console.WriteLine(message);
+        return true;
+    }
+
+    /// <summary>Отражает текущее смешанное выделение относительно выбранной ship-local плоскости.</summary>
+    public bool MirrorSelectedBlocks()
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            Console.WriteLine("Зеркалирование доступно только в личной верфи.");
+            return false;
+        }
+
+        var legacyCells = _selectedBlocks
+            .OrderBy(cell => cell.Z)
+            .ThenBy(cell => cell.Y)
+            .ThenBy(cell => cell.X)
+            .ToArray();
+        long[] spatialIds = _selectedSpatialBlocks.Order().ToArray();
+        int selectedCount = legacyCells.Length + spatialIds.Length;
+        if (selectedCount is < 1 or > BlockStructure.MaximumBatchPlacementCount)
+        {
+            Console.WriteLine("Выбери от 1 до 256 блоков перед зеркалированием.");
+            return false;
+        }
+
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendMirrorBlocks(
+                legacyCells,
+                spatialIds,
+                _spatialMirrorPlaneNormal,
+                _spatialMirrorPlaneCoordinate,
+                out long requestId))
+            {
+                Console.WriteLine("Не удалось отправить запрос зеркалирования выбранной группы.");
+                return false;
+            }
+
+            _pendingBlockMirrors.Add(requestId);
+            Console.WriteLine(
+                $"Отправлено зеркалирование {selectedCount} блок(ов): n = "
+                + $"({_spatialMirrorPlaneNormal.X:0.###}, {_spatialMirrorPlaneNormal.Y:0.###}, "
+                + $"{_spatialMirrorPlaneNormal.Z:0.###}), offset = {_spatialMirrorPlaneCoordinate:0.###} м; "
+                + "ожидается подтверждение сервера.");
+            return true;
+        }
+
+        if (!Ship.TryMirrorBlocks(
+            legacyCells,
+            spatialIds,
+            _spatialMirrorPlaneNormal,
+            _spatialMirrorPlaneCoordinate,
+            out string message))
         {
             Console.WriteLine(message);
             return false;
@@ -5295,7 +5395,7 @@ public sealed class ShipBuilderScene
 
         BlockShapeKind sourceShape = original.ShapeOverride ?? SelectedBlock.Shape;
         if (!SpatialBlockMirrorBuilder.TryCreateMirror(
-            original, sourceShape, _spatialMirrorAxis, _spatialMirrorPlaneCoordinate,
+            original, sourceShape, _spatialMirrorPlaneNormal, _spatialMirrorPlaneCoordinate,
             out SpatialBlockPlacement mirrored))
             return false;
 

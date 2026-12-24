@@ -348,6 +348,46 @@ public sealed class TcpGameClient : IDisposable
         return true;
     }
 
+    /// <summary>Отправляет серверу зеркало смешанной legacy/OBB-группы в ship-local плоскости.</summary>
+    public bool SendMirrorBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds,
+        Vector3 planeNormal,
+        float planeOffset,
+        out long requestId)
+    {
+        requestId = 0;
+        float normalLengthSquared = planeNormal.LengthSquared();
+        if (_shutdown.IsCancellationRequested
+            || legacyCells is null
+            || spatialInstanceIds is null
+            || legacyCells.Count + spatialInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount
+            || !float.IsFinite(planeNormal.X)
+            || !float.IsFinite(planeNormal.Y)
+            || !float.IsFinite(planeNormal.Z)
+            || !float.IsFinite(normalLengthSquared)
+            || normalLengthSquared < 1e-12f
+            || !float.IsFinite(planeOffset)
+            || MathF.Abs(planeOffset) > 1_000_000f)
+            return false;
+
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientBlockMirrorCommand(
+            NetworkMessageTypes.MirrorBlocks,
+            candidateRequestId,
+            legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
+            spatialInstanceIds.ToArray(),
+            planeNormal.X,
+            planeNormal.Y,
+            planeNormal.Z,
+            planeOffset);
+        if (!command.IsValid || !_outgoing.Writer.TryWrite(command))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
+    }
+
     /// <summary>Запрашивает атомарный перенос группы и возвращает ID запроса для локальной синхронизации.</summary>
     public bool SendMoveBlocks(
         IReadOnlyList<(int X, int Y, int Z)> sources,

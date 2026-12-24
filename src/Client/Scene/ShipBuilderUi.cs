@@ -180,16 +180,26 @@ public static class ShipBuilderUi
                 scene.SetSpatialMirrorEnabled(mirrorEnabled);
             if (scene.SpatialMirrorEnabled)
             {
-                ImGui.Text($"PLANE AXIS: {scene.SpatialMirrorAxis} (SHIP LOCAL)");
-                if (ImGui.Button("MIRROR X##builder-mirror-x"u8))
+                ImGui.Text("PLANE NORMAL (SHIP LOCAL)"u8);
+                if (ImGui.Button("NORMAL X##builder-mirror-x"u8))
                     scene.SetSpatialMirrorAxis(BlockRotationAxis.X);
-                if (ImGui.Button("MIRROR Y##builder-mirror-y"u8))
+                if (ImGui.Button("NORMAL Y##builder-mirror-y"u8))
                     scene.SetSpatialMirrorAxis(BlockRotationAxis.Y);
-                if (ImGui.Button("MIRROR Z##builder-mirror-z"u8))
+                if (ImGui.Button("NORMAL Z##builder-mirror-z"u8))
                     scene.SetSpatialMirrorAxis(BlockRotationAxis.Z);
-                float mirrorCoordinate = scene.SpatialMirrorPlaneCoordinate;
-                if (ImGui.InputFloat("PLANE COORDINATE (m)"u8, ref mirrorCoordinate))
-                    scene.TrySetSpatialMirrorPlaneCoordinate(mirrorCoordinate);
+                Vector3 mirrorNormal = scene.SpatialMirrorPlaneNormal;
+                float normalX = mirrorNormal.X;
+                float normalY = mirrorNormal.Y;
+                float normalZ = mirrorNormal.Z;
+                bool normalChanged = false;
+                normalChanged |= ImGui.InputFloat("NORMAL X##builder-mirror-normal-x"u8, ref normalX);
+                normalChanged |= ImGui.InputFloat("NORMAL Y##builder-mirror-normal-y"u8, ref normalY);
+                normalChanged |= ImGui.InputFloat("NORMAL Z##builder-mirror-normal-z"u8, ref normalZ);
+                if (normalChanged)
+                    scene.TrySetSpatialMirrorPlaneNormal(new Vector3(normalX, normalY, normalZ));
+                float mirrorOffset = scene.SpatialMirrorPlaneOffset;
+                if (ImGui.InputFloat("PLANE OFFSET (m)"u8, ref mirrorOffset))
+                    scene.TrySetSpatialMirrorPlaneOffset(mirrorOffset);
                 ImGui.Text("BOTH BLOCKS PREVIEW AND COMMIT TOGETHER"u8);
             }
 
@@ -272,6 +282,21 @@ public static class ShipBuilderUi
                 if (scene.SelectedBlock.Buildable
                     && ImGui.Button("REPLACE SELECTED BLOCKS##builder-replace"u8))
                     scene.ReplaceSelectedBlockTypes();
+
+                ImGui.Separator();
+                ImGui.Text("MIRROR SELECTED GROUP"u8);
+                Vector3 selectedMirrorNormal = scene.SpatialMirrorPlaneNormal;
+                float selectedNormalX = selectedMirrorNormal.X;
+                float selectedNormalY = selectedMirrorNormal.Y;
+                float selectedNormalZ = selectedMirrorNormal.Z;
+                bool selectedNormalChanged = ImGui.InputFloat("PLANE NORMAL X##selected-mirror"u8, ref selectedNormalX);
+                selectedNormalChanged |= ImGui.InputFloat("PLANE NORMAL Y##selected-mirror"u8, ref selectedNormalY);
+                selectedNormalChanged |= ImGui.InputFloat("PLANE NORMAL Z##selected-mirror"u8, ref selectedNormalZ);
+                if (selectedNormalChanged)
+                    scene.TrySetSpatialMirrorPlaneNormal(new Vector3(selectedNormalX, selectedNormalY, selectedNormalZ));
+                ImGui.Text("Plane equation: dot(point, normal) = offset"u8);
+                if (ImGui.Button("MIRROR SELECTED GROUP##builder-group-mirror"u8))
+                    scene.MirrorSelectedBlocks();
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
