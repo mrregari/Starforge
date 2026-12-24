@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Numerics;
 using System.Net.Sockets;
 using System.Text;
@@ -39,6 +40,14 @@ internal sealed class ClientConnection : IDisposable
     private readonly TokenBucket _chatBudget = new(1.5d, 5d);
     private ShipControlState? _pendingShipInput;
     private long _lastShipInputSequence;
+    private MemoryStream? _blueprintUploadBuffer;
+    private long _blueprintUploadRequestId;
+    private long _blueprintUploadExpectedRevision;
+    private int _blueprintUploadTotalBytes;
+    private int _blueprintUploadChunkCount;
+    private int _blueprintUploadNextChunkIndex;
+    private string? _blueprintUploadSha256;
+    private DateTimeOffset _blueprintUploadExpiresAtUtc;
     private int _disposed;
 
     public ClientConnection(
@@ -72,7 +81,8 @@ internal sealed class ClientConnection : IDisposable
     }
 
     public BlockStructure GameplayWorld { get; set; }
-    public BlockStructure BuilderWorld { get; }
+    public BlockStructure BuilderWorld { get; private set; }
+    public PendingBlueprintImport? BlueprintImportPreview { get; private set; }
     public bool IsBuilderMode { get; set; }
     public bool IsPublishingShip { get; set; }
     public BlockStructure World => IsBuilderMode ? BuilderWorld : GameplayWorld;
@@ -81,7 +91,7 @@ internal sealed class ClientConnection : IDisposable
     public long ControlledEntityId { get; }
     public Guid PlayerId { get; }
     public string DisplayName { get; }
-    public Block[] LastSentBlocks { get; }
+    public Block[] LastSentBlocks { get; private set; }
     public long Revision { get; set; }
     public long EntityRevision { get; set; }
     public Vector3 SuspendedLinearVelocity { get; set; }
@@ -127,13 +137,210 @@ internal sealed class ClientConnection : IDisposable
             NetworkMessageTypes.RemoveSpatialBlocks or
             NetworkMessageTypes.TransformSpatialBlocks or
             NetworkMessageTypes.UndoBuilderEdit or
-            NetworkMessageTypes.RedoBuilderEdit)
+            NetworkMessageTypes.RedoBuilderEdit or
+            NetworkMessageTypes.BlueprintImportBegin or
+            NetworkMessageTypes.BlueprintImportCommit or
+            NetworkMessageTypes.BlueprintImportCancel)
         {
             return _builderEditBudget.TryConsume();
         }
 
         return true;
     }
+
+    /// <summary>Заменяет личную конструкцию после серверной проверки. Сбрасывает базу WorldDelta под новые размеры.</summary>
+    public void ReplaceBuilderWorld(BlockStructure replacement)
+    {
+        ArgumentNullException.ThrowIfNull(replacement);
+        if (!ReferenceEquals(replacement.Registry, BuilderWorld.Registry))
+            throw new InvalidOperationException("Импортированный корабль использует другой BlockRegistry.");
+
+        BuilderWorld = replacement;
+        LastSentBlocks = new Block[replacement.Grid.BlockCount];
+    }
+
+    /// <summary>Начинает единственную ограниченную передачу blueprint для текущей сессии.</summary>
+    public bool TryBeginBlueprintUpload(ClientBlueprintImportBegin command, out string error)
+    {
+        error = "Передача чертежа доступна только в личной строительной комнате.";
+        if (!IsBuilderMode || !command.IsValid)
+            return false;
+        if (BlueprintImportPreview is not null)
+        {
+            error = "Сначала подтвердите или отмените уже проверенный чертёж.";
+            return false;
+        }
+        if (command.ExpectedRevision != Revision)
+        {
+            error = $"Верфь уже изменилась (revision {Revision}); обновите предпросмотр.";
+            return false;
+        }
+
+        ClearBlueprintUpload();
+        _blueprintUploadBuffer = new MemoryStream(command.TotalBytes);
+        _blueprintUploadRequestId = command.RequestId;
+        _blueprintUploadExpectedRevision = command.ExpectedRevision;
+        _blueprintUploadTotalBytes = command.TotalBytes;
+        _blueprintUploadChunkCount = command.ChunkCount;
+        _blueprintUploadSha256 = command.Sha256;
+        _blueprintUploadNextChunkIndex = 0;
+        _blueprintUploadExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(45);
+        error = string.Empty;
+        return true;
+    }
+
+    /// <summary>
+    /// Принимает строго следующий чанк. Завершённый payload возвращается только при точном совпадении длины.
+    /// </summary>
+    public bool TryAppendBlueprintChunk(
+        ClientBlueprintImportChunk command,
+        out byte[]? completedPayload,
+        out long expectedRevision,
+        out string expectedSha256,
+        out string error)
+    {
+        completedPayload = null;
+        expectedRevision = 0;
+        expectedSha256 = string.Empty;
+        error = "Неожиданный фрагмент передачи чертежа.";
+
+        if (!command.IsValid || _blueprintUploadBuffer is null
+            || command.RequestId != _blueprintUploadRequestId)
+        {
+            ClearBlueprintUpload();
+            return false;
+        }
+
+        if (DateTimeOffset.UtcNow > _blueprintUploadExpiresAtUtc)
+        {
+            ClearBlueprintUpload();
+            error = "Передача чертежа просрочена. Начните предпросмотр заново.";
+            return false;
+        }
+
+        if (command.Index != _blueprintUploadNextChunkIndex
+            || command.Index >= _blueprintUploadChunkCount
+            || command.Data is null
+            || command.Data.Length > _blueprintUploadTotalBytes - _blueprintUploadBuffer.Length)
+        {
+            ClearBlueprintUpload();
+            error = "Чанки чертежа пришли не по порядку или превышают заявленный размер.";
+            return false;
+        }
+
+        _blueprintUploadBuffer.Write(command.Data);
+        _blueprintUploadNextChunkIndex++;
+        _blueprintUploadExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(45);
+        if (_blueprintUploadNextChunkIndex < _blueprintUploadChunkCount)
+        {
+            error = string.Empty;
+            return true;
+        }
+
+        if (_blueprintUploadBuffer.Length != _blueprintUploadTotalBytes)
+        {
+            ClearBlueprintUpload();
+            error = "Фактический размер чертежа не совпадает с заявленным.";
+            return false;
+        }
+
+        completedPayload = _blueprintUploadBuffer.ToArray();
+        expectedRevision = _blueprintUploadExpectedRevision;
+        expectedSha256 = _blueprintUploadSha256 ?? string.Empty;
+        ClearBlueprintUpload();
+        error = string.Empty;
+        return true;
+    }
+
+    public void SetBlueprintImportPreview(PendingBlueprintImport preview)
+    {
+        ArgumentNullException.ThrowIfNull(preview);
+        if (!IsBuilderMode || preview.Token == Guid.Empty)
+            throw new InvalidOperationException("Предпросмотр чертежа нельзя закрепить вне личной верфи.");
+        BlueprintImportPreview = preview;
+    }
+
+    public bool TryGetBlueprintImportPreview(
+        Guid token,
+        long expectedRevision,
+        out PendingBlueprintImport? preview,
+        out string error)
+    {
+        preview = BlueprintImportPreview;
+        error = "Предпросмотр чертежа не найден или уже истёк.";
+        if (preview is null || token == Guid.Empty || preview.Token != token)
+            return false;
+
+        if (DateTimeOffset.UtcNow > preview.ExpiresAtUtc)
+        {
+            BlueprintImportPreview = null;
+            preview = null;
+            return false;
+        }
+
+        if (!IsBuilderMode || expectedRevision != Revision
+            || preview.ExpectedRevision != expectedRevision)
+        {
+            BlueprintImportPreview = null;
+            preview = null;
+            error = "Верфь изменилась после предпросмотра; проверьте чертёж заново.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    public void ClearBlueprintImportPreview(Guid? token = null)
+    {
+        if (token is null || BlueprintImportPreview?.Token == token)
+            BlueprintImportPreview = null;
+    }
+
+    public bool CancelBlueprintImport(long uploadRequestId, Guid? token)
+    {
+        bool cancelled = false;
+        if (uploadRequestId > 0 && uploadRequestId == _blueprintUploadRequestId)
+        {
+            ClearBlueprintUpload();
+            cancelled = true;
+        }
+        if (token is Guid previewToken && BlueprintImportPreview?.Token == previewToken)
+        {
+            BlueprintImportPreview = null;
+            cancelled = true;
+        }
+        return cancelled;
+    }
+
+    public void ClearBlueprintImportState()
+    {
+        ClearBlueprintUpload();
+        BlueprintImportPreview = null;
+    }
+
+    private void ClearBlueprintUpload()
+    {
+        _blueprintUploadBuffer?.Dispose();
+        _blueprintUploadBuffer = null;
+        _blueprintUploadRequestId = 0;
+        _blueprintUploadExpectedRevision = 0;
+        _blueprintUploadTotalBytes = 0;
+        _blueprintUploadChunkCount = 0;
+        _blueprintUploadNextChunkIndex = 0;
+        _blueprintUploadSha256 = null;
+        _blueprintUploadExpiresAtUtc = default;
+    }
+
+    public sealed record PendingBlueprintImport(
+        Guid Token,
+        long ExpectedRevision,
+        BlockStructure Structure,
+        string Name,
+        int BlockCount,
+        float Mass,
+        Vector3 BoundsSize,
+        DateTimeOffset ExpiresAtUtc);
 
     public bool TryQueueShipInput(ClientShipInput message)
     {
@@ -204,6 +411,7 @@ internal sealed class ClientConnection : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        ClearBlueprintImportState();
         _outgoing.Writer.TryComplete();
         _sendShutdown.Cancel();
         _writer.Dispose();
