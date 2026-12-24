@@ -20,6 +20,7 @@ public static class ShipBuilderUi
     private static readonly byte[] ChatInputHint = "Напишите сообщение...\0"u8.ToArray();
     private static readonly byte[] BlueprintNameLabel = "НАЗВАНИЕ ЧЕРТЕЖА\0"u8.ToArray();
     private static readonly byte[] BlueprintNameHint = "Например, Scout Mk. II\0"u8.ToArray();
+    private static Guid? BlueprintDeleteConfirmationId;
 
     public static bool DeveloperConsoleVisible { get; private set; }
 
@@ -314,6 +315,12 @@ public static class ShipBuilderUi
         ImGui.SetNextWindowPos(new float2(x, y), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(width, 286f), ImGuiCond.FirstUseEver);
 
+        if (BlueprintDeleteConfirmationId is Guid pendingDelete
+            && !scene.BlueprintEntries.Any(entry => entry.Id == pendingDelete))
+        {
+            BlueprintDeleteConfirmationId = null;
+        }
+
         if (ImGui.Begin("STARFORGE / BLUEPRINT LIBRARY"u8))
         {
             ImGui.Text($"LOCAL BLUEPRINTS  {scene.BlueprintEntries.Count} / {ShipBlueprintFileStore.MaximumFileCount}");
@@ -353,8 +360,23 @@ public static class ShipBuilderUi
                     if (!busy)
                     {
                         ImGui.SameLine();
-                        if (ImGui.Button($"DELETE##blueprint-delete-{entry.Id:N}"))
-                            scene.DeleteBlueprint(entry.Id);
+                        if (BlueprintDeleteConfirmationId == entry.Id)
+                        {
+                            ImGui.Text("DELETE THIS BLUEPRINT?");
+                            if (ImGui.Button($"CONFIRM DELETE##blueprint-confirm-{entry.Id:N}"))
+                            {
+                                scene.DeleteBlueprint(entry.Id);
+                                BlueprintDeleteConfirmationId = null;
+                            }
+
+                            ImGui.SameLine();
+                            if (ImGui.Button($"CANCEL##blueprint-cancel-delete-{entry.Id:N}"))
+                                BlueprintDeleteConfirmationId = null;
+                        }
+                        else if (ImGui.Button($"DELETE##blueprint-delete-{entry.Id:N}"))
+                        {
+                            BlueprintDeleteConfirmationId = entry.Id;
+                        }
                     }
                 }
             }
