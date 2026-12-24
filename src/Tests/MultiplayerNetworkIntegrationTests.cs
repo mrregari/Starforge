@@ -623,6 +623,51 @@ public sealed class MultiplayerNetworkIntegrationTests
         BlockState restoredByRedo = Assert.Single(redoneWorld.Blocks!);
         Assert.Equal(new BlockState(6, 4, 4, hullId, server.Content.Blocks.Find(hullId)!.MaxHealth), restoredByRedo);
 
+        // Bulk replacement is authoritative and stays inside the owner's Builder room.
+        BlockDefinition replacementDefinition = server.Content.Blocks.Buildable.First(definition =>
+            definition.Id != hullId && definition.Shape == BlockShapeKind.Box);
+        await second.SendAsync(new ClientReplaceBlockTypesCommand(
+            NetworkMessageTypes.ReplaceBlockTypes,
+            RequestId: 44,
+            LegacyCells: [new BlockCell(6, 4, 4)],
+            SpatialInstanceIds: [],
+            ReplacementBlockId: replacementDefinition.Id));
+
+        ServerMessage replaceResult = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 44,
+            NetworkTimeout);
+        Assert.True(replaceResult.Accepted, replaceResult.Message);
+        Assert.Contains("Заменено", replaceResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage replacedWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState replacedBlock = Assert.Single(replacedWorld.Blocks!);
+        Assert.Equal(new BlockState(
+            6, 4, 4, replacementDefinition.Id,
+            replacementDefinition.GetMaximumHealth(BlockDimensions.Unit)), replacedBlock);
+
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.UndoBuilderEdit, RequestId: 45));
+        ServerMessage replacementUndo = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 45,
+            NetworkTimeout);
+        Assert.True(replacementUndo.Accepted, replacementUndo.Message);
+        ServerMessage replacementUndoWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState revertedReplacement = Assert.Single(replacementUndoWorld.Blocks!);
+        Assert.Equal(new BlockState(
+            6, 4, 4, hullId, server.Content.Blocks.Find(hullId)!.MaxHealth), revertedReplacement);
+
+        await second.SendAsync(new ClientBuilderHistoryCommand(
+            NetworkMessageTypes.RedoBuilderEdit, RequestId: 46));
+        ServerMessage replacementRedo = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 46,
+            NetworkTimeout);
+        Assert.True(replacementRedo.Accepted, replacementRedo.Message);
+        ServerMessage replacementRedoWorld = await second.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+        BlockState reappliedReplacement = Assert.Single(replacementRedoWorld.Blocks!);
+        Assert.Equal(new BlockState(
+            6, 4, 4, replacementDefinition.Id,
+            replacementDefinition.GetMaximumHealth(BlockDimensions.Unit)), reappliedReplacement);
+
         Assert.False(await first.TryReadUnexpectedMessageAsync(TimeSpan.FromMilliseconds(200)));
 
         // Leaving Builder publishes the validated layout. Only then does the peer
