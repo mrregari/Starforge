@@ -117,7 +117,7 @@ public static class SpatialBlockPlacementBuilder
         if (settings.SnapMode is SpatialBlockSnapMode.Global or SpatialBlockSnapMode.VoxelGrid)
         {
             if (!TryCreateGlobalGridCenter(
-                targetGeometry, hitPoint, normal, dimensions,
+                targetGeometry, hitPoint, normal, normalAxis, dimensions,
                 settings, out center))
                 return false;
         }
@@ -162,6 +162,7 @@ public static class SpatialBlockPlacementBuilder
         BlockInstanceGeometry target,
         Vector3 hitPoint,
         Vector3 normal,
+        int normalAxis,
         BlockDimensions placementDimensions,
         SpatialBlockPlacementSettings settings,
         out Vector3 center)
@@ -186,8 +187,21 @@ public static class SpatialBlockPlacementBuilder
         float targetV = Vector3.Dot(relativeTarget, tangentV);
         float hitU = Vector3.Dot(relativeHit, tangentU);
         float hitV = Vector3.Dot(relativeHit, tangentV);
-        float phaseU = settings.SnapMode == SpatialBlockSnapMode.VoxelGrid ? placementExtentU : 0f;
-        float phaseV = settings.SnapMode == SpatialBlockSnapMode.VoxelGrid ? placementExtentV : 0f;
+        float phaseU = 0f;
+        float phaseV = 0f;
+        if (settings.SnapMode == SpatialBlockSnapMode.VoxelGrid)
+        {
+            // Привязывается реальная вершина размещаемого блока на контактной грани,
+            // а не нижняя точка его проекционного AABB.
+            int tangentAxisA = (normalAxis + 1) % 3;
+            int tangentAxisB = (normalAxis + 2) % 3;
+            Vector3 localCornerOffset = Vector3.Zero;
+            SetComponent(ref localCornerOffset, tangentAxisA, -GetComponent(halfPlacement, tangentAxisA));
+            SetComponent(ref localCornerOffset, tangentAxisB, -GetComponent(halfPlacement, tangentAxisB));
+            Vector3 structureCornerOffset = Vector3.Transform(localCornerOffset, target.Orientation);
+            phaseU = -Vector3.Dot(structureCornerOffset, tangentU);
+            phaseV = -Vector3.Dot(structureCornerOffset, tangentV);
+        }
 
         if (!TrySnapWithinContact(
                 hitU, settings.GridSize, phaseU,
