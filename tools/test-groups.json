@@ -38,7 +38,8 @@
         "BoundedLineReaderTests",
         "MultiplayerNetworkIntegrationTests",
         "RemoteShipGeometrySynchronizerTests",
-        "BlockReplacementProtocolTests"
+        "BlockReplacementProtocolTests",
+        "BlockMirrorProtocolTests"
       ]
     },
     {
