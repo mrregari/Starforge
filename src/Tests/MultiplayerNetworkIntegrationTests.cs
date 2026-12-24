@@ -1519,10 +1519,13 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Assert.Equal(9, importedWorld.GridSizeY);
                     Assert.Equal(9, importedWorld.GridSizeZ);
                     Assert.Equal(document.CorePrototypeId, importedWorld.CorePrototypeId);
-                    Assert.Equal(2, importedWorld.Blocks!.Length);
-                    Assert.Contains(importedWorld.Blocks, block =>
-                        block.X == 6 && block.Y == 4 && block.Z == 4
-                        && block.BlockId == server.Content.Blocks.Get("block_hull").Id);
+                    Assert.Single(importedWorld.Blocks!); // The core remains in the legacy grid.
+                    SpatialBlockState importedHull = Assert.Single(importedWorld.SpatialBlocks!);
+                    Assert.Equal(server.Content.Blocks.Get("block_hull").Id, importedHull.BlockId);
+                    Assert.Equal(1f, importedHull.CenterX);
+                    Assert.Equal(0f, importedHull.CenterY);
+                    Assert.Equal(0f, importedHull.CenterZ);
+
                 }
 
                 await WaitForPlayerDisconnectAsync(server);
@@ -1536,9 +1539,13 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Assert.Equal(11, restoredWorld.GridSizeX);
                     Assert.Equal(9, restoredWorld.GridSizeY);
                     Assert.Equal(9, restoredWorld.GridSizeZ);
-                    Assert.Equal(2, restoredWorld.Blocks!.Length);
-                    Assert.Contains(restoredWorld.Blocks, block =>
-                        block.X == 6 && block.Y == 4 && block.Z == 4);
+                    Assert.Single(restoredWorld.Blocks!);
+                    SpatialBlockState restoredHull = Assert.Single(restoredWorld.SpatialBlocks!);
+                    Assert.Equal(server.Content.Blocks.Get("block_hull").Id, restoredHull.BlockId);
+                    Assert.Equal(1f, restoredHull.CenterX);
+                    Assert.Equal(0f, restoredHull.CenterY);
+                    Assert.Equal(0f, restoredHull.CenterZ);
+
                 }
 
                 await WaitForPlayerDisconnectAsync(server);
@@ -1555,9 +1562,13 @@ public sealed class MultiplayerNetworkIntegrationTests
                 Assert.Equal(11, restoredWorld.GridSizeX);
                 Assert.Equal(9, restoredWorld.GridSizeY);
                 Assert.Equal(9, restoredWorld.GridSizeZ);
-                Assert.Equal(2, restoredWorld.Blocks!.Length);
-                Assert.Contains(restoredWorld.Blocks, block =>
-                    block.X == 6 && block.Y == 4 && block.Z == 4);
+                Assert.Single(restoredWorld.Blocks!);
+                SpatialBlockState restoredHull = Assert.Single(restoredWorld.SpatialBlocks!);
+                Assert.Equal(restarted.Content.Blocks.Get("block_hull").Id, restoredHull.BlockId);
+                Assert.Equal(1f, restoredHull.CenterX);
+                Assert.Equal(0f, restoredHull.CenterY);
+                Assert.Equal(0f, restoredHull.CenterZ);
+
             }
         }
         finally
