@@ -2076,21 +2076,21 @@ public sealed class ShipBuilderScene
             return false;
         }
 
-        Block core = Ship.Grid.GetBlock(Ship.Core.X, Ship.Core.Y, Ship.Core.Z);
-        string? currentCorePrototypeId = _registry.Find(core.Id)?.PrototypeId;
-        bool sameGrid = Ship.Grid.SizeX == message.GridSizeX
-            && Ship.Grid.SizeY == message.GridSizeY
-            && Ship.Grid.SizeZ == message.GridSizeZ
-            && string.Equals(currentCorePrototypeId, message.CorePrototypeId, StringComparison.Ordinal);
-        if (sameGrid)
-            return true;
-
         if (!_registry.TryGet(message.CorePrototypeId, out BlockDefinition coreDefinition)
             || !coreDefinition.IsCore)
         {
             Console.WriteLine("Отклонено сетевое состояние: сервер сообщил неизвестный или не-core прототип ядра.");
             return false;
         }
+
+        // Для WorldDelta нельзя пересоздавать сетку только потому, что ядро уже уничтожено:
+        // delta содержит лишь изменённые ячейки. CorePrototypeId нужен для проверки payload,
+        // а полная замена ядра приходит через полный snapshot.
+        bool sameGrid = Ship.Grid.SizeX == message.GridSizeX
+            && Ship.Grid.SizeY == message.GridSizeY
+            && Ship.Grid.SizeZ == message.GridSizeZ;
+        if (sameGrid)
+            return true;
 
         BlockStructure replacement;
         try
