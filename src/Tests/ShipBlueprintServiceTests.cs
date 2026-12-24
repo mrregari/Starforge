@@ -123,6 +123,38 @@ public sealed class ShipBlueprintServiceTests
     }
 
     [Fact]
+    public void RestoreHandlesBlueprintsLargerThanOneBuilderBatch()
+    {
+        var blocks = new List<ShipBlueprintBlock>(300);
+        static ShipBlueprintBlock Entry(float x, float y, float z) =>
+            new("hull", x, y, z, 1f, 1f, 1f, 0f, 0f, 0f, 1f);
+
+        // A connected 300-block path inside a 128×256×3 source grid.
+        for (int x = 1; x <= 63; x++)
+            blocks.Add(Entry(x, 0f, 0f));
+        for (int y = 1; y <= 127; y++)
+            blocks.Add(Entry(63f, y, 0f));
+        for (int x = 62; x >= -47; x--)
+            blocks.Add(Entry(x, 127f, 0f));
+
+        Assert.Equal(300, blocks.Count);
+        var document = new ShipBlueprintDocument(
+            ShipBlueprintService.CurrentFormatVersion,
+            "Large Blueprint",
+            DateTimeOffset.UtcNow,
+            128, 256, 3,
+            "core",
+            blocks.ToArray());
+
+        BlockStructure restored = ShipBlueprintService.Restore(document, CreateRegistry());
+
+        Assert.Equal(301, restored.Stats.BlockCount);
+        Assert.Equal(0, restored.Stats.DisconnectedCount);
+        Assert.Equal(300, restored.EnumerateSpatialBlocks()
+            .Count(block => block.InstanceId != restored.CoreSpatialInstanceId));
+    }
+
+    [Fact]
     public void RestoreRejectsUnknownPrototypeAndUnsupportedFormatVersion()
     {
         BlockRegistry registry = CreateRegistry();
