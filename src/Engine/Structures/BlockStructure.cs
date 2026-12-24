@@ -377,6 +377,63 @@ public partial class BlockStructure : SceneObject
         TryCreateSpatialResizeGeometry(instanceId, dimensions, out BlockInstanceGeometry geometry)
         && TrySetSpatialGeometry(instanceId, geometry);
 
+    /// <summary>
+    /// Рассчитывает изменение размера относительно явно выбранной грани.
+    /// Противоположная грань остаётся неподвижной; серверу не требуется угадывать опорный блок.
+    /// </summary>
+    public bool TryCreateSpatialResizeGeometry(
+        long instanceId,
+        BlockDimensions dimensions,
+        SpatialBlockFace face,
+        out BlockInstanceGeometry geometry)
+    {
+        geometry = default;
+        if (!dimensions.IsValid || !Enum.IsDefined(face)
+            || instanceId == _coreSpatialInstanceId
+            || !_spatialWorld.TryGet(instanceId, out SpatialBlock current))
+            return false;
+
+        BlockDefinition? definition = Registry.Find(current.Block.Id);
+        if (definition is null || definition.IsCore || !definition.CanResize
+            || !definition.AllowsSize(dimensions.Value))
+            return false;
+
+        Vector3 localNormal = face switch
+        {
+            SpatialBlockFace.NegativeX => -Vector3.UnitX,
+            SpatialBlockFace.PositiveX => Vector3.UnitX,
+            SpatialBlockFace.NegativeY => -Vector3.UnitY,
+            SpatialBlockFace.PositiveY => Vector3.UnitY,
+            SpatialBlockFace.NegativeZ => -Vector3.UnitZ,
+            SpatialBlockFace.PositiveZ => Vector3.UnitZ,
+            _ => Vector3.Zero
+        };
+        if (localNormal == Vector3.Zero)
+            return false;
+
+        Vector3 oldSize = current.Geometry.Dimensions.Value;
+        Vector3 newSize = dimensions.Value;
+        int axis = MathF.Abs(localNormal.X) > 0.5f ? 0
+            : MathF.Abs(localNormal.Y) > 0.5f ? 1 : 2;
+        float oldExtent = axis == 0 ? oldSize.X : axis == 1 ? oldSize.Y : oldSize.Z;
+        float newExtent = axis == 0 ? newSize.X : axis == 1 ? newSize.Y : newSize.Z;
+        float halfExtentDelta = (newExtent - oldExtent) * 0.5f;
+
+        Vector3 localCenterOffset = localNormal * halfExtentDelta;
+        Vector3 center = current.Geometry.Center
+            + Vector3.Transform(localCenterOffset, current.Geometry.Orientation);
+        geometry = new BlockInstanceGeometry(center, dimensions, current.Geometry.Orientation);
+        return geometry.IsValid;
+    }
+
+    /// <summary>Изменяет габариты одного freeform-блока, закрепляя грань, противоположную выбранной.</summary>
+    public bool TryResizeSpatialBlock(
+        long instanceId,
+        BlockDimensions dimensions,
+        SpatialBlockFace face) =>
+        TryCreateSpatialResizeGeometry(instanceId, dimensions, face, out BlockInstanceGeometry geometry)
+        && TrySetSpatialGeometry(instanceId, geometry);
+
     /// <summary>Проверяет перенос выбранной группы свободных OBB-блоков без изменения структуры.</summary>
     public bool CanMoveSpatialBlocks(IReadOnlyList<long> instanceIds, Vector3 offset) =>
         IsFiniteVector(offset) && offset.LengthSquared() >= 1e-12f
