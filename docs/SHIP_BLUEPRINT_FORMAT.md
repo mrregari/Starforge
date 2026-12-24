@@ -1,0 +1,75 @@
+# Portable ship blueprint, format v1
+
+The portable blueprint is a template of a ship's block geometry. It is not a runtime save of a living ship.
+
+The current implementation is exposed by `Engine.Structures.ShipBlueprintService`:
+
+- `Capture(structure, name)` creates a document from a valid, connected structure.
+- `Serialize(document)` produces UTF-8 JSON.
+- `Deserialize(bytes)` parses and validates the document structure.
+- `Validate(document, registry)` verifies compatibility with the current content/prototype registry.
+- `Restore(document, registry)` creates a new `BlockStructure` and restores connected spatial blocks.
+
+## Document layout
+
+The v1 document contains:
+
+| Field | Meaning |
+|---|---|
+| `formatVersion` | Required format version. V1 is `1`. |
+| `name` | Human-readable blueprint name, 1–128 characters. |
+| `createdAtUtc` | Creation timestamp in ISO 8601 form. |
+| `gridSizeX/Y/Z` | Original grid dimensions, each 3–256. |
+| `corePrototypeId` | Stable prototype ID for the core block. |
+| `blocks` | All non-core block instances. |
+
+Each entry in `blocks` stores a stable `prototypeId`, center coordinates, independent dimensions in meters, and a quaternion orientation in X/Y/Z/W order. Centers use the source structure's local coordinate frame, whose origin is the center of the original grid.
+
+A shortened example:
+
+```json
+{
+  "formatVersion": 1,
+  "name": "Scout",
+  "createdAtUtc": "2026-12-24T12:00:00+00:00",
+  "gridSizeX": 7,
+  "gridSizeY": 7,
+  "gridSizeZ": 7,
+  "corePrototypeId": "core",
+  "blocks": [
+    {
+      "prototypeId": "hull",
+      "centerX": 1.0,
+      "centerY": 0.0,
+      "centerZ": 0.0,
+      "sizeX": 1.5,
+      "sizeY": 1.0,
+      "sizeZ": 1.0,
+      "rotationX": 0.0,
+      "rotationY": 0.0,
+      "rotationZ": 0.149438,
+      "rotationW": 0.988771
+    }
+  ]
+}
+```
+
+The example is illustrative; the service validates every numeric value and the target prototype before import.
+
+## Compatibility and validation
+
+The document deliberately stores `PrototypeId`, not the runtime numeric `BlockId`. Numeric IDs can change when mods or content packages are added in a different order. Import resolves each prototype ID against the current `BlockRegistry`.
+
+Import rejects unsupported format versions, invalid grid sizes, missing core prototypes, unknown/non-buildable block prototypes, unsupported dimensions, invalid quaternions, malformed JSON, overlapping blocks, disconnected geometry, and payloads larger than 4 MiB. The document may contain at most 4095 non-core blocks.
+
+Restoration creates a new structure. It recalculates runtime block IDs and instance IDs, restores full prototype health, validates contact connectivity from the core, then commits the connected layout in batches of at most 256 blocks. The order of records in the JSON file does not need to be a construction order.
+
+## Intentionally not stored in v1
+
+V1 is a construction template, not a damage-state save. It does not preserve current health, adaptive voxel fracture trees, transient combat/runtime state, arbitrary runtime parameter sets, player ownership, or network instance IDs. Importing a blueprint creates a fresh undamaged structure.
+
+V1 also reflects the shape data available in the base content model. Per-instance shape overrides and future material/paint metadata require a compatible format extension and version policy before they can be promised as preserved.
+
+## Safe use
+
+Treat blueprint files as untrusted input. Always call `Deserialize` and `Validate(document, registry)` before using a document, and use `Restore` rather than manually writing block state into a live ship. The service builds and validates the full contact graph before returning the restored structure.
