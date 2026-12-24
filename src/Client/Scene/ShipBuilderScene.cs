@@ -484,6 +484,236 @@ public sealed class ShipBuilderScene
 
         DebugArenaVisible = visible;
     }
+    /// <summary>Обновляет список локальных чертежей без блокировки игрового кадра.</summary>
+    public void RefreshBlueprintLibrary()
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Другая операция с библиотекой ещё выполняется.";
+            return;
+        }
+
+        _blueprintStatus = "Обновление локальной библиотеки...";
+        _blueprintOperation = RefreshBlueprintLibraryAsync();
+    }
+
+    /// <summary>Сохраняет текущую авторитетную локальную геометрию верфи под новым GUID.</summary>
+    public void SaveCurrentBlueprint(string name)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Сохранять чертёж можно только из личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        ShipBlueprintDocument document;
+        try
+        {
+            document = ShipBlueprintService.Capture(Ship, name);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or InvalidDataException
+                or InvalidOperationException)
+        {
+            _blueprintStatus = $"Не удалось подготовить чертёж: {exception.Message}";
+            return;
+        }
+
+        _blueprintStatus = "Сохранение чертежа...";
+        _blueprintOperation = SaveBlueprintAsync(document);
+    }
+
+    /// <summary>Загружает чертёж, проверяет прототипы и строит отдельную preview-структуру.</summary>
+    public void PreviewBlueprint(Guid id)
+    {
+        if (Mode != ClientGameMode.Builder || BlueprintOperationPending)
+        {
+            _blueprintStatus = "Предпросмотр недоступен: проверьте режим верфи и состояние библиотеки.";
+            return;
+        }
+
+        _blueprintStatus = "Проверка чертежа и построение предпросмотра...";
+        _blueprintOperation = PreviewBlueprintAsync(id);
+    }
+
+    public void DeleteBlueprint(Guid id)
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        _blueprintStatus = "Удаление чертежа...";
+        _blueprintOperation = DeleteBlueprintAsync(id);
+    }
+
+    /// <summary>
+    /// Применяет просмотренную конструкцию только в автономной верфи.
+    /// Сетевой импорт требует отдельной server-authoritative транзакции.
+    /// </summary>
+    public bool ApplyBlueprintPreview()
+    {
+        if (!CanApplyBlueprintPreview
+            || _blueprintPreviewStructure is null
+            || _blueprintPreviewDocument is null)
+        {
+            _blueprintStatus = _networkClient is not null
+                ? "Применение чертежа в сетевой верфи пока не поддерживается серверным протоколом."
+                : "Сначала выберите совместимый чертёж для предпросмотра.";
+            return false;
+        }
+
+        BlockStructure replacementBuilder = _blueprintPreviewStructure;
+        ShipBlueprintDocument document = _blueprintPreviewDocument;
+        BlockStructure replacementGameplay;
+        try
+        {
+            replacementGameplay = new BlockStructure(
+                "Игровой корабль",
+                replacementBuilder.Grid.SizeX,
+                replacementBuilder.Grid.SizeY,
+                replacementBuilder.Grid.SizeZ,
+                _registry,
+                document.CorePrototypeId);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            _blueprintStatus = $"Не удалось подготовить игровой корабль: {exception.Message}";
+            return false;
+        }
+
+        // Preview полностью восстановлен и проверен до этой точки. Меняем ссылки только
+        // после успешного Restore, поэтому ошибка импорта не затрагивает текущий корабль.
+        _builderShip = replacementBuilder;
+        _gameplayShip = replacementGameplay;
+        Ship = _builderShip;
+        Ship.Transform.Position = Vector3.Zero;
+        Ship.Transform.Rotation = Quaternion.Identity;
+        Ship.Parameters.Set("Название", ParameterValue.Text(document.Name));
+        _gameplayShip.Parameters.Set("Название", ParameterValue.Text(document.Name));
+
+        Vector3 previewCenter = (Ship.Stats.BoundsMin + Ship.Stats.BoundsMax) * 0.5f;
+        float previewDistance = Math.Clamp(Ship.Stats.BoundsSize.Length() * 1.35f, 18f, 80f);
+        _builderCamera.BeginOrbit(previewCenter, previewDistance);
+        RefreshActiveStructures();
+        CancelSpatialMoveGizmo();
+        CancelSpatialScaleGizmo();
+        CancelSpatialRotationGizmo();
+        CancelLegacyMoveGizmo();
+        CancelLegacyRotationGizmo();
+        _selectedBlocks.Clear();
+        _selectedSpatialBlocks.Clear();
+        _spatialGhostPreview = null;
+        _spatialGhostPreviews.Clear();
+        _ghostPreview.Clear();
+        _clipboard = null;
+        _spatialClipboard = null;
+        _targetStructure = null;
+        _spatialTargetStructure = null;
+        _weaponCountStructure = null;
+        _feedbackStructure = null;
+        _debugPreviousPosition = Ship.Transform.Position;
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = $"Чертёж «{document.Name}» загружен в личную верфь. Игровой корабль заменится при публикации.";
+        PrintStats();
+        return true;
+    }
+
+    public void CancelBlueprintPreview()
+    {
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = "Предпросмотр чертежа закрыт; текущий корабль не изменён.";
+    }
+
+    private async Task<BlueprintOperationResult> RefreshBlueprintLibraryAsync()
+    {
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, null, ReplaceSelection: false,
+            null, null, ReplacePreview: false,
+            $"В библиотеке: {entries.Count} чертеж(а/ей). Несовместимые файлы отмечены отдельно.");
+    }
+
+    private async Task<BlueprintOperationResult> SaveBlueprintAsync(ShipBlueprintDocument document)
+    {
+        Guid id = await _blueprintStore.SaveNewAsync(document);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, id, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            $"Чертёж «{document.Name}» сохранён.");
+    }
+
+    private async Task<BlueprintOperationResult> PreviewBlueprintAsync(Guid id)
+    {
+        ShipBlueprintDocument? document = await _blueprintStore.LoadCompatibleAsync(id, _registry);
+        if (document is null)
+            throw new InvalidDataException("Выбранный файл чертежа не найден.");
+
+        BlockStructure preview = await Task.Run(() => ShipBlueprintService.Restore(document, _registry));
+        return new BlueprintOperationResult(
+            null, id, ReplaceSelection: true,
+            preview, document, ReplacePreview: true,
+            $"Предпросмотр «{document.Name}»: {preview.Stats.BlockCount} блок(ов), " +
+            $"масса {preview.Stats.TotalMass:0.0}, габариты {preview.Stats.BoundsSize.X:0.0} × " +
+            $"{preview.Stats.BoundsSize.Y:0.0} × {preview.Stats.BoundsSize.Z:0.0} м.");
+    }
+
+    private async Task<BlueprintOperationResult> DeleteBlueprintAsync(Guid id)
+    {
+        bool deleted = await _blueprintStore.DeleteAsync(id);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        bool clearSelection = _selectedBlueprintId == id;
+        return new BlueprintOperationResult(
+            entries, clearSelection ? null : _selectedBlueprintId, ReplaceSelection: clearSelection,
+            null, null, ReplacePreview: _blueprintPreviewDocument is not null
+                && _selectedBlueprintId == id,
+            deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
+    }
+
+    private void CompleteBlueprintOperationIfReady()
+    {
+        if (_blueprintOperation is not { IsCompleted: true } completed)
+            return;
+
+        _blueprintOperation = null;
+        try
+        {
+            BlueprintOperationResult result = completed.GetAwaiter().GetResult();
+            if (result.Entries is not null)
+            {
+                _blueprintEntries.Clear();
+                _blueprintEntries.AddRange(result.Entries);
+            }
+            if (result.ReplaceSelection)
+                _selectedBlueprintId = result.SelectedId;
+            if (result.ReplacePreview)
+            {
+                _blueprintPreviewStructure = result.PreviewStructure;
+                _blueprintPreviewDocument = result.PreviewDocument;
+            }
+            _blueprintStatus = result.Status;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or ArgumentException
+                or InvalidOperationException)
+        {
+            _blueprintStatus = $"Ошибка библиотеки чертежей: {exception.Message}";
+        }
+    }
+
     public void SetDebugTelemetryVisible(bool visible) => DebugTelemetryVisible = visible;
 
     /// <summary>Тип блока, который устанавливается левой кнопкой мыши.</summary>
