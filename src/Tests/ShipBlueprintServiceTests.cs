@@ -95,8 +95,8 @@ public sealed class ShipBlueprintServiceTests
         Assert.All(restoredBlocks, block =>
             Assert.Equal("hull", targetRegistry.Find(block.Block.Id)!.PrototypeId));
 
-        SpatialBlock resized = Assert.Single(restoredBlocks.Where(block =>
-            block.Geometry.Dimensions.Value.X > 1f));
+        SpatialBlock resized = Assert.Single(
+            restoredBlocks, block => block.Geometry.Dimensions.Value.X > 1f);
         Assert.Equal(new Vector3(1.5f, 1f, 1f), resized.Geometry.Dimensions.Value);
         Assert.InRange(
             MathF.Abs(resized.Geometry.Orientation.LengthSquared() - 1f),
