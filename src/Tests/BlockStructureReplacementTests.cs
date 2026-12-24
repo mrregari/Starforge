@@ -100,7 +100,7 @@ public sealed class BlockStructureReplacementTests
 
         Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock replaced));
         Assert.Equal(newId, replaced.Block.Id);
-        Assert.Equal(replacementDefinition.GetMaximumHealth(replaced.Geometry.Dimensions, replaced.ShapeOverride), replaced.Block.Health);
+        Assert.Equal(structure.Registry.Get("reinforced_hull").GetMaximumHealth(replaced.Geometry.Dimensions, replaced.ShapeOverride), replaced.Block.Health);
         Assert.Equal(before.InstanceId, replaced.InstanceId);
         Assert.Equal(before.Geometry, replaced.Geometry);
         Assert.Equal(BlockShapeKind.Box, replaced.ShapeOverride);
