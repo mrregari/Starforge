@@ -330,7 +330,7 @@ public static class ShipBuilderUi
             ImGui.Separator();
 
             DrawBlueprintNameInput();
-            bool busy = scene.BlueprintOperationPending;
+            bool busy = scene.BlueprintOperationPending || scene.BlueprintPreviewPending;
             if (!busy && ImGui.Button("SAVE CURRENT SHIP##blueprint-save"u8))
                 scene.SaveCurrentBlueprint(BlueprintName.ToString());
             ImGui.SameLine();
@@ -412,7 +412,24 @@ public static class ShipBuilderUi
 
                 if (scene.IsNetworked)
                 {
-                    ImGui.TextWrapped("Предпросмотр локальный. Применение в сетевой верфи отключено до появления серверной атомарной команды импорта.");
+                    if (scene.BlueprintImportAwaitingSync)
+                    {
+                        ImGui.TextWrapped("Сервер подтвердил замену корабля. Ожидается полная синхронизация геометрии верфи...");
+                    }
+                    else if (scene.BlueprintPreviewPending)
+                    {
+                        ImGui.TextWrapped("Сервер получает и проверяет чертёж. Текущая серверная верфь пока не меняется.");
+                    }
+                    else if (scene.BlueprintPreviewServerApproved && scene.CanApplyBlueprintPreview)
+                    {
+                        ImGui.TextWrapped("SERVER VALIDATED  |  IMPORT READY");
+                        if (ImGui.Button("CONFIRM SERVER IMPORT##blueprint-apply"u8))
+                            scene.ApplyBlueprintPreview();
+                    }
+                    else
+                    {
+                        ImGui.TextWrapped("Предпросмотр ещё не прошёл серверную проверку.");
+                    }
                 }
                 else if (scene.CanApplyBlueprintPreview && !busy
                     && ImGui.Button("APPLY TO PRIVATE SHIP##blueprint-apply"))
@@ -420,7 +437,8 @@ public static class ShipBuilderUi
                     scene.ApplyBlueprintPreview();
                 }
 
-                if (!busy && ImGui.Button("CANCEL PREVIEW##blueprint-cancel"))
+                if (!busy && !scene.BlueprintImportAwaitingSync
+                    && ImGui.Button("CANCEL PREVIEW##blueprint-cancel"))
                     scene.CancelBlueprintPreview();
             }
 
