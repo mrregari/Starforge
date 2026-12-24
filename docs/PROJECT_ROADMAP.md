@@ -625,7 +625,7 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 20. [x] Vulkan mesh rendering для convex shapes, единая геометрия local/remote и shape-aware place/paste/move/rotate previews — PR #101.
 21. [x] Первые buildable Wedge/CornerWedge/BeveledBox prototypes в Example-мод, с ContentLoader integration test — PR #102.
 22. [ ] Ручная Vulkan/ImGui UX-проверка всех инструментов для convex shapes.
-23. [ ] Чертежи/шаблоны: portable JSON v1 и проверка геометрии/контактного графа (PR #201); локальная GUID-файловая библиотека с bounded read/atomic save (PR #202). Остались Builder UI-библиотека, rename/export controls, preview перед импортом и сохранение shape overrides.
+23. [ ] Чертежи/шаблоны: portable JSON v1 и BFS-восстановление связной геометрии (PR #201), локальная GUID-библиотека (PR #202), Builder UI с сохранением, совместимостью, cyan-preview и offline Apply (PR #203). Остались rename/export, явный выбор каталога, server-authoritative multiplayer import и shape overrides.
 24. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
