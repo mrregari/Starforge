@@ -32,7 +32,9 @@ public readonly record struct SpatialBlockPlacementSettings(
         && float.IsFinite(GridSize)
         && GridSize >= MinimumGridSize
         && GridSize <= MaximumGridSize
-        && IsFinite(GridOrigin);
+        && float.IsFinite(GridOrigin.X)
+        && float.IsFinite(GridOrigin.Y)
+        && float.IsFinite(GridOrigin.Z);
 }
 
 /// <summary>Строит геометрию нового блока, прилегающего к выбранной грани существующего блока.</summary>
