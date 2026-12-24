@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 36;
+    public const int Version = 37;
 }
 
 public static class NetworkMessageTypes
@@ -17,6 +17,7 @@ public static class NetworkMessageTypes
     public const string PlaceBlock = "placeBlock";
     public const string RemoveBlock = "removeBlock";
     public const string BatchEditBlocks = "batchEditBlocks";
+    public const string ReplaceBlockTypes = "replaceBlockTypes";
     public const string MoveBlocks = "moveBlocks";
     public const string MoveMixedBlocks = "moveMixedBlocks";
     public const string RotateMixedBlocks = "rotateMixedBlocks";
@@ -176,6 +177,26 @@ public sealed record ClientBlockBatchCommand(string Type, long RequestId, BlockE
         && RequestId > 0
         && Edits is { Length: > 0 and <= 256 }
         && (Edits.All(edit => edit.BlockId == 0) || Edits.All(edit => edit.BlockId != 0));
+}
+
+/// <summary>Атомарная замена типа смешанной группы legacy и freeform блоков.</summary>
+public sealed record ClientReplaceBlockTypesCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacyCells,
+    long[]? SpatialInstanceIds,
+    ushort ReplacementBlockId)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.ReplaceBlockTypes
+        && RequestId > 0
+        && ReplacementBlockId > 0
+        && LegacyCells is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialInstanceIds is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && LegacyCells.Length + SpatialInstanceIds.Length is > 0 and <= BlockStructure.MaximumBatchPlacementCount
+        && LegacyCells.Distinct().Count() == LegacyCells.Length
+        && SpatialInstanceIds.All(id => id > 0)
+        && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length;
 }
 
 /// <summary>Одна исходная ячейка группы, перемещаемой сервером с сохранением состояния блоков.</summary>
