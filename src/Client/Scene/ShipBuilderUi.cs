@@ -2,6 +2,7 @@ using System.Numerics;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using Engine.Structures;
+using Engine.World;
 using GameShared.Networking;
 using GameShared.Systems;
 
@@ -137,6 +138,22 @@ public static class ShipBuilderUi
 
             ImGui.Text("GRIDLESS BLOCK GEOMETRY"u8);
             ImGui.Text("PLACE ON SUPPORT FACE  |  NO FIXED CELL GRID"u8);
+            if (scene.SpatialPlacementSnapMode == SpatialBlockSnapMode.Off)
+            {
+                if (ImGui.Button("SNAP MODE: OFF -> LOCAL"u8))
+                    scene.SetSpatialPlacementSnapMode(SpatialBlockSnapMode.Local);
+            }
+            else
+            {
+                if (ImGui.Button("SNAP MODE: LOCAL -> OFF"u8))
+                    scene.SetSpatialPlacementSnapMode(SpatialBlockSnapMode.Off);
+            }
+            float placementGridSize = scene.SpatialPlacementGridSize;
+            if (ImGui.InputFloat("GRID SIZE (m)"u8, ref placementGridSize))
+                scene.TrySetSpatialPlacementGridSize(placementGridSize);
+            bool placementGridVisible = scene.SpatialPlacementGridVisible;
+            if (ImGui.Checkbox("SHOW PLACEMENT GRID"u8, ref placementGridVisible))
+                scene.SetSpatialPlacementGridVisible(placementGridVisible);
             bool matchSupportSize = scene.MatchSupportSize;
             if (ImGui.Checkbox("MATCH SUPPORT SIZE"u8, ref matchSupportSize))
                 scene.SetMatchSupportSize(matchSupportSize);
@@ -158,17 +175,45 @@ public static class ShipBuilderUi
                 ImGui.Text("BLOCK SIZE  1 x 1 x 1 m (fixed prototype)"u8);
             }
 
-            if (scene.CanResizeSelectedSpatialBlock
-                && ImGui.Button("APPLY SIZE TO SELECTED"u8))
-                scene.ResizeSelectedSpatialBlock(scene.SpatialPlacementDimensions);
+            if (scene.CanResizeSelectedSpatialBlock)
+            {
+                ImGui.Separator();
+                ImGui.Text($"RESIZE ANCHOR FACE  {scene.SpatialResizeFace}");
+                if (ImGui.Button("FACE -X"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.NegativeX);
+                if (ImGui.Button("FACE +X"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.PositiveX);
+                if (ImGui.Button("FACE -Y"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.NegativeY);
+                if (ImGui.Button("FACE +Y"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.PositiveY);
+                if (ImGui.Button("FACE -Z"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.NegativeZ);
+                if (ImGui.Button("FACE +Z"u8))
+                    scene.SetSpatialResizeFace(SpatialBlockFace.PositiveZ);
+                if (ImGui.Button("APPLY SIZE TO SELECTED"u8))
+                    scene.ResizeSelectedSpatialBlock(scene.SpatialPlacementDimensions, scene.SpatialResizeFace);
+            }
 
             if (scene.CanUseMoveGizmo || scene.CanUseSpatialScaleGizmo)
             {
                 ImGui.Separator();
-                ImGui.Text("TRANSFORM AXIS SNAP"u8);
-                float moveSnap = scene.SpatialMoveSnap;
-                if (ImGui.InputFloat("MOVE / SIZE SNAP (m)"u8, ref moveSnap))
-                    scene.SetSpatialMoveSnap(moveSnap);
+                ImGui.Text("TRANSFORM SNAP"u8);
+                if (scene.CanUseMoveGizmo)
+                {
+                    float moveSnap = scene.SpatialMoveSnap;
+                    if (ImGui.InputFloat("MOVE SNAP (m)"u8, ref moveSnap))
+                        scene.SetSpatialMoveSnap(moveSnap);
+                }
+                if (scene.CanUseSpatialScaleGizmo)
+                {
+                    bool scaleSnap = scene.SpatialScaleSnapEnabled;
+                    if (ImGui.Checkbox("SIZE SNAP"u8, ref scaleSnap))
+                        scene.SetSpatialScaleSnapEnabled(scaleSnap);
+                    float scaleStep = scene.SpatialScaleStep;
+                    if (ImGui.InputFloat("SCALE STEP (m)"u8, ref scaleStep))
+                        scene.SetSpatialScaleStep(scaleStep);
+                }
                 ImGui.Text("MOVE  RED / GREEN / BLUE"u8);
                 ImGui.Text("SIZE  GOLD / MAGENTA / CYAN"u8);
                 ImGui.Text("RELEASE TO COMMIT  |  GREEN GHOST = VALID"u8);

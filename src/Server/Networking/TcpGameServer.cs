@@ -2660,9 +2660,9 @@ public sealed class TcpGameServer(
                 out BlockDimensions dimensions))
             return false;
 
-        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions))
+        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions, command.Face))
         {
-            message = "Изменение размера отклонено: экземпляр не найден, не масштабируется, пересекает другие блоки или теряет связь с ядром.";
+            message = "Изменение размера отклонено: экземпляр не найден, грань недопустима, блок пересекает другие блоки или теряет связь с ядром.";
             return false;
         }
 

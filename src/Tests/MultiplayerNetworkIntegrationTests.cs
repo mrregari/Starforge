@@ -846,6 +846,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkMessageTypes.ResizeSpatialBlock,
             RequestId: 103,
             InstanceId: firstSpatialId,
+            Face: SpatialBlockFace.PositiveX,
             SizeX: 2f, SizeY: 2f, SizeZ: 0.25f));
         ServerMessage resizeResult = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 103,

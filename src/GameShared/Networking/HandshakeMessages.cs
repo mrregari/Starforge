@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 33;
+    public const int Version = 34;
 }
 
 public static class NetworkMessageTypes
@@ -358,6 +358,7 @@ public sealed record ClientSpatialBlockResizeCommand(
     string Type,
     long RequestId,
     long InstanceId,
+    SpatialBlockFace Face,
     float SizeX,
     float SizeY,
     float SizeZ)
@@ -366,6 +367,7 @@ public sealed record ClientSpatialBlockResizeCommand(
         Type == NetworkMessageTypes.ResizeSpatialBlock
         && RequestId > 0
         && InstanceId > 0
+        && Enum.IsDefined(Face)
         && BlockDimensions.IsSupported(new Vector3(SizeX, SizeY, SizeZ));
 }
 

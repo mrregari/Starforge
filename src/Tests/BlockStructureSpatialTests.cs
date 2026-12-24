@@ -500,7 +500,7 @@ public sealed class BlockStructureSpatialTests
     }
 
     [Fact]
-    public void SpatialResizeKeepsNearestSupportingFaceFixed()
+    public void SpatialResizeKeepsExplicitPositiveXFaceFixed()
     {
         var structure = CreateStructure();
         Assert.True(structure.TryPlaceSpatialBlocks([
@@ -509,12 +509,107 @@ public sealed class BlockStructureSpatialTests
 
         Assert.True(structure.TryResizeSpatialBlock(
             ids[0],
-            new BlockDimensions(new Vector3(2f, 1f, 1f))));
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
 
         Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
         Assert.Equal(new Vector3(1.5f, 0f, 0f), resized.Geometry.Center);
         Assert.Equal(2f, resized.Geometry.Dimensions.X);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Theory]
+    [InlineData(SpatialBlockFace.NegativeX, -1f, 0f, 0f)]
+    [InlineData(SpatialBlockFace.PositiveX, 1f, 0f, 0f)]
+    [InlineData(SpatialBlockFace.NegativeY, 0f, -1f, 0f)]
+    [InlineData(SpatialBlockFace.PositiveY, 0f, 1f, 0f)]
+    [InlineData(SpatialBlockFace.NegativeZ, 0f, 0f, -1f)]
+    [InlineData(SpatialBlockFace.PositiveZ, 0f, 0f, 1f)]
+    public void FaceAnchoredResizeKeepsOppositeFaceFixedOnAllSixSides(
+        SpatialBlockFace face,
+        float normalX,
+        float normalY,
+        float normalZ)
+    {
+        var structure = CreateStructure();
+        Vector3 normal = new(normalX, normalY, normalZ);
+        Vector3 originalCenter = normal;
+        Quaternion orientation = Quaternion.Identity;
+        var placement = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(originalCenter, BlockDimensions.Unit, orientation));
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+
+        Vector3 newSize = Vector3.One + Vector3.Abs(normal);
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0], new BlockDimensions(newSize), face));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Vector3 expectedCenter = originalCenter + normal * 0.5f;
+        Vector3 originalOppositeFaceCenter = originalCenter - normal * 0.5f;
+        Vector3 resizedOppositeFaceCenter = resized.Geometry.Center - normal;
+        Assert.Equal(expectedCenter, resized.Geometry.Center);
+        Assert.Equal(originalOppositeFaceCenter, resizedOppositeFaceCenter);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeCanShrinkTowardTheOppositeFace()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out long[] ids));
+
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0],
+            new BlockDimensions(new Vector3(0.5f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Assert.Equal(new Vector3(0.75f, 0f, 0f), resized.Geometry.Center);
+        Assert.Equal(new Vector3(0.5f, 0f, 0f), resized.Geometry.Center - Vector3.UnitX * 0.25f);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeUsesBlockLocalAxisForRotatedBlocks()
+    {
+        var structure = CreateStructure();
+        Quaternion orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+        Vector3 outward = Vector3.Transform(Vector3.UnitX, orientation);
+        var placement = new SpatialBlockPlacement(
+            structure.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(outward, BlockDimensions.Unit, orientation));
+        Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
+
+        Vector3 originalOppositeFaceCenter = placement.Geometry.ToStructurePoint(-Vector3.UnitX * 0.5f);
+        Assert.True(structure.TryResizeSpatialBlock(
+            ids[0],
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            SpatialBlockFace.PositiveX));
+
+        Assert.True(structure.TryGetSpatialBlock(ids[0], out SpatialBlock resized));
+        Vector3 expectedCenter = placement.Geometry.Center + outward * 0.5f;
+        Vector3 resizedOppositeFaceCenter = resized.Geometry.ToStructurePoint(-Vector3.UnitX);
+        Assert.InRange(Vector3.Distance(expectedCenter, resized.Geometry.Center), 0f, 1e-5f);
+        Assert.InRange(Vector3.Distance(originalOppositeFaceCenter, resizedOppositeFaceCenter), 0f, 1e-5f);
+        Assert.True(structure.IsSpatialBlockConnected(ids[0]));
+    }
+
+    [Fact]
+    public void FaceAnchoredResizeRejectsUndefinedFace()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks([
+            MakePlacement(structure, Vector3.UnitX)
+        ], out long[] ids));
+
+        Assert.False(structure.TryCreateSpatialResizeGeometry(
+            ids[0],
+            new BlockDimensions(new Vector3(2f, 1f, 1f)),
+            (SpatialBlockFace)999,
+            out _));
     }
 
     [Fact]
@@ -553,9 +648,10 @@ public sealed class BlockStructureSpatialTests
             new Vector3(0.5f, 0.2f, -0.1f),
             Vector3.UnitX,
             dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f),
             out SpatialBlockPlacement placement));
 
-        Assert.Equal(new Vector3(1f, 0f, -0.125f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0.2f, -0.1f), placement.Geometry.Center);
         Assert.Equal(dimensions, placement.Geometry.Dimensions);
         Assert.Equal(Quaternion.Identity, placement.Geometry.Orientation);
     }
@@ -576,9 +672,10 @@ public sealed class BlockStructureSpatialTests
             hitPoint,
             normal,
             dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f),
             out SpatialBlockPlacement placement));
 
-        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.125f);
+        Vector3 expectedLocalCenter = new(1.5f, 0f, 0.2f);
         Vector3 expectedCenter = target.Center
             + Vector3.Transform(expectedLocalCenter, orientation);
         Assert.InRange(Vector3.Distance(expectedCenter, placement.Geometry.Center), 0f, 1e-5f);
@@ -594,12 +691,15 @@ public sealed class BlockStructureSpatialTests
         ushort blockId = CreateRegistry().Get("hull").Id;
 
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
-            blockId, target, Vector3.Zero, Vector3.Zero, dimensions, out _));
+            blockId, target, Vector3.Zero, Vector3.Zero, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
             blockId, target, Vector3.Zero,
-            Vector3.Normalize(new Vector3(1f, 1f, 0f)), dimensions, out _));
+            Vector3.Normalize(new Vector3(1f, 1f, 0f)), dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
         Assert.False(SpatialBlockPlacementBuilder.TryCreateOnFace(
-            0, target, Vector3.UnitX * 0.5f, Vector3.UnitX, dimensions, out _));
+            0, target, Vector3.UnitX * 0.5f, Vector3.UnitX, dimensions,
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Off, 0.25f), out _));
     }
 
     [Fact]
@@ -616,12 +716,13 @@ public sealed class BlockStructureSpatialTests
             hitPoint,
             Vector3.UnitX,
             new BlockDimensions(new Vector3(1f, 2f, 0.25f)),
+            new SpatialBlockPlacementSettings(SpatialBlockSnapMode.Local, 0.25f),
             out SpatialBlockPlacement placement));
 
         Assert.True(structure.TryPlaceSpatialBlocks([placement], out long[] ids));
         Assert.Single(ids);
         Assert.True(structure.IsSpatialBlockConnected(ids[0]));
-        Assert.Equal(new Vector3(1f, 0f, 0.125f), placement.Geometry.Center);
+        Assert.Equal(new Vector3(1f, 0f, 0f), placement.Geometry.Center);
         Assert.Equal(11f, structure.Stats.TotalMass, 5);
     }
 
@@ -914,7 +1015,7 @@ public sealed class BlockStructureSpatialTests
         long instanceId = legacy.InstanceId;
 
         var dimensions = new BlockDimensions(new Vector3(1f, 2f, 0.5f));
-        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions));
+        Assert.True(structure.TryResizeSpatialBlock(instanceId, dimensions, SpatialBlockFace.PositiveX));
 
         Assert.False(structure.IsLegacySpatialBlock(instanceId));
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
@@ -938,7 +1039,7 @@ public sealed class BlockStructureSpatialTests
         long instanceId = legacy.InstanceId;
 
         Assert.True(structure.TryResizeSpatialBlock(
-            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f))));
+            instanceId, new BlockDimensions(new Vector3(1f, 2f, 0.5f)), SpatialBlockFace.PositiveX));
         Assert.True(structure.TryGetSpatialBlock(instanceId, out SpatialBlock before));
 
         Assert.True(structure.CanRotateSpatialBlocks(
@@ -1021,7 +1122,7 @@ public sealed class BlockStructureSpatialTests
         long id = legacy.InstanceId;
         BlockDimensions resized = new(new Vector3(1f, 2f, 0.5f));
 
-        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized)));
+        Assert.True(structure.TryExecuteBuilderEdit(() => structure.TryResizeSpatialBlock(id, resized, SpatialBlockFace.PositiveX)));
         Assert.False(structure.IsLegacySpatialBlock(id));
         Assert.True(structure.Grid.GetBlock(x, y, z).IsAir);
         Assert.True(structure.TryGetSpatialBlock(id, out SpatialBlock promoted));

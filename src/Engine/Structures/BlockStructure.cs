@@ -309,16 +309,18 @@ public partial class BlockStructure : SceneObject
     }
 
     /// <summary>
-    /// Рассчитывает новый центр свободного блока при изменении габаритов.
-    /// Ближайшая соприкасающаяся грань используется как опора и остаётся на месте.
+    /// Рассчитывает изменение размера относительно явно выбранной грани.
+    /// Противоположная грань остаётся неподвижной; серверу не требуется угадывать опорный блок.
     /// </summary>
     public bool TryCreateSpatialResizeGeometry(
         long instanceId,
         BlockDimensions dimensions,
+        SpatialBlockFace face,
         out BlockInstanceGeometry geometry)
     {
         geometry = default;
-        if (!dimensions.IsValid || instanceId == _coreSpatialInstanceId
+        if (!dimensions.IsValid || !Enum.IsDefined(face)
+            || instanceId == _coreSpatialInstanceId
             || !_spatialWorld.TryGet(instanceId, out SpatialBlock current))
             return false;
 
@@ -327,54 +329,40 @@ public partial class BlockStructure : SceneObject
             || !definition.AllowsSize(dimensions.Value))
             return false;
 
-        SpatialBlock? nearestSupport = null;
-        float nearestDistance = float.PositiveInfinity;
-        foreach (SpatialBlock candidate in _spatialWorld.QueryNearby(current.Geometry, SpatialContactTolerance))
+        Vector3 localNormal = face switch
         {
-            if (candidate.InstanceId == instanceId
-                || !_connectedSpatialIds.Contains(candidate.InstanceId)
-                || !_spatialWorld.TouchesFace(current, candidate, SpatialContactTolerance))
-                continue;
-
-            float distance = Vector3.DistanceSquared(current.Geometry.Center, candidate.Geometry.Center);
-            if (distance < nearestDistance)
-            {
-                nearestDistance = distance;
-                nearestSupport = candidate;
-            }
-        }
-
-        if (nearestSupport is not SpatialBlock support)
+            SpatialBlockFace.NegativeX => -Vector3.UnitX,
+            SpatialBlockFace.PositiveX => Vector3.UnitX,
+            SpatialBlockFace.NegativeY => -Vector3.UnitY,
+            SpatialBlockFace.PositiveY => Vector3.UnitY,
+            SpatialBlockFace.NegativeZ => -Vector3.UnitZ,
+            SpatialBlockFace.PositiveZ => Vector3.UnitZ,
+            _ => Vector3.Zero
+        };
+        if (localNormal == Vector3.Zero)
             return false;
 
-        Vector3 localDelta = Vector3.Transform(
-            support.Geometry.Center - current.Geometry.Center,
-            Quaternion.Inverse(current.Geometry.Orientation));
-        Vector3 absolute = Vector3.Abs(localDelta);
-        Vector3 supportDirection;
-        if (absolute.X >= absolute.Y && absolute.X >= absolute.Z)
-            supportDirection = new Vector3(MathF.Sign(localDelta.X), 0f, 0f);
-        else if (absolute.Y >= absolute.Z)
-            supportDirection = new Vector3(0f, MathF.Sign(localDelta.Y), 0f);
-        else
-            supportDirection = new Vector3(0f, 0f, MathF.Sign(localDelta.Z));
+        Vector3 oldSize = current.Geometry.Dimensions.Value;
+        Vector3 newSize = dimensions.Value;
+        int axis = MathF.Abs(localNormal.X) > 0.5f ? 0
+            : MathF.Abs(localNormal.Y) > 0.5f ? 1 : 2;
+        float oldExtent = axis == 0 ? oldSize.X : axis == 1 ? oldSize.Y : oldSize.Z;
+        float newExtent = axis == 0 ? newSize.X : axis == 1 ? newSize.Y : newSize.Z;
+        float halfExtentDelta = (newExtent - oldExtent) * 0.5f;
 
-        if (supportDirection == Vector3.Zero)
-            return false;
-
-        Vector3 oldHalf = current.Geometry.Dimensions.Value * 0.5f;
-        Vector3 newHalf = dimensions.Value * 0.5f;
-        float oldExtent = Vector3.Dot(Vector3.Abs(supportDirection), oldHalf);
-        float newExtent = Vector3.Dot(Vector3.Abs(supportDirection), newHalf);
-        Vector3 direction = Vector3.Transform(supportDirection, current.Geometry.Orientation);
-        Vector3 center = current.Geometry.Center + direction * (oldExtent - newExtent);
+        Vector3 localCenterOffset = localNormal * halfExtentDelta;
+        Vector3 center = current.Geometry.Center
+            + Vector3.Transform(localCenterOffset, current.Geometry.Orientation);
         geometry = new BlockInstanceGeometry(center, dimensions, current.Geometry.Orientation);
         return geometry.IsValid;
     }
 
-    /// <summary>Изменяет габариты одного freeform-блока, сохраняя контакт с ближайшей опорной гранью.</summary>
-    public bool TryResizeSpatialBlock(long instanceId, BlockDimensions dimensions) =>
-        TryCreateSpatialResizeGeometry(instanceId, dimensions, out BlockInstanceGeometry geometry)
+    /// <summary>Изменяет габариты одного freeform-блока, закрепляя грань, противоположную выбранной.</summary>
+    public bool TryResizeSpatialBlock(
+        long instanceId,
+        BlockDimensions dimensions,
+        SpatialBlockFace face) =>
+        TryCreateSpatialResizeGeometry(instanceId, dimensions, face, out BlockInstanceGeometry geometry)
         && TrySetSpatialGeometry(instanceId, geometry);
 
     /// <summary>Проверяет перенос выбранной группы свободных OBB-блоков без изменения структуры.</summary>
