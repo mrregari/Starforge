@@ -8,12 +8,21 @@ public enum SpatialBlockSnapMode
 {
     /// <summary>Точное размещение в точке попадания курсора.</summary>
     Off,
-    /// <summary>Локальная сетка с началом в центре опорного блока.</summary>
-    Local
+    /// <summary>Центр нового блока совмещается с центром опорного блока.</summary>
+    Middle,
+    /// <summary>Сетка центрирована по опорному блоку и следует его локальным осям.</summary>
+    Local,
+    /// <summary>Центр блока привязывается к сетке координат корабля.</summary>
+    Global,
+    /// <summary>Нижний угол проекции блока привязывается к сетке координат корабля.</summary>
+    VoxelGrid
 }
 
 /// <summary>Настройки сетки размещения. Визуализация сетки хранится отдельно от геометрии.</summary>
-public readonly record struct SpatialBlockPlacementSettings(SpatialBlockSnapMode SnapMode, float GridSize)
+public readonly record struct SpatialBlockPlacementSettings(
+    SpatialBlockSnapMode SnapMode,
+    float GridSize,
+    Vector3 GridOrigin = default)
 {
     public const float MinimumGridSize = 0.001f;
     public const float MaximumGridSize = 1000f;
@@ -22,7 +31,8 @@ public readonly record struct SpatialBlockPlacementSettings(SpatialBlockSnapMode
         Enum.IsDefined(SnapMode)
         && float.IsFinite(GridSize)
         && GridSize >= MinimumGridSize
-        && GridSize <= MaximumGridSize;
+        && GridSize <= MaximumGridSize
+        && IsFinite(GridOrigin);
 }
 
 /// <summary>Строит геометрию нового блока, прилегающего к выбранной грани существующего блока.</summary>
@@ -32,9 +42,9 @@ public static class SpatialBlockPlacementBuilder
     private const float HitPointTolerance = 1e-3f;
 
     /// <summary>
-    /// Размещает новый блок на выбранной грани. Off использует точку попадания без округления;
-    /// Local округляет касательные координаты относительно центра опорного блока.
-    /// Ориентация нового блока наследуется от опорного экземпляра.
+    /// Размещает блок на выбранной грани. Off использует точку курсора; Middle центрирует
+    /// блок по опоре; Local использует оси опорного блока; Global привязывает центр к
+    /// сетке корабля; VoxelGrid привязывает касательные грани блока к той же сетке.
     /// </summary>
     public static bool TryCreateOnFace(
         ushort blockId,
@@ -78,7 +88,6 @@ public static class SpatialBlockPlacementBuilder
 
         Vector3 targetHalf = targetGeometry.Dimensions.Value * 0.5f;
         Vector3 placementHalf = dimensions.Value * 0.5f;
-        Vector3 localCenter = Vector3.Zero;
 
         // Курсор должен указывать именно на выбранную грань опорного блока.
         if (MathF.Abs(
@@ -87,7 +96,7 @@ public static class SpatialBlockPlacementBuilder
             return false;
 
         // Точка прицеливания должна лежать внутри прямоугольника опорной грани.
-        // Новый блок может выступать за её края, но должен иметь ненулевую площадь контакта.
+        // Сам размещаемый блок вправе выступать за её края.
         for (int axis = 0; axis < 3; axis++)
         {
             if (axis == normalAxis)
@@ -98,42 +107,176 @@ public static class SpatialBlockPlacementBuilder
                 return false;
         }
 
-        // Новый блок касается опорной грани без зазора и без пересечения.
+        Vector3 localCenter = Vector3.Zero;
         SetComponent(
             ref localCenter,
             normalAxis,
             normalSign * (GetComponent(targetHalf, normalAxis) + GetComponent(placementHalf, normalAxis)));
 
-        // Касательные координаты задаются выбранным режимом; размер нового блока на шаг сетки не влияет.
-        for (int axis = 0; axis < 3; axis++)
+        Vector3 center;
+        if (settings.SnapMode is SpatialBlockSnapMode.Global or SpatialBlockSnapMode.VoxelGrid)
         {
-            if (axis == normalAxis)
-                continue;
-
-            float coordinate = GetComponent(localHit, axis);
-            if (settings.SnapMode == SpatialBlockSnapMode.Local)
+            if (!TryCreateGlobalGridCenter(
+                targetGeometry, hitPoint, normal, dimensions,
+                settings, out center))
+                return false;
+        }
+        else
+        {
+            for (int axis = 0; axis < 3; axis++)
             {
-                coordinate = SnapLocalCoordinate(
-                    coordinate,
-                    GetComponent(targetHalf, axis),
-                    GetComponent(placementHalf, axis),
-                    settings.GridSize);
+                if (axis == normalAxis)
+                    continue;
+
+                float coordinate = settings.SnapMode switch
+                {
+                    SpatialBlockSnapMode.Middle => 0f,
+                    SpatialBlockSnapMode.Local => SnapLocalCoordinate(
+                        GetComponent(localHit, axis),
+                        GetComponent(targetHalf, axis),
+                        GetComponent(placementHalf, axis),
+                        settings.GridSize),
+                    _ => GetComponent(localHit, axis)
+                };
+                SetComponent(ref localCenter, axis, coordinate);
             }
 
-            SetComponent(ref localCenter, axis, coordinate);
+            center = targetGeometry.Center
+                + Vector3.Transform(localCenter, targetGeometry.Orientation);
         }
 
-        Vector3 center = targetGeometry.Center
-            + Vector3.Transform(localCenter, targetGeometry.Orientation);
         if (!IsFinite(center))
             return false;
 
         var geometry = new BlockInstanceGeometry(center, dimensions, targetGeometry.Orientation);
+        // Важная гарантия для всех режимов: после округления блок всё ещё должен
+        // иметь положительную площадь контакта с выбранной гранью опоры.
+        if (!geometry.TouchesFace(targetGeometry))
+            return false;
+
         placement = new SpatialBlockPlacement(blockId, geometry);
         return true;
     }
 
-    private static float SnapLocalCoordinate(float coordinate, float supportHalfExtent, float placementHalfExtent, float gridSize)
+    private static bool TryCreateGlobalGridCenter(
+        BlockInstanceGeometry target,
+        Vector3 hitPoint,
+        Vector3 normal,
+        BlockDimensions placementDimensions,
+        SpatialBlockPlacementSettings settings,
+        out Vector3 center)
+    {
+        center = default;
+        if (!TryGetGlobalTangentBasis(normal, out Vector3 tangentU, out Vector3 tangentV))
+            return false;
+
+        Vector3 relativeHit = hitPoint - settings.GridOrigin;
+        Vector3 relativeTarget = target.Center - settings.GridOrigin;
+        Vector3 halfTarget = target.Dimensions.Value * 0.5f;
+        Vector3 halfPlacement = placementDimensions.Value * 0.5f;
+
+        float targetExtentU = ProjectedHalfExtent(halfTarget, target.Orientation, tangentU);
+        float targetExtentV = ProjectedHalfExtent(halfTarget, target.Orientation, tangentV);
+        float placementExtentU = ProjectedHalfExtent(halfPlacement, target.Orientation, tangentU);
+        float placementExtentV = ProjectedHalfExtent(halfPlacement, target.Orientation, tangentV);
+        float targetExtentNormal = ProjectedHalfExtent(halfTarget, target.Orientation, normal);
+        float placementExtentNormal = ProjectedHalfExtent(halfPlacement, target.Orientation, normal);
+
+        float targetU = Vector3.Dot(relativeTarget, tangentU);
+        float targetV = Vector3.Dot(relativeTarget, tangentV);
+        float hitU = Vector3.Dot(relativeHit, tangentU);
+        float hitV = Vector3.Dot(relativeHit, tangentV);
+        float phaseU = settings.SnapMode == SpatialBlockSnapMode.VoxelGrid ? placementExtentU : 0f;
+        float phaseV = settings.SnapMode == SpatialBlockSnapMode.VoxelGrid ? placementExtentV : 0f;
+
+        if (!TrySnapWithinContact(
+                hitU, settings.GridSize, phaseU,
+                targetU - targetExtentU - placementExtentU + ContactEpsilon,
+                targetU + targetExtentU + placementExtentU - ContactEpsilon,
+                out float centerU)
+            || !TrySnapWithinContact(
+                hitV, settings.GridSize, phaseV,
+                targetV - targetExtentV - placementExtentV + ContactEpsilon,
+                targetV + targetExtentV + placementExtentV - ContactEpsilon,
+                out float centerV))
+            return false;
+
+        float supportFaceNormal = Vector3.Dot(relativeTarget, normal) + targetExtentNormal;
+        float centerNormal = supportFaceNormal + placementExtentNormal;
+        center = settings.GridOrigin
+            + tangentU * centerU
+            + tangentV * centerV
+            + normal * centerNormal;
+        return IsFinite(center);
+    }
+
+    private static bool TrySnapWithinContact(
+        float coordinate,
+        float gridSize,
+        float phase,
+        float minimum,
+        float maximum,
+        out float snapped)
+    {
+        snapped = default;
+        if (!float.IsFinite(coordinate)
+            || !float.IsFinite(minimum)
+            || !float.IsFinite(maximum)
+            || minimum > maximum)
+            return false;
+
+        float minimumIndex = MathF.Ceiling((minimum - phase) / gridSize);
+        float maximumIndex = MathF.Floor((maximum - phase) / gridSize);
+        if (minimumIndex > maximumIndex)
+            return false;
+
+        float index = MathF.Round(
+            (coordinate - phase) / gridSize,
+            MidpointRounding.AwayFromZero);
+        index = Math.Clamp(index, minimumIndex, maximumIndex);
+        snapped = index * gridSize + phase;
+        return float.IsFinite(snapped);
+    }
+
+    private static bool TryGetGlobalTangentBasis(
+        Vector3 normal,
+        out Vector3 tangentU,
+        out Vector3 tangentV)
+    {
+        tangentU = default;
+        tangentV = default;
+        Vector3 normalized = Vector3.Normalize(normal);
+        Vector3[] axes = [Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ];
+        Vector3 reference = axes
+            .OrderBy(axis => MathF.Abs(Vector3.Dot(axis, normalized)))
+            .First();
+        Vector3 projected = reference - normalized * Vector3.Dot(reference, normalized);
+        if (projected.LengthSquared() < 1e-10f)
+            return false;
+
+        tangentU = Vector3.Normalize(projected);
+        tangentV = Vector3.Normalize(Vector3.Cross(normalized, tangentU));
+        return IsFinite(tangentU) && IsFinite(tangentV);
+    }
+
+    private static float ProjectedHalfExtent(
+        Vector3 halfDimensions,
+        Quaternion orientation,
+        Vector3 axis)
+    {
+        Vector3 blockX = Vector3.Transform(Vector3.UnitX, orientation);
+        Vector3 blockY = Vector3.Transform(Vector3.UnitY, orientation);
+        Vector3 blockZ = Vector3.Transform(Vector3.UnitZ, orientation);
+        return halfDimensions.X * MathF.Abs(Vector3.Dot(axis, blockX))
+            + halfDimensions.Y * MathF.Abs(Vector3.Dot(axis, blockY))
+            + halfDimensions.Z * MathF.Abs(Vector3.Dot(axis, blockZ));
+    }
+
+    private static float SnapLocalCoordinate(
+        float coordinate,
+        float supportHalfExtent,
+        float placementHalfExtent,
+        float gridSize)
     {
         // Не позволяем округлению увести блок за грань опоры так, чтобы он потерял контакт.
         float maximumCenterOffset = supportHalfExtent + placementHalfExtent - ContactEpsilon;
