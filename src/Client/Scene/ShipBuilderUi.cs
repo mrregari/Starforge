@@ -254,6 +254,20 @@ public static class ShipBuilderUi
                 ImGui.Text("RELEASE TO COMMIT  |  GREEN GHOST = VALID"u8);
             }
 
+            if (scene.ActiveTool == ShipBuilderTool.Select)
+            {
+                ImGui.Separator();
+                ImGui.Text("FILTER SELECTION BY CURRENT BLOCK"u8);
+                if (ImGui.Button("SELECT SAME PROTOTYPE##selection-filter"u8))
+                    scene.SelectMatchingBlocks(BlockSelectionFilterKind.Prototype);
+                if (ImGui.Button("ADD SAME PROTOTYPE##selection-filter-add"u8))
+                    scene.SelectMatchingBlocks(BlockSelectionFilterKind.Prototype, additive: true);
+                if (ImGui.Button("SELECT SAME SHAPE##selection-filter"u8))
+                    scene.SelectMatchingBlocks(BlockSelectionFilterKind.Shape);
+                if (ImGui.Button("ADD SAME SHAPE##selection-filter-add"u8))
+                    scene.SelectMatchingBlocks(BlockSelectionFilterKind.Shape, additive: true);
+            }
+
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
