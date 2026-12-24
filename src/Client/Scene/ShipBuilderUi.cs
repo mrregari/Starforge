@@ -263,6 +263,25 @@ public static class ShipBuilderUi
                 if (scene.SelectedBlock.Buildable
                     && ImGui.Button("REPLACE SELECTED BLOCKS##builder-replace"))
                     scene.ReplaceSelectedBlockTypes();
+
+                ImGui.Separator();
+                ImGui.Text("MIRROR SELECTED GROUP"u8);
+                Vector3 mirrorNormal = scene.SpatialMirrorPlaneNormal;
+                float normalX = mirrorNormal.X;
+                float normalY = mirrorNormal.Y;
+                float normalZ = mirrorNormal.Z;
+                bool normalChanged = ImGui.InputFloat("PLANE NORMAL X"u8, ref normalX);
+                normalChanged |= ImGui.InputFloat("PLANE NORMAL Y"u8, ref normalY);
+                normalChanged |= ImGui.InputFloat("PLANE NORMAL Z"u8, ref normalZ);
+                if (normalChanged)
+                    scene.TrySetSpatialMirrorPlaneNormal(new Vector3(normalX, normalY, normalZ));
+
+                float planeOffset = scene.SpatialMirrorPlaneCoordinate;
+                if (ImGui.InputFloat("PLANE OFFSET (m)"u8, ref planeOffset))
+                    scene.TrySetSpatialMirrorPlaneCoordinate(planeOffset);
+                ImGui.Text("PLANE: dot(point, normal) = offset"u8);
+                if (ImGui.Button("MIRROR SELECTED GROUP##builder-mirror-selected"))
+                    scene.MirrorSelectedGroup();
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
