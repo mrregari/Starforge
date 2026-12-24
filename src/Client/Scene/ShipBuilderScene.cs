@@ -4339,12 +4339,16 @@ public sealed class ShipBuilderScene
             return false;
 
         SpatialClipboardBlock root = _spatialClipboard[0];
+        var placementSettings = new SpatialBlockPlacementSettings(
+            _spatialPlacementSnapMode,
+            _spatialPlacementGridSize);
         if (!SpatialBlockPlacementBuilder.TryCreateOnFace(
             root.BlockId,
             targetGeometry,
             hitPoint,
             outwardNormal,
             root.Dimensions,
+            placementSettings,
             out SpatialBlockPlacement rootPlacement))
             return false;
 
