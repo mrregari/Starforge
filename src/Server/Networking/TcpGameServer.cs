@@ -906,6 +906,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.MirrorBlockGroup)
+                {
+                    ClientMirrorBlockGroupCommand? mirror =
+                        JsonSerializer.Deserialize<ClientMirrorBlockGroupCommand>(line, JsonOptions);
+                    if (mirror is null)
+                        break;
+
+                    await ProcessMirrorBlockGroupCommandAsync(connection, mirror, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ReplaceBlockTypes)
                 {
                     ClientReplaceBlockTypesCommand? replacement =
@@ -2252,6 +2263,47 @@ public sealed class TcpGameServer(
         message = $"Добыто {acceptedUnits} ед. {resourceName}. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}."
             + (depleted ? " Астероид полностью истощён и удалён." : $" Остаток астероида: {asteroid.RemainingReserve}/{asteroid.MaximumReserve}.");
         return acceptedUnits > 0;
+    }
+
+    private async Task ProcessMirrorBlockGroupCommandAsync(
+        ClientConnection sender,
+        ClientMirrorBlockGroupCommand command,
+        CancellationToken cancellationToken)
+    {
+        string message = "Зеркальное копирование доступно только в личном строительном пространстве.";
+        bool accepted = false;
+        lock (_simulationLock)
+        {
+            if (sender.IsBuilderMode && command.IsValid)
+            {
+                accepted = sender.BuilderWorld.TryMirrorSpatialBlocks(
+                    command.SourceInstanceIds!,
+                    command.PlaneNormal,
+                    command.PlaneOffset,
+                    out _,
+                    out message);
+            }
+            else if (!command.IsValid)
+            {
+                message = "Запрос зеркального копирования содержит некорректное выделение или плоскость.";
+            }
+        }
+
+        if (accepted)
+            sender.Revision++;
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        // Приватное строительное пространство реплицируется только владельцу.
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
     private async Task ProcessReplaceBlockTypesCommandAsync(
