@@ -73,7 +73,7 @@ public sealed class SpatialBlockWorld
     public ConvexBlockShape ResolveShape(SpatialBlock block) =>
         block.ShapeOverride is { } shape
             ? ConvexBlockShapeLibrary.Get(shape)
-            : ResolveShape(block);
+            : _shapeResolver(block.Block.Id);
 
     public int Count => _blocks.Count;
 
