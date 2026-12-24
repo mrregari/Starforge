@@ -38,7 +38,7 @@ public sealed class SectorPersistenceTests
             spatialRotation);
         ushort spatialBlockId = content.Blocks.Get("block_hull").Id;
         Assert.True(shipStructure.TryPlaceSpatialBlocks(
-            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry, BlockShapeKind.BeveledBox)],
+            [new SpatialBlockPlacement(spatialBlockId, spatialGeometry, BlockShapeKind.MirroredWedge)],
             out long[] spatialIds));
         long expectedSpatialId = Assert.Single(spatialIds);
         ship.SetComponent(new ShipStructureComponent(shipStructure));
@@ -59,7 +59,7 @@ public sealed class SectorPersistenceTests
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
         Assert.Equal(expectedSpatialId, capturedSpatial.InstanceId);
         Assert.Equal("block_hull", capturedSpatial.PrototypeId);
-        Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
+        Assert.Equal(BlockShapeKind.MirroredWedge, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
@@ -100,7 +100,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(capturedSpatial.Center, loadedSpatial.Center);
             Assert.Equal(capturedSpatial.Size, loadedSpatial.Size);
             Assert.Equal(capturedSpatial.Orientation, loadedSpatial.Orientation);
-            Assert.Equal(BlockShapeKind.BeveledBox, loadedSpatial.ShapeOverride);
+            Assert.Equal(BlockShapeKind.MirroredWedge, loadedSpatial.ShapeOverride);
 
             var destinationManager = new SectorRuntimeManager(galaxy, content);
             SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
@@ -123,7 +123,7 @@ public sealed class SectorPersistenceTests
             SpatialBlock restoredShapeBlock = Assert.Single(
                 restoredStructure.EnumerateSpatialBlocks(),
                 block => block.InstanceId == expectedSpatialId);
-            Assert.Equal(BlockShapeKind.BeveledBox, restoredShapeBlock.ShapeOverride);
+            Assert.Equal(BlockShapeKind.MirroredWedge, restoredShapeBlock.ShapeOverride);
             Assert.Equal(
                 shipStructure.Grid.GetBlock(shipStructure.Core.X + 1, shipStructure.Core.Y, shipStructure.Core.Z),
                 restoredStructure.Grid.GetBlock(restoredStructure.Core.X + 1, restoredStructure.Core.Y, restoredStructure.Core.Z));
