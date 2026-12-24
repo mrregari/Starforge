@@ -98,7 +98,7 @@ public sealed class BlockStructureMirrorTests
         var structure = CreateStructure();
         var legacyCell = (X: structure.Core.X + 1, Y: structure.Core.Y, Z: structure.Core.Z);
         Assert.True(structure.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
-        Assert.True(structure.TryGetLegacySpatialBlock(
+        Assert.True(structure.TryGetLegacySpatialBlockForCell(
             legacyCell.X, legacyCell.Y, legacyCell.Z, out SpatialBlock legacySource));
         Assert.True(structure.TryPlaceSpatialBlocks([
             MakePlacement(structure, new Vector3(2f, 0f, 0f))
@@ -182,7 +182,7 @@ public sealed class BlockStructureMirrorTests
             MakePlacement(structure, Vector3.UnitX)
         ], out long[] ids));
         long sourceId = Assert.Single(ids);
-        Assert.True(structure.TryGetLegacySpatialBlock(
+        Assert.True(structure.TryGetLegacySpatialBlockForCell(
             structure.Core.X, structure.Core.Y, structure.Core.Z, out SpatialBlock core));
 
         Assert.False(structure.TryMirrorSpatialBlocks(
