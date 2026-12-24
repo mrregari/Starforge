@@ -205,6 +205,43 @@ public sealed class ShipBlueprintFileStoreTests
     }
 
     [Fact]
+    public async Task ListCompatibleAsync_MarksMissingPrototypeAsInvalidInsteadOfHidingEntry()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            Guid id = await store.SaveNewAsync(CreateDocument());
+
+            var prototypes = new Engine.Prototypes.PrototypeManager();
+            prototypes.LoadYaml("""
+                id: core
+                name: Core
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "10"
+                      maxHealth: "100"
+                      isCore: "true"
+                      canResize: "false"
+                """);
+            var registry = BlockRegistry.Build(
+                prototypes,
+                GameShared.Content.GameComponentFactories.CreateDefault());
+
+            ShipBlueprintFileEntry entry = Assert.Single(await store.ListCompatibleAsync(registry));
+            Assert.Equal(id, entry.Id);
+            Assert.False(entry.IsValid);
+            Assert.Contains("несовместим", entry.Error, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LoadCompatibleAsync_ValidatesCurrentPrototypeRegistry()
     {
         string root = CreateTemporaryDirectory();
