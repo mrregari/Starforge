@@ -48,6 +48,7 @@ internal sealed class ClientConnection : IDisposable
     private int _blueprintUploadNextChunkIndex;
     private string? _blueprintUploadSha256;
     private DateTimeOffset _blueprintUploadExpiresAtUtc;
+    private int _blueprintUploadSlotHeld;
     private int _disposed;
 
     public ClientConnection(
@@ -92,6 +93,24 @@ internal sealed class ClientConnection : IDisposable
     public Guid PlayerId { get; }
     public string DisplayName { get; }
     public Block[] LastSentBlocks { get; private set; }
+    public bool HasBlueprintUpload => _blueprintUploadBuffer is not null;
+
+    public bool TryReserveBlueprintUploadSlot() =>
+        Interlocked.CompareExchange(ref _blueprintUploadSlotHeld, 1, 0) == 0;
+
+    public bool TryReleaseBlueprintUploadSlot() =>
+        Interlocked.Exchange(ref _blueprintUploadSlotHeld, 0) == 1;
+
+    public bool TryExpireBlueprintUpload(long requestId)
+    {
+        if (_blueprintUploadBuffer is null
+            || requestId != _blueprintUploadRequestId
+            || DateTimeOffset.UtcNow <= _blueprintUploadExpiresAtUtc)
+            return false;
+
+        ClearBlueprintUpload();
+        return true;
+    }
     public long Revision { get; set; }
     public long EntityRevision { get; set; }
     public Vector3 SuspendedLinearVelocity { get; set; }
@@ -181,7 +200,12 @@ internal sealed class ClientConnection : IDisposable
             return false;
         }
 
-        ClearBlueprintUpload();
+        if (_blueprintUploadBuffer is not null)
+        {
+            error = "Другая передача чертежа уже выполняется.";
+            return false;
+        }
+
         _blueprintUploadBuffer = new MemoryStream(command.TotalBytes);
         _blueprintUploadRequestId = command.RequestId;
         _blueprintUploadExpectedRevision = command.ExpectedRevision;
@@ -239,7 +263,6 @@ internal sealed class ClientConnection : IDisposable
 
         _blueprintUploadBuffer.Write(command.Data);
         _blueprintUploadNextChunkIndex++;
-        _blueprintUploadExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(45);
         if (_blueprintUploadNextChunkIndex < _blueprintUploadChunkCount)
         {
             error = string.Empty;
