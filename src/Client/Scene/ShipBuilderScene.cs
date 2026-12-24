@@ -2533,11 +2533,20 @@ public sealed class ShipBuilderScene
             && TryGetSingleSelectedSpatialBlock(out SpatialBlock scaleAnchor))
         {
             Vector3 dimensions = scaleAnchor.Geometry.Dimensions.Value;
-            switch (_spatialScaleGizmoAxis)
+            switch (_spatialScaleGizmoFace)
             {
-                case BlockRotationAxis.X: dimensions.X += _spatialScaleGizmoDelta; break;
-                case BlockRotationAxis.Y: dimensions.Y += _spatialScaleGizmoDelta; break;
-                case BlockRotationAxis.Z: dimensions.Z += _spatialScaleGizmoDelta; break;
+                case SpatialBlockFace.NegativeX:
+                case SpatialBlockFace.PositiveX:
+                    dimensions.X += _spatialScaleGizmoDelta;
+                    break;
+                case SpatialBlockFace.NegativeY:
+                case SpatialBlockFace.PositiveY:
+                    dimensions.Y += _spatialScaleGizmoDelta;
+                    break;
+                case SpatialBlockFace.NegativeZ:
+                case SpatialBlockFace.PositiveZ:
+                    dimensions.Z += _spatialScaleGizmoDelta;
+                    break;
             }
 
             if (BlockDimensions.TryCreate(dimensions, out BlockDimensions resizedDimensions)
@@ -3038,7 +3047,7 @@ public sealed class ShipBuilderScene
         float nearestDistance = float.PositiveInfinity;
 
         foreach (BlockRotationAxis axis in Enum.GetValues<BlockRotationAxis>())
-        foreach (int sign in new[] { -1, 1 })
+        for (int sign = -1; sign <= 1; sign += 2)
         {
             Vector3 localDirection = GetRotationAxisVector(axis) * sign;
             Vector3 direction = Vector3.Normalize(Vector3.Transform(
