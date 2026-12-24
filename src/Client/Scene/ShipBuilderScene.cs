@@ -3034,7 +3034,6 @@ public sealed class ShipBuilderScene
         Vector3 halfSize = anchor.Geometry.Dimensions.Value * 0.5f;
         bool found = false;
         BlockRotationAxis selectedAxis = BlockRotationAxis.X;
-        int selectedSign = 1;
         SpatialBlockFace selectedFace = SpatialBlockFace.PositiveX;
         Vector3 selectedDirection = Vector3.UnitX;
         Vector3 selectedPivot = anchor.Geometry.Center;
@@ -3057,7 +3056,6 @@ public sealed class ShipBuilderScene
             found = true;
             nearestDistance = distance;
             selectedAxis = axis;
-            selectedSign = sign;
             selectedFace = ToSpatialBlockFace(axis, sign);
             selectedDirection = direction;
             selectedPivot = facePivot;
