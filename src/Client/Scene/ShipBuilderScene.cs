@@ -94,6 +94,12 @@ public sealed class ShipBuilderScene
     private BlockStructure? _blueprintPreviewStructure;
     private ShipBlueprintDocument? _blueprintPreviewDocument;
     private bool _blueprintPreviewPending;
+    private long _blueprintImportPreviewRequestId;
+    private long _blueprintImportCommitRequestId;
+    private Guid? _blueprintImportToken;
+    private long _blueprintImportExpectedRevision = -1;
+    private long? _blueprintImportCommittedRevision;
+    private Task<bool>? _blueprintImportSendTask;
     private string _blueprintStatus = "Локальная библиотека чертежей загружается...";
     private readonly FreeCamera _builderCamera;
     private readonly FreeCamera _gameplayCamera;
@@ -380,9 +386,12 @@ public sealed class ShipBuilderScene
     public bool HasBlueprintPreview => _blueprintPreviewStructure is not null;
     public bool BlueprintPreviewPending => _blueprintPreviewPending;
     public bool CanApplyBlueprintPreview => Mode == ClientGameMode.Builder
-        && _networkClient is null
         && _blueprintPreviewStructure is not null
-        && _blueprintPreviewDocument is not null;
+        && _blueprintPreviewDocument is not null
+        && !_blueprintPreviewPending
+        && (_networkClient is null || _blueprintImportToken.HasValue);
+    public bool BlueprintPreviewServerApproved => _networkClient is not null && _blueprintImportToken.HasValue;
+    public bool BlueprintImportAwaitingSync => _blueprintImportCommittedRevision.HasValue;
     public StructureStats? BlueprintPreviewStats => _blueprintPreviewStructure?.Stats;
     public string BlueprintPreviewName => _blueprintPreviewDocument?.Name ?? string.Empty;
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
@@ -534,12 +543,15 @@ public sealed class ShipBuilderScene
     /// <summary>Загружает чертёж, проверяет прототипы и строит отдельную preview-структуру.</summary>
     public void PreviewBlueprint(Guid id)
     {
-        if (Mode != ClientGameMode.Builder || BlueprintOperationPending)
+        if (Mode != ClientGameMode.Builder || BlueprintOperationPending || _blueprintPreviewPending)
         {
             _blueprintStatus = "Предпросмотр недоступен: проверьте режим верфи и состояние библиотеки.";
             return;
         }
 
+        ClearBlueprintNetworkState(notifyServer: true);
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
         _blueprintPreviewPending = true;
         _blueprintStatus = "Проверка чертежа и построение предпросмотра...";
         _blueprintOperation = PreviewBlueprintAsync(id);
@@ -563,6 +575,10 @@ public sealed class ShipBuilderScene
     /// Применяет просмотренную конструкцию только в автономной верфи.
     /// Сетевой импорт требует отдельной server-authoritative транзакции.
     /// </summary>
+    /// <summary>
+    /// Применяет локальный предпросмотр или отправляет серверу подтверждение одноразового token.
+    /// В сетевой верфи реальную структуру заменяет только авторитетный сервер.
+    /// </summary>
     public bool ApplyBlueprintPreview()
     {
         if (!CanApplyBlueprintPreview
@@ -570,9 +586,27 @@ public sealed class ShipBuilderScene
             || _blueprintPreviewDocument is null)
         {
             _blueprintStatus = _networkClient is not null
-                ? "Применение чертежа в сетевой верфи пока не поддерживается серверным протоколом."
+                ? "Сначала дождитесь серверной проверки чертежа."
                 : "Сначала выберите совместимый чертёж для предпросмотра.";
             return false;
+        }
+
+        if (_networkClient is not null)
+        {
+            if (_blueprintImportToken is not Guid token
+                || !_networkClient.SendBlueprintImportCommit(
+                    token,
+                    _blueprintImportExpectedRevision,
+                    out long requestId))
+            {
+                _blueprintStatus = "Не удалось отправить подтверждение импорта серверу.";
+                return false;
+            }
+
+            _blueprintImportCommitRequestId = requestId;
+            _blueprintPreviewPending = true;
+            _blueprintStatus = "Подтверждение отправлено. Ожидание атомарной замены серверной верфи...";
+            return true;
         }
 
         BlockStructure replacementBuilder = _blueprintPreviewStructure;
@@ -594,8 +628,6 @@ public sealed class ShipBuilderScene
             return false;
         }
 
-        // Preview полностью восстановлен и проверен до этой точки. Меняем ссылки только
-        // после успешного Restore, поэтому ошибка импорта не затрагивает текущий корабль.
         _builderShip = replacementBuilder;
         _gameplayShip = replacementGameplay;
         Ship = _builderShip;
@@ -608,6 +640,108 @@ public sealed class ShipBuilderScene
         float previewDistance = Math.Clamp(Ship.Stats.BoundsSize.Length() * 1.35f, 18f, 80f);
         _builderCamera.BeginOrbit(previewCenter, previewDistance);
         RefreshActiveStructures();
+        ResetBuilderInteractionState();
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintPreviewPending = false;
+        _blueprintStatus = $"Чертёж «{document.Name}» загружен в личную верфь. Игровой корабль заменится при публикации.";
+        PrintStats();
+        return true;
+    }
+
+    public void CancelBlueprintPreview()
+    {
+        if (_blueprintPreviewPending || _blueprintImportCommittedRevision.HasValue)
+        {
+            _blueprintStatus = "Дождитесь завершения операции импорта.";
+            return;
+        }
+
+        ClearBlueprintNetworkState(notifyServer: true);
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        _blueprintStatus = "Предпросмотр чертежа закрыт; текущий корабль не изменён.";
+    }
+
+    private void StartNetworkBlueprintPreview(ShipBlueprintDocument document)
+    {
+        if (_networkClient is null)
+            return;
+
+        if (_worldRevision < 0)
+        {
+            _blueprintPreviewPending = false;
+            _blueprintStatus = "Нет актуальной ревизии серверной верфи. Обновите состояние и повторите предпросмотр.";
+            return;
+        }
+
+        (long requestId, Task<bool> sendTask) =
+            _networkClient.QueueBlueprintImportPreview(document, _worldRevision);
+        if (requestId == 0)
+        {
+            _blueprintPreviewPending = false;
+            _blueprintStatus = "Не удалось подготовить передачу чертежа серверу.";
+            return;
+        }
+
+        _blueprintImportPreviewRequestId = requestId;
+        _blueprintImportSendTask = sendTask;
+        _blueprintPreviewPending = true;
+        _blueprintStatus = "Отправка чертежа серверу частями; локальная верфь пока не меняется...";
+    }
+
+    private void PollNetworkBlueprintUpload()
+    {
+        if (_blueprintImportSendTask is not { IsCompleted: true } completed)
+            return;
+
+        _blueprintImportSendTask = null;
+        bool sent;
+        try
+        {
+            sent = completed.GetAwaiter().GetResult();
+        }
+        catch (Exception exception) when (
+            exception is OperationCanceledException
+                or IOException
+                or InvalidOperationException)
+        {
+            sent = false;
+        }
+
+        if (sent || _blueprintImportPreviewRequestId == 0)
+            return;
+
+        _networkClient?.SendBlueprintImportCancel(
+            _blueprintImportPreviewRequestId,
+            token: null,
+            out _);
+        _blueprintImportPreviewRequestId = 0;
+        _blueprintPreviewPending = false;
+        _blueprintStatus = "Передача чертежа прервана. Повторите предпросмотр.";
+    }
+
+    private void ClearBlueprintNetworkState(bool notifyServer)
+    {
+        if (notifyServer && _networkClient is not null
+            && (_blueprintImportPreviewRequestId > 0 || _blueprintImportToken.HasValue))
+        {
+            _networkClient.SendBlueprintImportCancel(
+                _blueprintImportPreviewRequestId,
+                _blueprintImportToken,
+                out _);
+        }
+
+        _blueprintImportPreviewRequestId = 0;
+        _blueprintImportCommitRequestId = 0;
+        _blueprintImportToken = null;
+        _blueprintImportExpectedRevision = -1;
+        _blueprintImportCommittedRevision = null;
+        _blueprintImportSendTask = null;
+    }
+
+    private void ResetBuilderInteractionState()
+    {
         CancelSpatialMoveGizmo();
         CancelSpatialScaleGizmo();
         CancelSpatialRotationGizmo();
@@ -618,6 +752,7 @@ public sealed class ShipBuilderScene
         _spatialGhostPreview = null;
         _spatialGhostPreviews.Clear();
         _ghostPreview.Clear();
+        _ghostPreviewValid = false;
         _clipboard = null;
         _spatialClipboard = null;
         _targetStructure = null;
@@ -625,24 +760,6 @@ public sealed class ShipBuilderScene
         _weaponCountStructure = null;
         _feedbackStructure = null;
         _debugPreviousPosition = Ship.Transform.Position;
-        _blueprintPreviewStructure = null;
-        _blueprintPreviewDocument = null;
-        _blueprintStatus = $"Чертёж «{document.Name}» загружен в личную верфь. Игровой корабль заменится при публикации.";
-        PrintStats();
-        return true;
-    }
-
-    public void CancelBlueprintPreview()
-    {
-        if (_blueprintPreviewPending)
-        {
-            _blueprintStatus = "Загрузка предпросмотра ещё выполняется. Дождитесь завершения операции.";
-            return;
-        }
-
-        _blueprintPreviewStructure = null;
-        _blueprintPreviewDocument = null;
-        _blueprintStatus = "Предпросмотр чертежа закрыт; текущий корабль не изменён.";
     }
 
     private async Task<BlueprintOperationResult> RefreshBlueprintLibraryAsync()
@@ -694,6 +811,7 @@ public sealed class ShipBuilderScene
 
     private void CompleteBlueprintOperationIfReady()
     {
+        PollNetworkBlueprintUpload();
         if (_blueprintOperation is not { IsCompleted: true } completed)
             return;
 
@@ -708,30 +826,26 @@ public sealed class ShipBuilderScene
             }
             if (result.ReplaceSelection)
                 _selectedBlueprintId = result.SelectedId;
-                _blueprintPreviewPending = false;
             if (result.ReplacePreview)
             {
                 _blueprintPreviewStructure = result.PreviewStructure;
                 _blueprintPreviewDocument = result.PreviewDocument;
+                _blueprintPreviewPending = false;
                 if (_blueprintPreviewStructure is not null)
                 {
-                    CancelSpatialMoveGizmo();
-                    CancelSpatialScaleGizmo();
-                    CancelSpatialRotationGizmo();
-                    CancelLegacyMoveGizmo();
-                    CancelLegacyRotationGizmo();
-                    _selectedBlocks.Clear();
-                    _selectedSpatialBlocks.Clear();
-                    _spatialGhostPreview = null;
-                    _spatialGhostPreviews.Clear();
-                    _ghostPreview.Clear();
-                    _ghostPreviewValid = false;
-                    _targetStructure = null;
-                    _spatialTargetStructure = null;
+                    ResetBuilderInteractionState();
                     ActiveTool = ShipBuilderTool.Select;
+                    if (_networkClient is not null && _blueprintPreviewDocument is not null)
+                        StartNetworkBlueprintPreview(_blueprintPreviewDocument);
                 }
             }
+            else
+            {
+                _blueprintPreviewPending = false;
+            }
             _blueprintStatus = result.Status;
+            if (_networkClient is not null && _blueprintImportPreviewRequestId > 0)
+                _blueprintStatus = "Предпросмотр построен локально; ожидается проверка сервера...";
         }
         catch (Exception exception) when (
             exception is IOException
@@ -740,6 +854,7 @@ public sealed class ShipBuilderScene
                 or ArgumentException
                 or InvalidOperationException)
         {
+            _blueprintPreviewPending = false;
             _blueprintStatus = $"Ошибка библиотеки чертежей: {exception.Message}";
         }
     }
@@ -1575,6 +1690,8 @@ public sealed class ShipBuilderScene
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
                 _shipCargoState = null;
+                ClearBlueprintNetworkState(notifyServer: false);
+                _blueprintPreviewPending = false;
                 AppendChatLine(DateTimeOffset.UtcNow, "SERVER", $"Соединение потеряно: {message.Message}");
                 SetCombatFeedback($"СОЕДИНЕНИЕ ПОТЕРЯНО: {message.Message}", accepted: false, durationSeconds: 6f);
                 Console.WriteLine(message.Message);
@@ -1608,6 +1725,47 @@ public sealed class ShipBuilderScene
 
             if (message.Type == NetworkMessageTypes.CommandResult)
             {
+                if (_blueprintImportPreviewRequestId > 0
+                    && message.RequestId == _blueprintImportPreviewRequestId)
+                {
+                    _blueprintImportPreviewRequestId = 0;
+                    _blueprintPreviewPending = false;
+                    if (message.Accepted && message.BlueprintImportToken is Guid token && token != Guid.Empty)
+                    {
+                        _blueprintImportToken = token;
+                        _blueprintImportExpectedRevision = message.Revision;
+                        _blueprintStatus = message.Message
+                            + $" Серверная проверка: {message.BlueprintBlockCount} блок(ов), масса {message.BlueprintMass:0.0}, "
+                            + $"габариты {message.BlueprintBoundsX:0.0} × {message.BlueprintBoundsY:0.0} × {message.BlueprintBoundsZ:0.0} м.";
+                    }
+                    else
+                    {
+                        _blueprintImportToken = null;
+                        _blueprintImportExpectedRevision = -1;
+                        _blueprintStatus = $"Сервер отклонил чертёж: {message.Message}";
+                    }
+                }
+
+                if (_blueprintImportCommitRequestId > 0
+                    && message.RequestId == _blueprintImportCommitRequestId)
+                {
+                    _blueprintImportCommitRequestId = 0;
+                    _blueprintPreviewPending = false;
+                    if (message.Accepted)
+                    {
+                        _blueprintImportToken = null;
+                        _blueprintImportCommittedRevision = message.Revision;
+                        _blueprintStatus = message.Message + " Ожидается полная синхронизация структуры.";
+                    }
+                    else
+                    {
+                        _blueprintImportToken = null;
+                        _blueprintImportExpectedRevision = -1;
+                        _blueprintImportCommittedRevision = null;
+                        _blueprintStatus = $"Сервер не применил чертёж: {message.Message}";
+                    }
+                }
+
                 if (_pendingChatRequests.Remove(message.RequestId) && !message.Accepted)
                     AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
 
@@ -1826,13 +1984,16 @@ public sealed class ShipBuilderScene
                 continue;
             }
 
-            // Сервер присылает WorldSnapshot только после успешной смены пространства.
-            // Сначала переключаем активную структуру, затем применяем снимок к её сетке.
+            // Сервер присылает WorldSnapshot после смены пространства и после атомарного
+            // импорта blueprint. Размеры и тип ядра могут отличаться от локальной заготовки.
             if (message.Type == NetworkMessageTypes.WorldSnapshot && _pendingModeChange is ClientGameMode confirmedMode)
             {
                 ApplyModeLocally(confirmedMode);
                 _pendingModeChange = null;
             }
+
+            if (!TryEnsureNetworkWorldDimensions(message))
+                continue;
 
             var grid = Ship.Grid;
             if (message.Type == NetworkMessageTypes.WorldSnapshot)
@@ -1887,8 +2048,81 @@ public sealed class ShipBuilderScene
             }
 
             _worldRevision = message.Revision;
+            if (_blueprintImportCommittedRevision is long committedRevision
+                && message.Type == NetworkMessageTypes.WorldSnapshot
+                && message.Revision >= committedRevision)
+            {
+                _blueprintImportCommittedRevision = null;
+                _blueprintPreviewStructure = null;
+                _blueprintPreviewDocument = null;
+                _blueprintImportToken = null;
+                _blueprintStatus = "Серверная верфь синхронизирована с импортированным чертежом.";
+            }
             PrintStats();
         }
+    }
+
+    private bool TryEnsureNetworkWorldDimensions(ServerMessage message)
+    {
+        if (message.GridSizeX == 0 && message.GridSizeY == 0 && message.GridSizeZ == 0)
+            return true;
+
+        if (message.GridSizeX is < 3 or > 256
+            || message.GridSizeY is < 3 or > 256
+            || message.GridSizeZ is < 3 or > 256
+            || string.IsNullOrWhiteSpace(message.CorePrototypeId))
+        {
+            Console.WriteLine("Отклонено сетевое состояние: некорректные размеры сетки или CorePrototypeId.");
+            return false;
+        }
+
+        Block core = Ship.Grid.GetBlock(Ship.Core.X, Ship.Core.Y, Ship.Core.Z);
+        string? currentCorePrototypeId = _registry.Find(core.Id)?.PrototypeId;
+        bool sameGrid = Ship.Grid.SizeX == message.GridSizeX
+            && Ship.Grid.SizeY == message.GridSizeY
+            && Ship.Grid.SizeZ == message.GridSizeZ
+            && string.Equals(currentCorePrototypeId, message.CorePrototypeId, StringComparison.Ordinal);
+        if (sameGrid)
+            return true;
+
+        if (_registry.Find(message.CorePrototypeId) is not BlockDefinition coreDefinition
+            || !coreDefinition.IsCore)
+        {
+            Console.WriteLine("Отклонено сетевое состояние: сервер сообщил неизвестный или не-core прототип ядра.");
+            return false;
+        }
+
+        BlockStructure replacement;
+        try
+        {
+            replacement = new BlockStructure(
+                Mode == ClientGameMode.Builder ? "Строительный корабль" : "Игровой корабль",
+                message.GridSizeX,
+                message.GridSizeY,
+                message.GridSizeZ,
+                _registry,
+                message.CorePrototypeId);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            Console.WriteLine($"Не удалось создать сетевую структуру с новыми размерами: {exception.Message}");
+            return false;
+        }
+
+        replacement.Transform.Position = Ship.Transform.Position;
+        replacement.Transform.Rotation = Ship.Transform.Rotation;
+        if (Mode == ClientGameMode.Builder)
+            _builderShip = replacement;
+        else
+            _gameplayShip = replacement;
+        Ship = replacement;
+        RefreshActiveStructures();
+        ResetBuilderInteractionState();
+        _adaptiveMeshCache.Clear();
+        _feedbackStructureComponent = null;
+        _blueprintPreviewStructure = null;
+        _blueprintPreviewDocument = null;
+        return true;
     }
 
     private void ApplyRemoteShipSnapshots(RemoteShipState[]? snapshots)
