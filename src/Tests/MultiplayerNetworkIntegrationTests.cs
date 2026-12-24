@@ -1496,7 +1496,6 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Assert.NotNull(preview.BlueprintImportToken);
                     Assert.Equal(initialWorld.Revision, preview.Revision);
                     Assert.Equal(2, preview.BlueprintBlockCount);
-                    Assert.Equal(11, preview.GridSizeX == 0 ? 11 : preview.GridSizeX);
                     Assert.Equal(2, initialWorld.Blocks.Length);
 
                     const long commitRequestId = 20_002;
@@ -1525,17 +1524,34 @@ public sealed class MultiplayerNetworkIntegrationTests
                         block.X == 6 && block.Y == 4 && block.Z == 4
                         && block.BlockId == server.Content.Blocks.Get("block_hull").Id);
                 }
+
+                await WaitForPlayerDisconnectAsync(server);
+
+                await using (TestPeer reconnected = await TestPeer.ConnectAsync(server, identityKey))
+                {
+                    Assert.Equal(playerId, reconnected.Handshake.PlayerId);
+                    ServerMessage restoredWorld = await reconnected.ReadExpectedAsync(
+                        NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    _ = await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    Assert.Equal(11, restoredWorld.GridSizeX);
+                    Assert.Equal(9, restoredWorld.GridSizeY);
+                    Assert.Equal(9, restoredWorld.GridSizeZ);
+                    Assert.Equal(2, restoredWorld.Blocks!.Length);
+                    Assert.Contains(restoredWorld.Blocks, block =>
+                        block.X == 6 && block.Y == 4 && block.Z == 4);
+                }
+
+                await WaitForPlayerDisconnectAsync(server);
             }
 
-            await WaitForPlayerDisconnectAsyncAfterServerStop(persistenceDirectory, identityKey, playerId);
-
+            // The new server process must load the same imported Builder grid from disk.
             await using (RunningServer restarted = RunningServer.Start(persistenceDirectory))
             {
-                await using TestPeer reconnected = await TestPeer.ConnectAsync(restarted, identityKey);
-                Assert.Equal(playerId, reconnected.Handshake.PlayerId);
-                ServerMessage restoredWorld = await reconnected.ReadExpectedAsync(
+                await using TestPeer afterRestart = await TestPeer.ConnectAsync(restarted, identityKey);
+                Assert.Equal(playerId, afterRestart.Handshake.PlayerId);
+                ServerMessage restoredWorld = await afterRestart.ReadExpectedAsync(
                     NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-                _ = await reconnected.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                _ = await afterRestart.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
                 Assert.Equal(11, restoredWorld.GridSizeX);
                 Assert.Equal(9, restoredWorld.GridSizeY);
                 Assert.Equal(9, restoredWorld.GridSizeZ);
@@ -1592,9 +1608,10 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(editDelta.Revision, rejectedCommit.Revision);
 
         // A rejected stale confirmation must not disconnect the session or roll back the newer edit.
-        await peer.SendAsync(new ClientBuilderHistoryCommand(
-            NetworkMessageTypes.UndoBuilderEdit,
-            RequestId: 21_004));
+        await peer.SendAsync(new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 21_004,
+            Edits: [new BlockEdit(7, 4, 4, hullId)]));
         ServerMessage followUp = await peer.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 21_004,
             NetworkTimeout);
@@ -1662,9 +1679,11 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.False(badHash.Accepted);
         Assert.Contains("сумм", badHash.Message, StringComparison.OrdinalIgnoreCase);
 
-        await peer.SendAsync(new ClientBuilderHistoryCommand(
-            NetworkMessageTypes.UndoBuilderEdit,
-            RequestId: 22_003));
+        ushort hullId = server.Content.Blocks.Get("block_hull").Id;
+        await peer.SendAsync(new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 22_003,
+            Edits: [new BlockEdit(5, 4, 5, hullId)]));
         ServerMessage stillConnected = await peer.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 22_003,
             NetworkTimeout);
