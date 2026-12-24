@@ -234,6 +234,47 @@ public sealed class ShipBlueprintFileStore
             .ToArray();
     }
 
+    /// <summary>
+    /// Возвращает библиотеку с дополнительной проверкой совместимости текущих PrototypeId и размеров.
+    /// Несовместимые записи остаются в списке, но помечаются как недоступные для предпросмотра/импорта.
+    /// </summary>
+    public async Task<IReadOnlyList<ShipBlueprintFileEntry>> ListCompatibleAsync(
+        BlockRegistry registry,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        IReadOnlyList<ShipBlueprintFileEntry> source = await ListAsync(cancellationToken);
+        var result = new List<ShipBlueprintFileEntry>(source.Count);
+
+        foreach (ShipBlueprintFileEntry entry in source)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!entry.IsValid)
+            {
+                result.Add(entry);
+                continue;
+            }
+
+            try
+            {
+                ShipBlueprintDocument? document = await LoadCompatibleAsync(entry.Id, registry, cancellationToken);
+                result.Add(document is null
+                    ? entry with { IsValid = false, Error = "Файл чертежа не найден." }
+                    : entry);
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException)
+            {
+                result.Add(entry with
+                {
+                    IsValid = false,
+                    Error = "Чертёж несовместим с текущими прототипами или размерами блоков."
+                });
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Удаляет только файл с GUID-именем; ссылки на внешние файлы отклоняются.</summary>
     public async Task<bool> DeleteAsync(
         Guid id,
