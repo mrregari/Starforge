@@ -127,7 +127,7 @@ public sealed class ShipBlueprintServiceTests
     {
         var blocks = new List<ShipBlueprintBlock>(300);
         static ShipBlueprintBlock Entry(float x, float y, float z) =>
-            new("hull", x, y, z, 1f, 1f, 1f, 0f, 0f, 0f, 1f);
+            new("hull", x + 0.5f, y + 0.5f, z, 1f, 1f, 1f, 0f, 0f, 0f, 1f);
 
         // A connected 300-block path inside a 128×256×3 source grid.
         for (int x = 1; x <= 63; x++)
