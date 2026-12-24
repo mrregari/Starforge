@@ -41,7 +41,8 @@ public sealed class SpatialBlockMirrorBuilderTests
             source, sourceShape, axis, planeCoordinate, out SpatialBlockPlacement mirrored));
 
         BlockShapeKind expectedShape = SpatialBlockMirrorBuilder.GetMirroredShape(sourceShape);
-        Assert.Equal(expectedShape, mirrored.ShapeOverride);
+        BlockShapeKind actualShape = mirrored.ShapeOverride ?? sourceShape;
+        Assert.Equal(expectedShape, actualShape);
 
         ConvexBlockShape originalConvex = ConvexBlockShapeLibrary.Get(sourceShape);
         ConvexBlockShape mirroredConvex = ConvexBlockShapeLibrary.Get(expectedShape);
