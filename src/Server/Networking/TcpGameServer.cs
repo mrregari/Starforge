@@ -2779,7 +2779,7 @@ public sealed class TcpGameServer(
                 rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
             else
             {
-                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                sender.SetBlueprintImportPreview(new BlueprintImportSessionState.PendingBlueprintImport(
                     token,
                     expectedRevision,
                     candidate,
@@ -2838,7 +2838,7 @@ public sealed class TcpGameServer(
             else if (!sender.TryGetBlueprintImportPreview(
                 command.Token,
                 command.ExpectedRevision,
-                out ClientConnection.PendingBlueprintImport? preview,
+                out BlueprintImportSessionState.PendingBlueprintImport? preview,
                 out message))
             {
                 // Expired or stale previews are invalidated by the session.
