@@ -120,10 +120,13 @@ public sealed class ShipInputTests
         input.OnCursorPos(640d, 360d);
         Assert.Equal((320f, 240f), input.GetAimCursorPosition(1280f, 720f));
         Assert.False(input.ConsumeCursorPositionChanged());
+        Assert.Equal((0f, 0f), input.ConsumeLookDelta());
 
+        // The first real movement after the synthetic center warp must use the new baseline.
         input.OnCursorPos(650d, 370d);
         Assert.Equal((650f, 370f), input.GetAimCursorPosition(1280f, 720f));
         Assert.True(input.ConsumeCursorPositionChanged());
+        Assert.Equal((10f, 10f), input.ConsumeLookDelta());
     }
 
 }
