@@ -617,7 +617,20 @@ public sealed class SectorRuntimeTests
     {
         var structure = new BlockStructure("Owned ship", 21, 13, 31, content.Blocks);
         if (destroyed)
-            structure.DamageBlock(structure.Core.X, structure.Core.Y, structure.Core.Z, int.MaxValue);
+        {
+            Vector3 coreCenter = structure.CellToLocal(
+                structure.Core.X,
+                structure.Core.Y,
+                structure.Core.Z);
+            DamageOutcome outcome = structure.DamageBlockFromRayScalar(
+                coreCenter + Vector3.UnitZ * 10f,
+                -Vector3.UnitZ,
+                reach: 20f,
+                amount: float.MaxValue,
+                out _);
+            if (outcome != DamageOutcome.Destroyed)
+                throw new InvalidOperationException("Test fixture failed to destroy its ship core.");
+        }
 
         return SectorEntityLifecycleService.Spawn(runtime, "ship_scout", entity =>
         {
