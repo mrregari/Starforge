@@ -3866,7 +3866,11 @@ public sealed class TcpGameServer(
 
         bool targetShipDestroyed = bestStructure.Structure.IsDestroyed;
         if (targetShipDestroyed)
+        {
+            // Сразу скрываем уничтоженный корабль из sector interest/replication,
+            // но временно оставляем ECS-сущность владельцу до возврата в Builder.
             sender.Runtime.Sectors.RemoveEntity(bestTarget.Id);
+        }
 
         int replicatedClients = targetShipDestroyed
             ? 0
