@@ -414,3 +414,15 @@ public sealed class InputState
         return result;
     }
 }
+
+
+/// <summary>One policy decides whether gameplay or a UI owns the system cursor.</summary>
+public static class CursorModePolicy
+{
+    /// <summary>
+    /// Keep a normal pointer in the Builder or whenever a menu/panel/widget needs mouse input.
+    /// Only gameplay without mouse-consuming UI captures the pointer for mouselook.
+    /// </summary>
+    public static bool ShouldUseNormalCursor(bool isBuilderMode, bool uiWantsMouse) =>
+        isBuilderMode || uiWantsMouse;
+}
