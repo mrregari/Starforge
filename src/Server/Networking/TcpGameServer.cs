@@ -128,7 +128,8 @@ public sealed class TcpGameServer(
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
-        _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        MiningOutpostService.EnsureInitialized(homeRuntime, allowHomeSector: true);
         if (_builderRoomStore is not null)
         {
             _builderAutosaveTask = BuilderAutosaveLoopAsync(_shutdown.Token);
