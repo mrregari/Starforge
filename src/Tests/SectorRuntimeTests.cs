@@ -131,13 +131,15 @@ public sealed class SectorRuntimeTests
 
         SectorRuntime home = firstManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Assert.Empty(home.Entities.Query<DynamicColliderComponent>());
+        Assert.Equal(0, SectorContentSpawnService.InitializeDefaultContent(home));
 
         SectorRuntime firstSector = firstManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
         Entity[] firstAsteroids = firstSector.Entities.Query<DynamicColliderComponent>()
             .OrderBy(entity => entity.Name, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(AsteroidFieldService.AsteroidsPerSector, firstAsteroids.Length);
+        Assert.Equal(SectorContentSpawnService.MaximumAsteroidsPerSector, firstAsteroids.Length);
+        Assert.Equal(0, SectorContentSpawnService.InitializeDefaultContent(firstSector));
         Assert.All(firstAsteroids, asteroid =>
         {
             Assert.Equal("asteroid_small", asteroid.PrototypeId);
@@ -198,6 +200,34 @@ public sealed class SectorRuntimeTests
             station.GetComponent<StationStorageComponent>().Capacity);
         Assert.False(MiningOutpostService.EnsureInitialized(miningSector));
         Assert.Single(miningSector.Entities.Query<StationStorageComponent>());
+    }
+
+    [Fact]
+    public void SectorContentSpawnService_RequiresExplicitHomeOutpostAndPreventsDuplicates()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Empty(home.Entities.Query<StationStorageComponent>());
+        Assert.False(SectorContentSpawnService.EnsureMiningOutpost(home));
+        Assert.True(SectorContentSpawnService.EnsureHomeOutpost(home));
+        Assert.False(SectorContentSpawnService.EnsureHomeOutpost(home));
+
+        Entity station = Assert.Single(home.Entities.Query<StationStorageComponent>());
+        Assert.Equal("station_mining_outpost", station.PrototypeId);
+        Assert.Equal(home.Id, station.GetComponent<SectorComponent>().Id);
+        Assert.Equal(StationStorageComponent.DefaultCapacity,
+            station.GetComponent<StationStorageComponent>().Capacity);
+
+        SectorRuntime miningSector = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Assert.Throws<ArgumentException>(() => SectorContentSpawnService.EnsureHomeOutpost(miningSector));
+        Assert.Empty(miningSector.Entities.Query<StationStorageComponent>());
+
+        // Corrupt/pre-existing over-limit state is rejected rather than silently kept.
+        SectorEntityLifecycleService.Spawn(home, "station_mining_outpost");
+        Assert.Throws<InvalidDataException>(() => SectorContentSpawnService.EnsureHomeOutpost(home));
     }
 
     [Fact]
