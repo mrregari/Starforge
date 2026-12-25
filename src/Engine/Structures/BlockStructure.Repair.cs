@@ -42,9 +42,10 @@ public partial class BlockStructure
             int index = Index(x, y, z);
             // Adaptive state хранит прочность в листьях дерева; базовый Block.Health
             // может оставаться максимальным и не отражать потерю материала.
-            if (_adaptiveBlocks.ContainsKey(index))
+            if (_adaptiveBlocks.TryGetValue(index, out AdaptiveVoxelBlock adaptiveBlock))
             {
-                skippedAdaptiveBlocks++;
+                if (adaptiveBlock.RemainingVolume < 1f - 1e-6f)
+                    skippedAdaptiveBlocks++;
                 continue;
             }
 
