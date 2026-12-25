@@ -23,6 +23,7 @@ public enum ShipActuatorRole
 /// Общие характеристики исполнительного модуля из YAML-прототипа.
 /// Силовые характеристики заданы на кубический метр материала блока и масштабируются по объёму/целостности.
 /// </summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.PrototypeData)]
 public sealed class ShipActuatorComponent : IComponent
 {
     public ShipActuatorComponent(

@@ -190,6 +190,13 @@ public static class SectorSnapshotBinaryCodec
                             }
                         }
                     }
+
+                    if (snapshot.Version >= SectorSnapshotService.TwelfthVersion)
+                    {
+                        Guid persistentEntityId = entity.PersistentEntityId
+                            ?? throw new InvalidDataException("Сущность не содержит PersistentEntityId.");
+                        writer.Write(persistentEntityId.ToByteArray());
+                    }
                 }
             }
 
@@ -229,7 +236,8 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.EighthVersion
                     && version != SectorSnapshotService.NinthVersion
                     && version != SectorSnapshotService.TenthVersion
-                    && version != SectorSnapshotService.EleventhVersion)
+                    && version != SectorSnapshotService.EleventhVersion
+                    && version != SectorSnapshotService.TwelfthVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
                 }
@@ -375,6 +383,7 @@ public static class SectorSnapshotBinaryCodec
                     AsteroidSnapshot? asteroid = null;
                     CargoSnapshot? cargo = null;
                     StationStorageSnapshot? stationStorage = null;
+                    Guid? persistentEntityId = null;
                     if (version >= SectorSnapshotService.EighthVersion)
                     {
                         if (ReadBoolean(reader))
@@ -421,9 +430,12 @@ public static class SectorSnapshotBinaryCodec
                         stationStorage = new StationStorageSnapshot(capacity, resources);
                     }
 
+                    if (version >= SectorSnapshotService.TwelfthVersion)
+                        persistentEntityId = new Guid(ReadExact(reader, 16));
+
                     entities[i] = new SectorEntitySnapshot(
                         id, prototypeId, entityName, transform, physics, control, structure,
-                        shipId, ownerPlayerId, asteroid, cargo, stationStorage);
+                        shipId, ownerPlayerId, asteroid, cargo, stationStorage, persistentEntityId);
                 }
 
                 if (buffer.Position != buffer.Length)

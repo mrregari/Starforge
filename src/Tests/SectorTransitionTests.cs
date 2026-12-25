@@ -1,4 +1,8 @@
+using System.Security.Cryptography;
+using Engine.Entities;
+using GameShared.Content;
 using GameShared.World;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -61,4 +65,116 @@ public sealed class SectorTransitionTests
             new SectorCoordinates(1, 0, 0),
             maximumRange: 0));
     }
+    [Fact]
+    public async Task SectorTransitionPersistenceCoordinator_CommitsDestinationBeforeSourceCleanup()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "starforge-sector-transition-persistence",
+            Guid.NewGuid().ToString("N"));
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+            using var store = new FileSectorSnapshotStore(directory, key);
+            CryptographicOperations.ZeroMemory(key);
+
+            var runtimes = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime source = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            DateTimeOffset transferTime = DateTimeOffset.UtcNow.AddSeconds(1);
+
+            SectorSnapshot sourceSnapshot = SectorSnapshotService.Capture(source) with
+            {
+                SavedAtUtc = transferTime
+            };
+            SectorSnapshot destinationSnapshot = SectorSnapshotService.Capture(destination) with
+            {
+                SavedAtUtc = transferTime.AddMilliseconds(1)
+            };
+
+            SectorTransitionPersistenceResult result =
+                await SectorTransitionPersistenceCoordinator.PersistAsync(
+                    runtimes,
+                    sourceSnapshot,
+                    destinationSnapshot);
+
+            Assert.True(result.DestinationSaved);
+            Assert.True(result.SourceCleanupSaved);
+            Assert.Null(result.DestinationFailure);
+            Assert.Null(result.SourceCleanupFailure);
+
+            SectorSnapshot? savedSource = await store.LoadAsync(source.Id);
+            SectorSnapshot? savedDestination = await store.LoadAsync(destination.Id);
+            Assert.NotNull(savedSource);
+            Assert.NotNull(savedDestination);
+            Assert.Equal(sourceSnapshot.SavedAtUtc.ToUnixTimeMilliseconds(), savedSource.SavedAtUtc.ToUnixTimeMilliseconds());
+            Assert.Equal(destinationSnapshot.SavedAtUtc.ToUnixTimeMilliseconds(), savedDestination.SavedAtUtc.ToUnixTimeMilliseconds());
+            Assert.True(savedDestination.SavedAtUtc > savedSource.SavedAtUtc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SectorTransitionPersistenceCoordinator_DoesNotAttemptSourceCleanupWhenDestinationSaveFails()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        DateTimeOffset transferTime = DateTimeOffset.UtcNow.AddSeconds(1);
+
+        SectorSnapshot sourceSnapshot = SectorSnapshotService.Capture(source) with
+        {
+            SavedAtUtc = transferTime
+        };
+        SectorSnapshot destinationSnapshot = SectorSnapshotService.Capture(destination) with
+        {
+            SavedAtUtc = transferTime.AddMilliseconds(1)
+        };
+
+        SectorTransitionPersistenceResult result =
+            await SectorTransitionPersistenceCoordinator.PersistAsync(
+                runtimes,
+                sourceSnapshot,
+                destinationSnapshot);
+
+        Assert.False(result.DestinationSaved);
+        Assert.False(result.SourceCleanupSaved);
+        Assert.IsType<InvalidOperationException>(result.DestinationFailure);
+        Assert.Null(result.SourceCleanupFailure);
+    }
+
+    [Fact]
+    public async Task SectorTransitionPersistenceCoordinator_RejectsDestinationWithOlderTimestamp()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime source = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        DateTimeOffset timestamp = DateTimeOffset.UtcNow;
+
+        SectorSnapshot sourceSnapshot = SectorSnapshotService.Capture(source) with { SavedAtUtc = timestamp };
+        SectorSnapshot destinationSnapshot = SectorSnapshotService.Capture(destination) with
+        {
+            SavedAtUtc = timestamp.AddMilliseconds(-1)
+        };
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            SectorTransitionPersistenceCoordinator.PersistAsync(
+                runtimes,
+                sourceSnapshot,
+                destinationSnapshot));
+    }
+
+
 }

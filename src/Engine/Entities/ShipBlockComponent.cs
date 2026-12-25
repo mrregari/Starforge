@@ -7,6 +7,7 @@ namespace Engine.Entities;
 /// Описание типа корабельного блока из прототипа: физические характеристики, внешний вид и правила строительства.
 /// Геометрия конкретного экземпляра задаётся отдельно и может отличаться от размеров других экземпляров того же прототипа.
 /// </summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.PrototypeData)]
 public sealed class ShipBlockComponent : IComponent
 {
     public ShipBlockComponent(
