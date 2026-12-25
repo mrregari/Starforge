@@ -1,4 +1,5 @@
 using Engine.Entities;
+using GameShared.Components;
 
 namespace Starforge.Server.World;
 
@@ -87,7 +88,7 @@ public static class SectorEntityLifecycleService
         if (!source.Entities.TryGet(entityId, out Entity? entity) || entity is null
             || !source.Sectors.TryGetSector(entityId, out SectorId sourceSector)
             || sourceSector != source.Id
-            || !entity.TryGetComponent<Components.SectorComponent>(out Components.SectorComponent? sectorComponent)
+            || !entity.TryGetComponent<SectorComponent>(out SectorComponent? sectorComponent)
             || sectorComponent is null
             || sectorComponent.Id != source.Id)
         {
