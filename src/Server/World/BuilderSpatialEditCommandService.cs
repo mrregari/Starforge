@@ -66,6 +66,86 @@ internal static class BuilderSpatialEditCommandService
         return Accept($"Размер свободного блока {command.InstanceId} изменён.");
     }
 
+    internal static BuilderSpatialEditCommandResult ExecuteReplaceBlockTypes(
+        BlockStructure world,
+        ClientReplaceBlockTypesCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+        {
+            return Reject("Запрос замены содержит некорректное выделение или тип блока.");
+        }
+
+        bool accepted = world.TryReplaceBlockTypes(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds,
+            command.ReplacementBlockId,
+            out string message);
+        return new BuilderSpatialEditCommandResult(accepted, message);
+    }
+
+    internal static BuilderSpatialEditCommandResult ExecuteMirror(
+        BlockStructure world,
+        ClientBlockMirrorCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+        {
+            return Reject("Запрос зеркалирования содержит некорректное выделение или плоскость.");
+        }
+
+        bool accepted = world.TryMirrorBlocks(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds,
+            new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
+            command.PlaneOffset,
+            out string message);
+        return new BuilderSpatialEditCommandResult(accepted, message);
+    }
+
+    internal static BuilderSpatialEditCommandResult ExecuteMixedPlace(
+        BlockStructure world,
+        ClientMixedBlockPlaceCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid
+            || command.LegacyEdits is null
+            || command.SpatialPlacements is null)
+        {
+            return Reject("Некорректная команда смешанной вставки.");
+        }
+
+        var spatialPlacements = new SpatialBlockPlacement[command.SpatialPlacements.Length];
+        for (int i = 0; i < command.SpatialPlacements.Length; i++)
+        {
+            if (!command.SpatialPlacements[i].TryToPlacement(world.Registry, out spatialPlacements[i]))
+            {
+                return Reject(
+                    "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.");
+            }
+        }
+
+        var legacyPlacements = command.LegacyEdits
+            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
+            .ToArray();
+
+        // BlockStructure owns the single edit transaction and rollback for both geometry types.
+        if (!world.TryPlaceMixedBlocks(legacyPlacements, spatialPlacements))
+        {
+            return Reject(
+                "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.");
+        }
+
+        return Accept(
+            $"Смешанно размещено блоков: {command.LegacyEdits.Length + command.SpatialPlacements.Length}.");
+    }
+
     internal static BuilderSpatialEditCommandResult ExecuteRemove(
         BlockStructure world,
         ClientSpatialBlockRemoveCommand command)
