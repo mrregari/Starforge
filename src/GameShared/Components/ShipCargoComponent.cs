@@ -53,4 +53,25 @@ public sealed class ShipCargoComponent : IComponent
         _resources[resourceId] = current + accepted;
         return accepted;
     }
+
+
+    /// <summary>Удаляет до запрошенного количества ресурса и возвращает фактически удалённое количество.</summary>
+    public int RemoveResource(string resourceId, int requestedUnits)
+    {
+        if (!AsteroidComponent.IsValidResourceId(resourceId))
+            throw new ArgumentException("Идентификатор ресурса некорректен.", nameof(resourceId));
+        if (requestedUnits <= 0)
+            throw new ArgumentOutOfRangeException(nameof(requestedUnits));
+
+        if (!_resources.TryGetValue(resourceId, out int available))
+            return 0;
+
+        int removed = Math.Min(available, requestedUnits);
+        if (removed == available)
+            _resources.Remove(resourceId);
+        else
+            _resources[resourceId] = available - removed;
+
+        return removed;
+    }
 }
