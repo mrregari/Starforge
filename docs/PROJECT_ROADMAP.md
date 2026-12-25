@@ -7,13 +7,15 @@
 
 **Чертежи:** PR #201–#204 слиты в master. Доступны portable JSON v1 на стабильных PrototypeId, локальная GUID-библиотека, Builder UI с cyan 3D preview и двухфазный серверно-авторитетный импорт в сетевую личную верфь. Сетевой Apply требует одноразовый серверный token и неизменившуюся Revision. PR #205 добавляет rename; PR #206 — безопасный переносимый file import/export на уровне store API. Оба PR прошли CI и открыты. UI выбора внешнего файла/каталога и расширение формата чертежа остаются задачами. Ручная Vulkan/двухклиентская проверка не выполнена.
 
-**Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами. PR #207 добавляет persistent StationStorage и sector snapshot v11; #208 — Home Outpost, server-authoritative cargo transfer и репликацию хранилища; #209 — ремонт legacy/OBB-блоков за iron_ore; #210 — end-to-end test reload после штатного завершения старого TcpGameServer и запуска нового экземпляра. Для PR #207–#209 CI прошёл; PR #210: Build и 30 групп / 621 проверка прошли, Release jobs ещё выполняются. Отдельный OS-процесс/внешний dedicated host и ручной Vulkan smoke test пока не проверены. Переработка, другие ресурсы и respawn остаются вне минимального цикла.
+**Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами. PR #207 добавляет persistent StationStorage и sector snapshot v11; #208 — Home Outpost, server-authoritative cargo transfer и репликацию хранилища; #209 — ремонт legacy/OBB-блоков за iron_ore; #210 — end-to-end test reload после штатного завершения старого TcpGameServer и запуска нового экземпляра. PR #207–#210 прошли Build, 30 логических групп тестов и Linux/Windows publish jobs; PR #210 — 621/621 проверок. Отдельный OS-процесс/внешний dedicated host и ручной Vulkan smoke test пока не проверены. Переработка, другие ресурсы и respawn остаются вне минимального цикла.
 
 **Решение по персонажам:** персонажей и экипаж пока не реализуем. Игрок — аккаунт/сетевая сессия; корабль управляется напрямую. Не добавлять персонажные сущности, компоненты, сетевые сообщения или обязательные зависимости.
 
 **Правило отделения блоков:** группы блоков, потерявшие связность с ядром, не должны оставаться свободно летать. В игровом мире они удаляются по правилам связности. Не превращать их автоматически в отдельные динамические тела без нового решения.
 
 **Производительность:** сервер пишет p50/p95/p99/max времени Update, over-budget ticks, managed allocations и collision counters. PR #190–#192 сокращают аллокации в hot paths, но измеримого прироста FPS/времени тика пока не доказано. Нужны реальные [perf]-логи на воспроизводимых сценариях.
+
+**Lifecycle сущностей:** PR #211 вводит `SectorEntityLifecycleService` для атомарного spawn/register/despawn/transfer и отката ошибок настройки/переноса. Переведены основные production-пути создания/удаления кораблей, астероидов и станции, snapshot restore, sector transfer и rollback. CI и review ещё ожидаются.
 
 **Главный пробел проверки:** CI не запускает графический Vulkan-клиент. Автоматический сетевой тест уже проверяет добычу → доставку → повреждение → ремонт → перезапуск серверного экземпляра и загрузку сохранений; ручные smoke/soak проверки singleplayer, нескольких реальных клиентов, отдельного dedicated-server OS-процесса на внешнем хосте, reconnect и Builder/ImGui всё ещё не подтверждены.
 
@@ -426,11 +428,13 @@ Starforge — многопользовательская космическая 
 
 Сейчас snapshot и команды в значительной степени ориентированы на корабль и несколько известных типов компонентов. Перед станциями, обломками и NPC нужно укрепить общий фундамент.
 
-- [ ] Описать единый lifecycle для world entities: создание из prototype, серверная валидация, присвоение SectorId, включение в runtime, удаление, сохранение/восстановление и репликация.
+- [ ] Описать полный lifecycle world entities, включая validation policies, replicated/persisted contracts и восстановление/удаление.
+- [x] Ввести `SectorEntityLifecycleService`: единый server API для spawn + SectorId registration, register-existing, despawn и cross-sector transfer с rollback. Основные production call sites переведены; тесты проверяют failed configuration, orphan membership, missing Transform и сохранение EntityId/компонентов при transfer — PR #211 (CI pending).
 - [ ] Развести постоянную идентичность сущности и локальный ECS runtime ID; определить правила stable ID при переносе между секторами и после рестарта.
 - [ ] Ввести явные политики компонентов: prototype/static data, runtime state, replicated state, persisted state. Не сохранять и не реплицировать произвольные компоненты автоматически без контракта.
-- [ ] Расширять SectorSnapshot малыми версиями с миграциями и тестами. Сейчас v8 хранит transform/physics/control, ship structure и ownership, asteroid reserve и cargo; generic arbitrary-component persistence отсутствует.
-- [ ] Добавить интеграционные сценарии spawn → save → restart → restore → replicate → despawn для корабля и астероида; затем для станции/обломка/NPC.
+- [ ] Продолжать расширять SectorSnapshot малыми версиями с миграциями и тестами. Текущая версия v11 хранит transform/physics/control, ship structure/ownership, asteroid reserve, ship cargo и station storage; generic arbitrary-component persistence отсутствует.
+- [x] Добавлен сквозной сценарий spawn → save → restart → restore → replicate для ресурса станции и отремонтированного корабля — PR #210 (in-process server-instance restart; CI passed).
+- [ ] Расширить lifecycle persistence сценариями despawn/restart для астероида и далее для wreck/NPC.
 - [ ] Продолжить декомпозицию TcpGameServer небольшими шагами: сначала world lifecycle/snapshot orchestration, затем replication и gameplay command routing. Не переписывать сервер целиком; сохранять границы lock ownership и проверять поведение после каждого извлечения.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
@@ -438,7 +442,7 @@ Starforge — многопользовательская космическая 
 ## Этап 3 — базовые типы мира и содержание секторов
 
 - [x] GalaxyRegistry, SectorId, SectorDescriptor и отдельный SectorRuntime с собственным ECS/system runner.
-- [x] Persistence сектора, autosave, безопасная загрузка/выгрузка runtime и sector snapshot v8.
+- [x] Persistence сектора, autosave, безопасная загрузка/выгрузка runtime и sector snapshot v11 (включая station storage).
 - [x] Детерминированные asteroid fields и сохранение остатка ресурса.
 - [ ] Выделить серверный SectorContent/Spawn service с детерминированным seed, правилами Home Sector и безопасными лимитами количества объектов.
 - [ ] Добавить persistence/restore проверки для динамических объектов, чьё состояние не сводится к prototype-конфигурации.
