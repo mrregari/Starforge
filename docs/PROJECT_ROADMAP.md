@@ -448,8 +448,9 @@ Starforge — многопользовательская космическая 
 - [x] Вынести replace-types и mirror-команды mixed legacy/OBB в `BuilderSpatialEditCommandService`. Сами `TryReplaceBlockTypes` и `TryMirrorBlocks` сохраняют внутренние undo transactions в Engine — PR #226 (CI: 30/30 групп, 668/668 проверок; demo-client и Game/Server Linux/Windows publish проходят после подтверждения полного CI).
 - [x] Выделить `BlueprintImportValidationService`: checksum SHA-256 с constant-time compare, deserialize/validate и восстановление candidate структуры. Upload limits, chunk sequencing, expiry, cancellation, preview tokens и commit/save rollback остаются в `TcpGameServer`/`ClientConnection` — PR #227 (CI: 30/30 групп, 671/671 проверка, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
 - [x] Вынести per-connection upload/chunk/preview state machine в `BlueprintImportSessionState`; `ClientConnection` остаётся фасадом сессии, global semaphore и сетевой транспорт не затронуты — PR #228 (CI: 30/30 групп, 676/676 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
-- [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI pending).
-- [ ] Продолжить декомпозицию portable blueprint export и cleanup workflow, сохраняя session ownership и atomic file store semantics.
+- [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI: 30/30 групп, 679/679 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Добавить проверки конкурирующих SaveAsync и отказа SaveNewAsync при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (CI pending).
+- [ ] Продолжить аудит portable blueprint file store cancellation и directory-level reparse-point handling, не меняя формат документа.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
