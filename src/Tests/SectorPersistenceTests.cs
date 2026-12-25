@@ -55,8 +55,10 @@ public sealed class SectorPersistenceTests
         Guid expectedPersistentEntityId = ship.GetComponent<PersistentEntityIdComponent>().Value;
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        Guid capturedPersistentEntityId = Assert.Single(captured.Entities).PersistentEntityId
+            ?? throw new InvalidDataException("Captured entity has no persistent ID.");
         Assert.NotEqual(Guid.Empty, expectedPersistentEntityId);
-        Assert.Equal(expectedPersistentEntityId, Assert.Single(captured.Entities).PersistentEntityId);
+        Assert.Equal(expectedPersistentEntityId, capturedPersistentEntityId);
         Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
         SpatialBlockSnapshot capturedSpatial = Assert.Single(
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
@@ -120,7 +122,9 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
             Assert.Equal(expectedShipId, Assert.Single(loaded.Entities).ShipId);
             Assert.Equal(expectedOwnerPlayerId, Assert.Single(loaded.Entities).OwnerPlayerId);
-            Assert.Equal(expectedPersistentEntityId, Assert.Single(loaded.Entities).PersistentEntityId);
+            Assert.Equal(expectedPersistentEntityId,
+                Assert.Single(loaded.Entities).PersistentEntityId
+                    ?? throw new InvalidDataException("Loaded entity has no persistent ID."));
             SpatialBlockSnapshot loadedSpatial = Assert.Single(
                 Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
             Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
@@ -533,7 +537,8 @@ public sealed class SectorPersistenceTests
         Assert.Equal(firstPersistentId, secondPersistentId);
         Assert.Equal(firstRestored.Id, secondRestored.Id);
         Assert.NotEqual(
-            Assert.Single(current.Entities).PersistentEntityId,
+            Assert.Single(current.Entities).PersistentEntityId
+                ?? throw new InvalidDataException("Current entity has no persistent ID."),
             firstPersistentId);
     }
 
