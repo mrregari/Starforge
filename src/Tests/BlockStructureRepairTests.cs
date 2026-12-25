@@ -80,7 +80,7 @@ public sealed class BlockStructureRepairTests
         Assert.Equal(DamageOutcome.Damaged, structure.DamageBlock(
             0, 0, 0,
             new Vector3(0.1f, 0.1f, 0.1f),
-            amount: 20f));
+            amount: 20));
         Assert.True(structure.TryGetAdaptiveBlock(0, 0, 0, out AdaptiveVoxelBlock before));
         int leavesBefore = before.LeafCount;
         int healthBefore = structure.Grid.GetBlock(0, 0, 0).Health;
