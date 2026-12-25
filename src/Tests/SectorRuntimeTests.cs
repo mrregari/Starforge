@@ -329,4 +329,74 @@ public sealed class SectorRuntimeTests
         Assert.Empty(home.Sectors.GetEntityIds(home.Id));
         Assert.Contains(shipId, destination.Sectors.GetEntityIds(destination.Id));
     }
+
+    [Fact]
+    public async Task SectorRuntimeManager_DoesNotRegenerateDespawnedAsteroidsAfterRestart()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "starforge-asteroid-lifecycle-tests",
+            Guid.NewGuid().ToString("N"));
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+            Entity[] originalAsteroids;
+
+            using (var firstStore = new FileSectorSnapshotStore(directory, key))
+            {
+                var firstManager = new SectorRuntimeManager(galaxy, content, firstStore);
+                SectorRuntime runtime = firstManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+                originalAsteroids = runtime.Entities.Query<AsteroidComponent>()
+                    .OrderBy(entity => entity.Id)
+                    .ToArray();
+
+                Assert.Equal(AsteroidFieldService.AsteroidsPerSector, originalAsteroids.Length);
+                long depletedAsteroidId = originalAsteroids[0].Id;
+
+                Assert.True(SectorEntityLifecycleService.Despawn(runtime, depletedAsteroidId));
+                Assert.False(runtime.Entities.TryGet(depletedAsteroidId, out _));
+                Assert.False(runtime.Sectors.TryGetSector(depletedAsteroidId, out _));
+
+                SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
+                Assert.Equal(SectorSnapshotService.CurrentVersion, snapshot.Version);
+                Assert.Equal(
+                    AsteroidFieldService.AsteroidsPerSector - 1,
+                    snapshot.Entities.Count(entity => entity.Asteroid is not null));
+
+                await firstManager.SaveSnapshotsAsync([snapshot]);
+                Assert.Equal(1, firstManager.UnloadInactive([runtime.Id]));
+                Assert.Equal(0, firstManager.LoadedRuntimeCount);
+            }
+
+            // Новый snapshot-store и новый runtime manager имитируют повторный запуск сервера.
+            using var restartedStore = new FileSectorSnapshotStore(directory, key);
+            CryptographicOperations.ZeroMemory(key);
+            var restartedManager = new SectorRuntimeManager(galaxy, content, restartedStore);
+            SectorRuntime restored = restartedManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            Entity[] restoredAsteroids = restored.Entities.Query<AsteroidComponent>()
+                .OrderBy(entity => entity.Id)
+                .ToArray();
+
+            Assert.Equal(AsteroidFieldService.AsteroidsPerSector - 1, restoredAsteroids.Length);
+            Assert.DoesNotContain(restoredAsteroids, entity => entity.Id == originalAsteroids[0].Id);
+            Assert.Equal(
+                originalAsteroids.Skip(1).Select(entity => entity.Id),
+                restoredAsteroids.Select(entity => entity.Id));
+            Assert.All(restoredAsteroids, entity =>
+            {
+                Assert.Equal(restored.Id, entity.GetComponent<SectorComponent>().Id);
+                Assert.Contains(entity.Id, restored.Sectors.GetEntityIds(restored.Id));
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
 }
