@@ -52,8 +52,11 @@ public sealed class SectorPersistenceTests
         ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f));
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
+        Guid expectedPersistentEntityId = ship.GetComponent<PersistentEntityIdComponent>().Value;
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        Assert.NotEqual(Guid.Empty, expectedPersistentEntityId);
+        Assert.Equal(expectedPersistentEntityId, Assert.Single(captured.Entities).PersistentEntityId);
         Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
         SpatialBlockSnapshot capturedSpatial = Assert.Single(
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
@@ -62,7 +65,7 @@ public sealed class SectorPersistenceTests
         Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
 
-        // Зеркальный handedness — отдельное значение enum, оно должно пережить binary snapshot v11.
+        // Зеркальный handedness — отдельное значение enum, оно должно пережить актуальный binary snapshot v12.
         SpatialBlockSnapshot mirroredSpatial = capturedSpatial with
         {
             Health = 1,
@@ -117,6 +120,7 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
             Assert.Equal(expectedShipId, Assert.Single(loaded.Entities).ShipId);
             Assert.Equal(expectedOwnerPlayerId, Assert.Single(loaded.Entities).OwnerPlayerId);
+            Assert.Equal(expectedPersistentEntityId, Assert.Single(loaded.Entities).PersistentEntityId);
             SpatialBlockSnapshot loadedSpatial = Assert.Single(
                 Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
             Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
@@ -132,6 +136,7 @@ public sealed class SectorPersistenceTests
             Entity restored = Assert.Single(destination.Entities.All);
             Assert.Equal(ship.Id, restored.Id);
             Assert.Equal(ship.PrototypeId, restored.PrototypeId);
+            Assert.Equal(expectedPersistentEntityId, restored.GetComponent<PersistentEntityIdComponent>().Value);
             ShipOwnershipComponent restoredOwnership = restored.GetComponent<ShipOwnershipComponent>();
             Assert.Equal(expectedShipId, restoredOwnership.ShipId);
             Assert.Equal(expectedOwnerPlayerId, restoredOwnership.OwnerPlayerId);
@@ -500,9 +505,11 @@ public sealed class SectorPersistenceTests
         ship.GetComponent<ShipControlComponent>().SetInput(
             new ShipControlState(0.5f, 0f, 0f, 0f, Strafe: 1f));
 
-        SectorSnapshot legacy = SectorSnapshotService.Capture(runtime) with
+        SectorSnapshot current = SectorSnapshotService.Capture(runtime);
+        SectorSnapshot legacy = current with
         {
-            Version = SectorSnapshotService.LegacyVersion
+            Version = SectorSnapshotService.LegacyVersion,
+            Entities = current.Entities.Select(entity => entity with { PersistentEntityId = null }).ToArray()
         };
 
         byte[] payload = SectorSnapshotBinaryCodec.Serialize(legacy);
@@ -546,6 +553,7 @@ public sealed class SectorPersistenceTests
         SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Entity ship = source.Entities.Spawn("ship_scout");
         ship.SetComponent(new ShipStructureComponent(new BlockStructure("Scout", 21, 13, 31, content.Blocks)));
+        source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
         SectorEntitySnapshot entity = Assert.Single(captured.Entities);
@@ -577,6 +585,7 @@ public sealed class SectorPersistenceTests
         var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
         Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
         ship.SetComponent(new ShipStructureComponent(structure));
+        runtime.Sectors.Register(ship, runtime.Id);
 
         SectorSnapshot current = SectorSnapshotService.Capture(runtime);
         SectorEntitySnapshot currentEntity = Assert.Single(current.Entities);
@@ -606,7 +615,8 @@ public sealed class SectorPersistenceTests
             Version = SectorSnapshotService.ThirdVersion,
             Entities = [currentEntity with
             {
-                Structure = currentStructure with { Blocks = legacyBlocks }
+                Structure = currentStructure with { Blocks = legacyBlocks },
+                PersistentEntityId = null
             }]
         };
         SectorSnapshot decodedV3 = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(legacyV3));
@@ -635,7 +645,8 @@ public sealed class SectorPersistenceTests
             Version = SectorSnapshotService.FourthVersion,
             Entities = [entity with
             {
-                Structure = shipStructure with { SpatialBlocks = null }
+                Structure = shipStructure with { SpatialBlocks = null },
+                PersistentEntityId = null
             }]
         };
 
@@ -754,9 +765,11 @@ public sealed class SectorPersistenceTests
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
 
-        SectorSnapshot legacySnapshot = SectorSnapshotService.Capture(source) with
+        SectorSnapshot currentSnapshot = SectorSnapshotService.Capture(source);
+        SectorSnapshot legacySnapshot = currentSnapshot with
         {
-            Version = SectorSnapshotService.SixthVersion
+            Version = SectorSnapshotService.SixthVersion,
+            Entities = currentSnapshot.Entities.Select(entity => entity with { PersistentEntityId = null }).ToArray()
         };
         Assert.Single(legacySnapshot.Entities);
 
@@ -871,6 +884,7 @@ public sealed class SectorPersistenceTests
         Assert.True(structure.SetBlockParameter(x, y, z, "enabled", ParameterValue.Boolean(true)));
         Assert.True(structure.SetBlockParameter(x, y, z, "offset", ParameterValue.Vector(new Vector3(1, 2, 3))));
         ship.SetComponent(new ShipStructureComponent(structure));
+        runtime.Sectors.Register(ship, runtime.Id);
 
         SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(snapshot));
@@ -984,7 +998,7 @@ public sealed class SectorPersistenceTests
         {
             Version = SectorSnapshotService.TenthVersion,
             Entities = captured.Entities
-                .Select(entity => entity with { StationStorage = null })
+                .Select(entity => entity with { StationStorage = null, PersistentEntityId = null })
                 .ToArray()
         };
         SectorSnapshot decodedV10 = SectorSnapshotBinaryCodec.Deserialize(
@@ -1003,7 +1017,13 @@ public sealed class SectorPersistenceTests
         {
             Version = SectorSnapshotService.SeventhVersion,
             Entities = captured.Entities
-                .Select(entity => entity with { Asteroid = null, Cargo = null, StationStorage = null })
+                .Select(entity => entity with
+                {
+                    Asteroid = null,
+                    Cargo = null,
+                    StationStorage = null,
+                    PersistentEntityId = null
+                })
                 .ToArray()
         };
         SectorSnapshot decodedV7 = SectorSnapshotBinaryCodec.Deserialize(
