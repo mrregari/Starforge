@@ -381,8 +381,7 @@ public static class SectorSnapshotService
                         new KeyValuePair<string, int>(resource.ResourceId, resource.Amount))));
             }
 
-            entity.SetComponent(new SectorComponent(runtime.Id));
-            runtime.Sectors.Register(entity, runtime.Id);
+            SectorEntityLifecycleService.RegisterRestored(runtime, entity);
         }
     }
 
