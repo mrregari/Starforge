@@ -35,11 +35,13 @@ public sealed record SectorEntitySnapshot(
     Guid? ShipId = null,
     Guid? OwnerPlayerId = null,
     AsteroidSnapshot? Asteroid = null,
-    CargoSnapshot? Cargo = null);
+    CargoSnapshot? Cargo = null,
+    StationStorageSnapshot? StationStorage = null);
 
 public sealed record AsteroidSnapshot(string ResourceId, int MaximumReserve, int RemainingReserve);
 public sealed record CargoResourceSnapshot(string ResourceId, int Amount);
 public sealed record CargoSnapshot(int Capacity, CargoResourceSnapshot[] Resources);
+public sealed record StationStorageSnapshot(int Capacity, CargoResourceSnapshot[] Resources);
 
 public readonly record struct Vector3Snapshot(float X, float Y, float Z)
 {
@@ -100,7 +102,8 @@ public static class SectorSnapshotService
     public const int EighthVersion = 8;
     public const int NinthVersion = 9;
     public const int TenthVersion = 10;
-    public const int CurrentVersion = TenthVersion;
+    public const int EleventhVersion = 11;
+    public const int CurrentVersion = EleventhVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -160,7 +163,8 @@ public static class SectorSnapshotService
                     and not ShipOwnershipComponent
                     and not DynamicColliderComponent
                     and not AsteroidComponent
-                    and not ShipCargoComponent)
+                    and not ShipCargoComponent
+                    and not StationStorageComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
@@ -235,6 +239,17 @@ public static class SectorSnapshotService
                         .ToArray());
             }
 
+            StationStorageSnapshot? stationStorage = null;
+            if (entity.TryGetComponent(out StationStorageComponent? storageComponent) && storageComponent is not null)
+            {
+                stationStorage = new StationStorageSnapshot(
+                    storageComponent.Capacity,
+                    storageComponent.Resources
+                        .OrderBy(resource => resource.Key, StringComparer.Ordinal)
+                        .Select(resource => new CargoResourceSnapshot(resource.Key, resource.Value))
+                        .ToArray());
+            }
+
             entities.Add(new SectorEntitySnapshot(
                 entity.Id,
                 entity.PrototypeId,
@@ -246,7 +261,8 @@ public static class SectorSnapshotService
                 shipId,
                 ownerPlayerId,
                 asteroid,
-                cargo));
+                cargo,
+                stationStorage));
         }
 
         var snapshot = new SectorSnapshot(
@@ -357,6 +373,14 @@ public static class SectorSnapshotService
                         new KeyValuePair<string, int>(resource.ResourceId, resource.Amount))));
             }
 
+            if (entitySnapshot.StationStorage is { } stationStorage)
+            {
+                entity.SetComponent(new StationStorageComponent(
+                    stationStorage.Capacity,
+                    stationStorage.Resources.Select(resource =>
+                        new KeyValuePair<string, int>(resource.ResourceId, resource.Amount))));
+            }
+
             entity.SetComponent(new SectorComponent(runtime.Id));
             runtime.Sectors.Register(entity, runtime.Id);
         }
@@ -374,9 +398,10 @@ public static class SectorSnapshotService
             && snapshot.Version != SeventhVersion
             && snapshot.Version != EighthVersion
             && snapshot.Version != NinthVersion
-            && snapshot.Version != CurrentVersion)
+            && snapshot.Version != TenthVersion
+            && snapshot.Version != EleventhVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{TenthVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{EleventhVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -457,6 +482,39 @@ public static class SectorSnapshotService
                 {
                     throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный запас или прототип астероида.");
                 }
+            }
+
+            if (snapshot.Version < EleventhVersion && entity.StationStorage is not null)
+                throw new InvalidDataException("Старая версия снимка не может содержать состояние станционного хранилища.");
+
+            if (entity.StationStorage is { } stationStorageState)
+            {
+                if (!string.Equals(entity.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+                    || stationStorageState.Capacity <= 0
+                    || stationStorageState.Capacity > StationStorageComponent.MaximumCapacity
+                    || stationStorageState.Resources is null
+                    || stationStorageState.Resources.Length > StationStorageComponent.MaximumResourceKinds)
+                {
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректное станционное хранилище.");
+                }
+
+                var stationResourceIds = new HashSet<string>(StringComparer.Ordinal);
+                long stationUnits = 0;
+                foreach (CargoResourceSnapshot resource in stationStorageState.Resources)
+                {
+                    if (resource is null
+                        || !AsteroidComponent.IsValidResourceId(resource.ResourceId)
+                        || resource.Amount <= 0
+                        || !stationResourceIds.Add(resource.ResourceId))
+                    {
+                        throw new InvalidDataException($"Сущность {entity.Id} содержит повторный или некорректный ресурс в хранилище.");
+                    }
+
+                    stationUnits += resource.Amount;
+                }
+
+                if (stationUnits > stationStorageState.Capacity)
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит ресурсы сверх вместимости хранилища.");
             }
 
             if (entity.Cargo is { } cargoState)
