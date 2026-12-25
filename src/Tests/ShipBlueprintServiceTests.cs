@@ -5,6 +5,7 @@ using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
 using GameShared.Systems;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
