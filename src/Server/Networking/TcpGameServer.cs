@@ -1482,14 +1482,18 @@ public sealed class TcpGameServer(
 
         if (targetSectorSnapshot is not null && sourceSectorSnapshot is not null)
         {
-            try
+            SectorTransitionPersistenceResult persistence =
+                await SectorTransitionPersistenceCoordinator.PersistAsync(
+                    _sectorRuntimes,
+                    sourceSectorSnapshot,
+                    targetSectorSnapshot,
+                    cancellationToken);
+
+            if (!persistence.DestinationSaved)
             {
-                // Commit destination first. The timestamp ordering lets startup reconciliation
-                // identify it as authoritative if the process stops before source cleanup.
-                await _sectorRuntimes.SaveSnapshotsAsync([targetSectorSnapshot], cancellationToken);
-            }
-            catch (Exception exception)
-            {
+                Exception exception = persistence.DestinationFailure
+                    ?? new InvalidOperationException("Не удалось сохранить целевой snapshot сектора.");
+
                 lock (_simulationLock)
                 {
                     if (sourceRuntime is null || targetRuntime is null || transferredShip is null
@@ -1512,12 +1516,10 @@ public sealed class TcpGameServer(
                 return;
             }
 
-            try
+            if (!persistence.SourceCleanupSaved)
             {
-                await _sectorRuntimes.SaveSnapshotsAsync([sourceSectorSnapshot], cancellationToken);
-            }
-            catch (Exception exception)
-            {
+                Exception exception = persistence.SourceCleanupFailure
+                    ?? new InvalidOperationException("Не удалось очистить старый snapshot исходного сектора.");
                 // The destination is already durable and has a strictly newer timestamp.
                 // Keep the successful transfer; FindOwnedShip will discard an old source copy.
                 persistenceWarning = " Целевая локация сохранена; очистка старого снимка будет повторена.";
