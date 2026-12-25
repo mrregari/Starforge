@@ -102,8 +102,7 @@ public sealed class CursorPositionInputTests
         input.OnCursorPos(100d, 100d);
         Assert.True(input.ConsumeCursorPositionChanged());
 
-        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
-        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Release);
+        input.ResetCursorDelta(ignoreNextCursorPosition: true);
         input.OnCursorPos(640d, 360d);
 
         Assert.False(input.ConsumeCursorPositionChanged());
