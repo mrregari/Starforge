@@ -668,7 +668,7 @@ public static class ShipBuilderUi
     private static void DrawCargo(ShipBuilderScene scene, int viewportWidth)
     {
         ImGui.SetNextWindowPos(new float2(Math.Max(16, viewportWidth - 350), 16), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(320, 176), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(320, 286), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / CARGO"u8))
         {
             ImGui.Text("CARGO HOLD"u8);
@@ -693,6 +693,36 @@ public static class ShipBuilderUi
                     };
                     ImGui.Text($"{name}  {resource.Amount}");
                 }
+            }
+
+            ImGui.Separator();
+            ImGui.Text("E  MINE ASTEROID");
+            ImGui.Text("G  DELIVER CARGO TO OUTPOST");
+            ImGui.Separator();
+            if (scene.HasStationStorageSnapshot)
+            {
+                ImGui.Text($"OUTPOST STORAGE  {scene.StationStorageUsedCapacity} / {scene.StationStorageCapacity}");
+                if (scene.StationStorageResources.Count == 0)
+                {
+                    ImGui.Text("NO RESOURCES STORED AT OUTPOST"u8);
+                }
+                else
+                {
+                    foreach (CargoResourceState resource in scene.StationStorageResources)
+                    {
+                        string name = resource.ResourceId switch
+                        {
+                            "iron_ore" => "IRON ORE",
+                            _ => resource.ResourceId.ToUpperInvariant()
+                        };
+                        ImGui.Text($"{name}  {resource.Amount}");
+                    }
+                }
+            }
+            else
+            {
+                ImGui.Text("AIM AT AN OUTPOST TO DELIVER");
+                ImGui.Text("STORAGE IS SHOWN AFTER FIRST DELIVERY");
             }
         }
         ImGui.End();
