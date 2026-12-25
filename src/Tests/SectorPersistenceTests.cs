@@ -62,7 +62,7 @@ public sealed class SectorPersistenceTests
         Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
 
-        // Зеркальный handedness — отдельное значение enum, оно должно пережить binary snapshot v10.
+        // Зеркальный handedness — отдельное значение enum, оно должно пережить binary snapshot v11.
         SpatialBlockSnapshot mirroredSpatial = capturedSpatial with
         {
             Health = 1,
@@ -83,7 +83,7 @@ public sealed class SectorPersistenceTests
         SpatialBlockSnapshot decodedMirroredSpatial = Assert.Single(
             Assert.Single(decodedMirror.Entities).Structure!.SpatialBlocks!);
         Assert.Equal(BlockShapeKind.MirroredWedge, decodedMirroredSpatial.ShapeOverride);
-        Assert.Equal(SectorSnapshotService.TenthVersion, decodedMirror.Version);
+        Assert.Equal(SectorSnapshotService.CurrentVersion, decodedMirror.Version);
         string directory = CreateTemporaryDirectory();
         byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
         using var store = new FileSectorSnapshotStore(directory, key);
