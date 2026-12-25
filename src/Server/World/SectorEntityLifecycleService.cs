@@ -84,8 +84,15 @@ public static class SectorEntityLifecycleService
         if (ReferenceEquals(source, destination))
             return false;
 
-        if (!source.Entities.TryGet(entityId, out Entity? entity) || entity is null)
+        if (!source.Entities.TryGet(entityId, out Entity? entity) || entity is null
+            || !source.Sectors.TryGetSector(entityId, out SectorId sourceSector)
+            || sourceSector != source.Id
+            || !entity.TryGetComponent<Components.SectorComponent>(out Components.SectorComponent? sectorComponent)
+            || sectorComponent is null
+            || sectorComponent.Id != source.Id)
+        {
             return false;
+        }
 
         if (!source.Entities.TryTransferTo(destination.Entities, entityId))
             return false;
