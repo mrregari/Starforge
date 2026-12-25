@@ -298,29 +298,57 @@ public static class SectorSnapshotService
         return snapshot;
     }
 
-    public static void Restore(SectorSnapshot snapshot, SectorRuntime runtime, GameContent content)
+    /// <summary>
+    /// Восстанавливает сектор. Возвращает true, если snapshot был записан с другим content hash
+    /// и успешно мигрирован на текущие PrototypeId/BlockId.
+    /// </summary>
+    public static bool Restore(SectorSnapshot snapshot, SectorRuntime runtime, GameContent content)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(content);
         Validate(snapshot);
 
-        if (snapshot.SectorId != runtime.Id
-            || snapshot.Coordinates != runtime.Descriptor.Coordinates
-            || snapshot.Type != runtime.Descriptor.Type
-            || snapshot.Seed != runtime.Descriptor.Seed
-            || !string.Equals(snapshot.Name, runtime.Descriptor.Name, StringComparison.Ordinal)
-            || !string.Equals(snapshot.ContentHash, content.Hash, StringComparison.Ordinal))
+        var descriptorMismatches = new List<string>();
+        if (snapshot.SectorId != runtime.Id)
+            descriptorMismatches.Add($"SectorId: сохранение {snapshot.SectorId}, runtime {runtime.Id}");
+        if (snapshot.Coordinates != runtime.Descriptor.Coordinates)
+            descriptorMismatches.Add($"Coordinates: сохранение {snapshot.Coordinates}, runtime {runtime.Descriptor.Coordinates}");
+        if (snapshot.Type != runtime.Descriptor.Type)
+            descriptorMismatches.Add($"Type: сохранение {snapshot.Type}, runtime {runtime.Descriptor.Type}");
+        if (snapshot.Seed != runtime.Descriptor.Seed)
+            descriptorMismatches.Add($"Seed: сохранение {snapshot.Seed}, runtime {runtime.Descriptor.Seed}");
+
+        if (descriptorMismatches.Count > 0)
         {
-            throw new InvalidDataException("Снимок не соответствует описанию целевого сектора.");
+            throw new InvalidDataException(
+                $"Снимок сектора {snapshot.SectorId} не соответствует целевому сектору: " +
+                string.Join("; ", descriptorMismatches) + ".");
         }
+
+        bool contentHashChanged =
+            !string.Equals(snapshot.ContentHash, content.Hash, StringComparison.Ordinal);
 
         if (runtime.Entities.Count != 0)
             throw new InvalidOperationException("Восстановление разрешено только в пустой SectorRuntime.");
 
-        // Проверяем все прототипы до изменения runtime, чтобы ошибка не оставила частично загруженный сектор.
+        // Имя — отображаемые метаданные и может меняться независимо от постоянного SectorId.
+        // Перед восстановлением проверяем все ссылки на текущие прототипы и блоки.
+        // При любом несовместимом ID выходим до создания первой ECS-сущности.
         foreach (SectorEntitySnapshot entitySnapshot in snapshot.Entities)
         {
-            PrototypeDefinition prototype = content.Prototypes.Get(entitySnapshot.PrototypeId);
+            PrototypeDefinition prototype;
+            try
+            {
+                prototype = content.Prototypes.Get(entitySnapshot.PrototypeId);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new InvalidDataException(
+                    $"Снимок сектора {snapshot.SectorId} содержит неизвестный в текущем контенте прототип " +
+                    $"«{entitySnapshot.PrototypeId}» (EntityId {entitySnapshot.Id}).",
+                    exception);
+            }
+
             if (prototype.IsAbstract)
                 throw new InvalidDataException($"Нельзя восстановить абстрактный прототип «{prototype.Id}».");
             if (entitySnapshot.Structure is { } shipStructure)
@@ -405,6 +433,8 @@ public static class SectorSnapshotService
 
             SectorEntityLifecycleService.RegisterExisting(runtime, entity);
         }
+
+        return contentHashChanged;
     }
 
     public static void Validate(SectorSnapshot snapshot)

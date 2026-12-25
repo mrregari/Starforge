@@ -640,4 +640,98 @@ public sealed class SectorRuntimeTests
     }
 
 
+    [Fact]
+    public async Task ClientDisconnectPersistenceService_CapturesAndPersistsBuilderAndSectorWithoutDeletingShip()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "starforge-client-disconnect-tests",
+            Guid.NewGuid().ToString("N"));
+        byte[] sectorKey = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        byte[] builderKey = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+            string sectorDirectory = Path.Combine(directory, "sectors");
+            string builderDirectory = Path.Combine(directory, "builders");
+
+            using var sectorStore = new FileSectorSnapshotStore(sectorDirectory, sectorKey);
+            using var builderStore = new FileBuilderRoomStore(builderDirectory, builderKey);
+            CryptographicOperations.ZeroMemory(sectorKey);
+            CryptographicOperations.ZeroMemory(builderKey);
+
+            var runtimes = new SectorRuntimeManager(galaxy, content, sectorStore);
+            SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            Guid playerId = Guid.NewGuid();
+            Guid shipId = Guid.NewGuid();
+            var shipStructure = new BlockStructure("Disconnect ship", 21, 13, 31, content.Blocks);
+
+            Entity ship = SectorEntityLifecycleService.Spawn(home, "ship_scout", entity =>
+            {
+                entity.SetComponent(new ShipStructureComponent(shipStructure));
+                entity.SetComponent(new ShipOwnershipComponent(shipId, playerId));
+                entity.GetComponent<ShipControlComponent>().SetInput(
+                    new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f));
+            });
+            runtimes.AttachPlayer(home);
+
+            var builderWorld = new BlockStructure("Private Builder", 9, 9, 9, content.Blocks);
+            var simulationLock = new object();
+            ClientDisconnectPersistenceSnapshots captured;
+            lock (simulationLock)
+            {
+                captured = ClientDisconnectPersistenceService.CaptureUnderSimulationLock(
+                    playerId,
+                    ship.Id,
+                    builderWorld,
+                    content.Hash,
+                    home,
+                    builderStore,
+                    runtimes);
+            }
+
+            Assert.NotNull(captured.BuilderRoom);
+            Assert.NotNull(captured.Sector);
+            Assert.Equal(playerId, captured.BuilderRoom!.PlayerId);
+            Assert.Equal(0, home.ConnectedPlayerCount);
+            Assert.False(home.IsActive);
+            Assert.Equal(ShipControlState.Neutral, ship.GetComponent<ShipControlComponent>().Input);
+            Assert.True(home.Entities.TryGet(ship.Id, out Entity? stillPresent));
+            Assert.Same(ship, stillPresent);
+            Assert.True(home.Sectors.TryGetSector(ship.Id, out SectorId savedSectorId));
+            Assert.Equal(home.Id, savedSectorId);
+
+            ClientDisconnectPersistenceResult persisted =
+                await ClientDisconnectPersistenceService.PersistAsync(
+                    captured,
+                    builderStore,
+                    runtimes);
+
+            Assert.True(persisted.BuilderSaved);
+            Assert.True(persisted.SectorSaved);
+            BuilderRoomSnapshot? loadedBuilder = await builderStore.LoadAsync(playerId);
+            SectorSnapshot? loadedSector = await sectorStore.LoadAsync(home.Id);
+            Assert.NotNull(loadedBuilder);
+            Assert.NotNull(loadedSector);
+            Assert.Equal(playerId, loadedBuilder.PlayerId);
+
+            SectorEntitySnapshot persistedShip = Assert.Single(
+                loadedSector.Entities,
+                entity => entity.Id == ship.Id);
+            Assert.Equal(shipId, persistedShip.ShipId);
+            Assert.Equal(playerId, persistedShip.OwnerPlayerId);
+            Assert.Equal(new ShipControlSnapshot(0f, 0f, 0f, 0f), persistedShip.Control);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(sectorKey);
+            CryptographicOperations.ZeroMemory(builderKey);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+
 }
