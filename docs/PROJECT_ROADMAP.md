@@ -450,7 +450,7 @@ Starforge — многопользовательская космическая 
 - [x] Вынести per-connection upload/chunk/preview state machine в `BlueprintImportSessionState`; `ClientConnection` остаётся фасадом сессии, global semaphore и сетевой транспорт не затронуты — PR #228 (CI: 30/30 групп, 676/676 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
 - [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI: 30/30 групп, 679/679 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
 - [x] Добавить проверки конкурирующих SaveAsync и отказа SaveNewAsync при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (CI pending).
-- [ ] Продолжить аудит portable blueprint file store cancellation и directory-level reparse-point handling, не меняя формат документа.
+- [ ] Закрыть аудит `ShipBlueprintFileStore`: проверять root-каталог до/после создания и при чтении/удалении; отклонять directory symlink/reparse point без доступа к внешним файлам; отменять pre-cancel операции до сериализации и файловых изменений. Добавлены regression-тесты; ожидается CI.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
