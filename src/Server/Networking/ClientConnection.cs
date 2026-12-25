@@ -119,6 +119,7 @@ internal sealed class ClientConnection : IDisposable
     public bool HasSuspendedMotion { get; set; }
     public Dictionary<long, EntityTransformState> LastSentEntityStates { get; } = [];
     public Dictionary<long, RemoteShipState> LastSentRemoteShipStates { get; } = [];
+    public HashSet<long> KnownStationStorageEntityIds { get; } = [];
 
     public bool TryConsumeInboundBudget(string messageType)
     {
