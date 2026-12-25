@@ -127,6 +127,48 @@ public sealed class ShipBlueprintFileStore
         }
     }
 
+    /// <summary>Переименовывает запись без смены GUID и времени создания; JSON заменяется атомарно.</summary>
+    public async Task<bool> RenameAsync(
+        Guid id,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateId(id);
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 128)
+            throw new InvalidDataException("Имя чертежа должно содержать от 1 до 128 символов.");
+
+        await _libraryLock.WaitAsync(cancellationToken);
+        try
+        {
+            SemaphoreSlim gate = _fileLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsurePrivateDirectory();
+                string path = GetPath(id);
+                if (!File.Exists(path))
+                    return false;
+
+                RejectReparsePoint(path);
+                byte[] currentContents = await ReadBoundedFileAsync(path, cancellationToken);
+                ShipBlueprintDocument current = ShipBlueprintService.Deserialize(currentContents);
+                ShipBlueprintDocument renamed = current with { Name = name.Trim() };
+                byte[] updatedContents = ShipBlueprintService.Serialize(renamed);
+                await WriteAtomicallyAsync(path, updatedContents, overwrite: true, cancellationToken);
+                return true;
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        finally
+        {
+            _libraryLock.Release();
+        }
+    }
+
     /// <summary>Загружает и структурно проверяет документ. Совместимость с модами проверяется отдельно.</summary>
     public async Task<ShipBlueprintDocument?> LoadAsync(
         Guid id,
