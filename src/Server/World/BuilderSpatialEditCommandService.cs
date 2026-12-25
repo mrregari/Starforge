@@ -66,6 +66,47 @@ internal static class BuilderSpatialEditCommandService
         return Accept($"Размер свободного блока {command.InstanceId} изменён.");
     }
 
+    internal static BuilderSpatialEditCommandResult ExecuteReplaceBlockTypes(
+        BlockStructure world,
+        ClientReplaceBlockTypesCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+        {
+            return Reject("Запрос замены содержит некорректное выделение или тип блока.");
+        }
+
+        bool accepted = world.TryReplaceBlockTypes(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds,
+            command.ReplacementBlockId,
+            out string message);
+        return new BuilderSpatialEditCommandResult(accepted, message);
+    }
+
+    internal static BuilderSpatialEditCommandResult ExecuteMirror(
+        BlockStructure world,
+        ClientBlockMirrorCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+        {
+            return Reject("Запрос зеркалирования содержит некорректное выделение или плоскость.");
+        }
+
+        bool accepted = world.TryMirrorBlocks(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds,
+            new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
+            command.PlaneOffset,
+            out string message);
+        return new BuilderSpatialEditCommandResult(accepted, message);
+    }
+
     internal static BuilderSpatialEditCommandResult ExecuteMixedPlace(
         BlockStructure world,
         ClientMixedBlockPlaceCommand command)

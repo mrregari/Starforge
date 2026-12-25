@@ -2326,16 +2326,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode
-                && command.IsValid
-                && command.LegacyCells is not null
-                && command.SpatialInstanceIds is not null)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
-                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds,
-                    command.ReplacementBlockId,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2369,14 +2365,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryMirrorBlocks(
-                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds!,
-                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
-                    command.PlaneOffset,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMirror(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2745,18 +2739,14 @@ public sealed class TcpGameServer(
         BlockStructure candidate;
         try
         {
-            byte[] expectedHash = Convert.FromHexString(expectedSha256);
-            byte[] actualHash = SHA256.HashData(payload);
-            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
-            CryptographicOperations.ZeroMemory(actualHash);
-            if (!hashMatches)
-                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
-
-            document = ShipBlueprintService.Deserialize(payload);
-            candidate = await Task.Run(
-                () => ShipBlueprintService.Restore(document, content.Blocks),
+            BlueprintImportValidationResult validated = await Task.Run(
+                () => BlueprintImportValidationService.ValidateAndRestore(
+                    payload,
+                    expectedSha256,
+                    content.Blocks),
                 cancellationToken);
+            document = validated.Document;
+            candidate = validated.Structure;
         }
         catch (Exception exception) when (
             exception is InvalidDataException
@@ -2789,7 +2779,7 @@ public sealed class TcpGameServer(
                 rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
             else
             {
-                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                sender.SetBlueprintImportPreview(new BlueprintImportSessionState.PendingBlueprintImport(
                     token,
                     expectedRevision,
                     candidate,
@@ -2848,7 +2838,7 @@ public sealed class TcpGameServer(
             else if (!sender.TryGetBlueprintImportPreview(
                 command.Token,
                 command.ExpectedRevision,
-                out ClientConnection.PendingBlueprintImport? preview,
+                out BlueprintImportSessionState.PendingBlueprintImport? preview,
                 out message))
             {
                 // Expired or stale previews are invalidated by the session.
