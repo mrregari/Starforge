@@ -127,17 +127,9 @@ public sealed class InputState
 
         if (button == GlfwMouseButton.Right)
         {
-            if (_rightMouseDown != pressed)
-            {
-                _rightMouseDown = pressed;
-                // Переход между наведением и свободным обзором не должен переносить
-                // остаточное смещение мыши из одного режима управления в другой.
-                _mouseDeltaX = 0f;
-                _mouseDeltaY = 0f;
-                _hasCursor = false;
-                if (!pressed)
-                    _ignoreNextCursorPosition = true;
-            }
+            // ПКМ больше не переключает flight camera: gameplay mouselook is always active.
+            // В Builder эта кнопка по-прежнему включает орбитальное вращение камеры.
+            _rightMouseDown = pressed;
             return;
         }
 
@@ -421,4 +413,16 @@ public sealed class InputState
         _cancelAction = false;
         return result;
     }
+}
+
+
+/// <summary>One policy decides whether gameplay or a UI owns the system cursor.</summary>
+public static class CursorModePolicy
+{
+    /// <summary>
+    /// Keep a normal pointer in the Builder or whenever a menu/panel/widget needs mouse input.
+    /// Only gameplay without mouse-consuming UI captures the pointer for mouselook.
+    /// </summary>
+    public static bool ShouldUseNormalCursor(bool isBuilderMode, bool uiWantsMouse) =>
+        isBuilderMode || uiWantsMouse;
 }

@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
 using Engine.Entities;
 using Engine.Parameters;
 using Engine.Prototypes;
@@ -36,7 +39,8 @@ public sealed record SectorEntitySnapshot(
     Guid? OwnerPlayerId = null,
     AsteroidSnapshot? Asteroid = null,
     CargoSnapshot? Cargo = null,
-    StationStorageSnapshot? StationStorage = null);
+    StationStorageSnapshot? StationStorage = null,
+    Guid? PersistentEntityId = null);
 
 public sealed record AsteroidSnapshot(string ResourceId, int MaximumReserve, int RemainingReserve);
 public sealed record CargoResourceSnapshot(string ResourceId, int Amount);
@@ -103,7 +107,8 @@ public static class SectorSnapshotService
     public const int NinthVersion = 9;
     public const int TenthVersion = 10;
     public const int EleventhVersion = 11;
-    public const int CurrentVersion = EleventhVersion;
+    public const int TwelfthVersion = 12;
+    public const int CurrentVersion = TwelfthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -141,33 +146,35 @@ public static class SectorSnapshotService
             if (entity.HasComponent<DeveloperSpawnedEntityComponent>())
                 continue;
 
-            // Уничтоженный корабль игрока больше не является сохраняемой конструкцией:
-            // чертёж хранится отдельно в BuilderRoom, откуда владелец восстановит корпус.
-            if (entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownedShipOwner)
-                && ownedShipOwner is not null
-                && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? ownedStructure)
-                && ownedStructure is not null
-                && ownedStructure.Structure.IsDestroyed)
+            // Уничтоженный корпус пока не имеет отдельного wreck lifecycle и не сохраняется.
+            // Чертёж принадлежащего игроку корабля хранится отдельно в BuilderRoom.
+            if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? destroyedShip)
+                && destroyedShip is not null
+                && destroyedShip.Structure.IsDestroyed)
             {
                 continue;
             }
 
             foreach (IComponent component in entity.Components)
             {
+                ComponentStatePolicy policy = ComponentStatePolicyContract.GetRequiredPolicy(component.GetType());
+                if ((policy & ComponentStatePolicy.Persisted) == 0)
+                    continue;
+
+                // Persisted means the component must have an explicit, versioned codec below.
+                // Runtime-only and prototype-only components are reconstructed elsewhere.
                 if (component is not TransformComponent
                     and not PhysicsComponent
-                    and not SectorComponent
                     and not ShipControlComponent
-                    and not ShipBlockComponent
                     and not ShipStructureComponent
                     and not ShipOwnershipComponent
-                    and not DynamicColliderComponent
                     and not AsteroidComponent
                     and not ShipCargoComponent
-                    and not StationStorageComponent)
+                    and not StationStorageComponent
+                    and not PersistentEntityIdComponent)
                 {
                     throw new NotSupportedException(
-                        $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
+                        $"Для Persisted-компонента {component.GetType().FullName} ещё нет snapshot codec (Entity {entity.Id}).");
                 }
             }
 
@@ -192,12 +199,22 @@ public static class SectorSnapshotService
                     Vector3Snapshot.From(physicsComponent.AngularVelocity));
             }
 
-            if (entity.TryGetComponent(out SectorComponent? sectorComponent)
-                && sectorComponent is not null
-                && sectorComponent.Id != runtime.Id)
+            if (!entity.TryGetComponent(out SectorComponent? sectorComponent)
+                || sectorComponent is null
+                || sectorComponent.Id != runtime.Id
+                || !runtime.Sectors.TryGetSector(entity.Id, out SectorId trackedSector)
+                || trackedSector != runtime.Id)
             {
                 throw new InvalidDataException(
-                    $"Entity {entity.Id} помечена сектором {sectorComponent.Id}, но находится в runtime {runtime.Id}.");
+                    $"Entity {entity.Id} не зарегистрирована в SectorManager runtime {runtime.Id}.");
+            }
+
+            if (!entity.TryGetComponent(out PersistentEntityIdComponent? persistentEntityId)
+                || persistentEntityId is null
+                || persistentEntityId.Value == Guid.Empty)
+            {
+                throw new InvalidDataException(
+                    $"Entity {entity.Id} не имеет постоянного идентификатора; сначала зарегистрируйте её в SectorManager.");
             }
 
             ShipControlSnapshot? control = null;
@@ -262,7 +279,8 @@ public static class SectorSnapshotService
                 ownerPlayerId,
                 asteroid,
                 cargo,
-                stationStorage));
+                stationStorage,
+                persistentEntityId.Value));
         }
 
         var snapshot = new SectorSnapshot(
@@ -280,29 +298,57 @@ public static class SectorSnapshotService
         return snapshot;
     }
 
-    public static void Restore(SectorSnapshot snapshot, SectorRuntime runtime, GameContent content)
+    /// <summary>
+    /// Восстанавливает сектор. Возвращает true, если snapshot был записан с другим content hash
+    /// и успешно мигрирован на текущие PrototypeId/BlockId.
+    /// </summary>
+    public static bool Restore(SectorSnapshot snapshot, SectorRuntime runtime, GameContent content)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(content);
         Validate(snapshot);
 
-        if (snapshot.SectorId != runtime.Id
-            || snapshot.Coordinates != runtime.Descriptor.Coordinates
-            || snapshot.Type != runtime.Descriptor.Type
-            || snapshot.Seed != runtime.Descriptor.Seed
-            || !string.Equals(snapshot.Name, runtime.Descriptor.Name, StringComparison.Ordinal)
-            || !string.Equals(snapshot.ContentHash, content.Hash, StringComparison.Ordinal))
+        var descriptorMismatches = new List<string>();
+        if (snapshot.SectorId != runtime.Id)
+            descriptorMismatches.Add($"SectorId: сохранение {snapshot.SectorId}, runtime {runtime.Id}");
+        if (snapshot.Coordinates != runtime.Descriptor.Coordinates)
+            descriptorMismatches.Add($"Coordinates: сохранение {snapshot.Coordinates}, runtime {runtime.Descriptor.Coordinates}");
+        if (snapshot.Type != runtime.Descriptor.Type)
+            descriptorMismatches.Add($"Type: сохранение {snapshot.Type}, runtime {runtime.Descriptor.Type}");
+        if (snapshot.Seed != runtime.Descriptor.Seed)
+            descriptorMismatches.Add($"Seed: сохранение {snapshot.Seed}, runtime {runtime.Descriptor.Seed}");
+
+        if (descriptorMismatches.Count > 0)
         {
-            throw new InvalidDataException("Снимок не соответствует описанию целевого сектора.");
+            throw new InvalidDataException(
+                $"Снимок сектора {snapshot.SectorId} не соответствует целевому сектору: " +
+                string.Join("; ", descriptorMismatches) + ".");
         }
+
+        bool contentHashChanged =
+            !string.Equals(snapshot.ContentHash, content.Hash, StringComparison.Ordinal);
 
         if (runtime.Entities.Count != 0)
             throw new InvalidOperationException("Восстановление разрешено только в пустой SectorRuntime.");
 
-        // Проверяем все прототипы до изменения runtime, чтобы ошибка не оставила частично загруженный сектор.
+        // Имя — отображаемые метаданные и может меняться независимо от постоянного SectorId.
+        // Перед восстановлением проверяем все ссылки на текущие прототипы и блоки.
+        // При любом несовместимом ID выходим до создания первой ECS-сущности.
         foreach (SectorEntitySnapshot entitySnapshot in snapshot.Entities)
         {
-            PrototypeDefinition prototype = content.Prototypes.Get(entitySnapshot.PrototypeId);
+            PrototypeDefinition prototype;
+            try
+            {
+                prototype = content.Prototypes.Get(entitySnapshot.PrototypeId);
+            }
+            catch (KeyNotFoundException exception)
+            {
+                throw new InvalidDataException(
+                    $"Снимок сектора {snapshot.SectorId} содержит неизвестный в текущем контенте прототип " +
+                    $"«{entitySnapshot.PrototypeId}» (EntityId {entitySnapshot.Id}).",
+                    exception);
+            }
+
             if (prototype.IsAbstract)
                 throw new InvalidDataException($"Нельзя восстановить абстрактный прототип «{prototype.Id}».");
             if (entitySnapshot.Structure is { } shipStructure)
@@ -315,6 +361,10 @@ public static class SectorSnapshotService
                 entitySnapshot.PrototypeId,
                 entitySnapshot.Id,
                 entitySnapshot.Name);
+
+            Guid persistentId = entitySnapshot.PersistentEntityId
+                ?? CreateLegacyPersistentEntityId(snapshot.SectorId, entitySnapshot.Id, entitySnapshot.PrototypeId);
+            entity.SetComponent(new PersistentEntityIdComponent(persistentId));
 
             if (entitySnapshot.Transform is { } transform)
             {
@@ -383,6 +433,8 @@ public static class SectorSnapshotService
 
             SectorEntityLifecycleService.RegisterExisting(runtime, entity);
         }
+
+        return contentHashChanged;
     }
 
     public static void Validate(SectorSnapshot snapshot)
@@ -398,9 +450,10 @@ public static class SectorSnapshotService
             && snapshot.Version != EighthVersion
             && snapshot.Version != NinthVersion
             && snapshot.Version != TenthVersion
-            && snapshot.Version != EleventhVersion)
+            && snapshot.Version != EleventhVersion
+            && snapshot.Version != TwelfthVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{EleventhVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{TwelfthVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -413,6 +466,7 @@ public static class SectorSnapshotService
             throw new InvalidDataException("Снимок не содержит времени сохранения или списка сущностей.");
 
         var ids = new HashSet<long>();
+        var persistentEntityIds = new HashSet<Guid>();
         var shipIds = new HashSet<Guid>();
         var shipOwners = new HashSet<Guid>();
         foreach (SectorEntitySnapshot entity in snapshot.Entities)
@@ -421,6 +475,18 @@ public static class SectorSnapshotService
                 throw new InvalidDataException("Снимок содержит пустой или повторяющийся EntityId.");
             if (string.IsNullOrWhiteSpace(entity.PrototypeId) || string.IsNullOrWhiteSpace(entity.Name))
                 throw new InvalidDataException($"Сущность {entity.Id} содержит пустой прототип или имя.");
+
+            if (snapshot.Version < TwelfthVersion && entity.PersistentEntityId is not null)
+                throw new InvalidDataException("Старая версия снимка не может содержать PersistentEntityId.");
+
+            if (snapshot.Version >= TwelfthVersion
+                && (entity.PersistentEntityId is not Guid persistentId
+                    || persistentId == Guid.Empty
+                    || !persistentEntityIds.Add(persistentId)))
+            {
+                throw new InvalidDataException(
+                    $"Снимок содержит пустой или повторяющийся PersistentEntityId (Entity {entity.Id}).");
+            }
 
             if (entity.Transform is not { } transform)
                 throw new InvalidDataException($"Сущность {entity.Id} не содержит обязательный Transform.");
@@ -552,6 +618,40 @@ public static class SectorSnapshotService
                 ValidateStructure(structure, entity.Id, snapshot.Version);
             }
         }
+    }
+
+    /// <summary>
+    /// Создаёт постоянный ID для старого snapshot, в котором ещё не было отдельной
+    /// идентичности world entity. Одинаковый legacy snapshot всегда мигрирует одинаково.
+    /// </summary>
+    private static Guid CreateLegacyPersistentEntityId(SectorId sectorId, long entityId, string prototypeId)
+    {
+        ReadOnlySpan<byte> domain = "Starforge.PersistentEntityId.v1"u8;
+        byte[] prototypeBytes = Encoding.UTF8.GetBytes(prototypeId);
+        int sectorOffset = domain.Length;
+        int entityOffset = sectorOffset + 16;
+        int lengthOffset = entityOffset + sizeof(long);
+        int prototypeOffset = lengthOffset + sizeof(int);
+        byte[] payload = new byte[prototypeOffset + prototypeBytes.Length];
+        domain.CopyTo(payload.AsSpan());
+        sectorId.Value.TryWriteBytes(payload.AsSpan(sectorOffset, 16));
+        BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(entityOffset, sizeof(long)), entityId);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(lengthOffset, sizeof(int)), prototypeBytes.Length);
+        prototypeBytes.AsSpan().CopyTo(payload.AsSpan(prototypeOffset));
+
+        byte[] hash = SHA256.HashData(payload);
+        CryptographicOperations.ZeroMemory(payload);
+        CryptographicOperations.ZeroMemory(prototypeBytes);
+
+        // Mark this deterministic value as a custom UUID version 8 identifier.
+        hash[7] = (byte)((hash[7] & 0x0F) | 0x80);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        Guid result = new(hash.AsSpan(0, 16));
+        CryptographicOperations.ZeroMemory(hash);
+        if (result == Guid.Empty)
+            throw new InvalidDataException("Не удалось создать legacy PersistentEntityId.");
+
+        return result;
     }
 
     private static ShipStructureSnapshot CaptureStructure(BlockStructure structure)
