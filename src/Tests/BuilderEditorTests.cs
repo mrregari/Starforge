@@ -182,43 +182,34 @@ public sealed class BuilderEditorTests
     }
 
     [Fact]
-    public void ShipBuilderScene_CrosshairDriftsTowardCenterAsCameraCatchesUp()
+    public void ShipBuilderScene_GameplayCrosshairStaysCenteredWhileCameraMovesImmediately()
     {
         BlockRegistry registry = ContentLoader.Load().Blocks;
         var scene = new ShipBuilderScene(registry);
         var input = new InputState();
 
-        input.OnCursorPos(900d, 360d);
         input.OnKey(GlfwKey.B, GlfwKeyAction.Press);
         scene.Update(input, 1f / 60f, 1280f, 720f);
-
         Assert.Equal(ClientGameMode.Gameplay, scene.Mode);
         Assert.True(scene.HasAimCursorPosition);
-        float initialOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
-        Assert.True(initialOffset > 100f,
-            $"The reticle should initially remain away from the screen center. X={scene.AimCursorPosition.X}.");
+        Assert.Equal((640f, 360f), scene.AimCursorPosition);
+        Vector3 initialForward = scene.Camera.Forward;
 
-        input.OnKey(GlfwKey.B, GlfwKeyAction.Release);
-        for (int i = 0; i < 8; i++)
+        // Once the flight cursor is captured, relative motion rotates the camera directly.
+        input.OnCursorPos(100d, 100d);
+        input.OnCursorPos(160d, 120d);
+        scene.Update(input, 1f / 60f, 1280f, 720f);
+
+        Assert.True(Vector3.Distance(initialForward, scene.Camera.Forward) > 0.05f,
+            "The flight camera must respond directly to mouse motion instead of easing toward it.");
+        Assert.Equal((640f, 360f), scene.AimCursorPosition);
+
+        for (int i = 0; i < 60; i++)
             scene.Update(input, 1f / 60f, 1280f, 720f);
 
         Assert.True(scene.HasAimCursorPosition);
-        float intermediateOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
-        Assert.True(intermediateOffset < initialOffset,
-            $"The reticle should move toward the center as the camera follows the stored world aim. Initial={initialOffset}, intermediate={intermediateOffset}.");
-        Assert.True(intermediateOffset > 10f,
-            "The camera must retain some follow lag instead of snapping directly to the aim.");
-
-        for (int i = 0; i < 52; i++)
-            scene.Update(input, 1f / 60f, 1280f, 720f);
-
-        float finalOffset = MathF.Abs(scene.AimCursorPosition.X - 640f);
-        Assert.True(finalOffset < intermediateOffset,
-            $"The reticle should continue approaching the center. Intermediate={intermediateOffset}, final={finalOffset}.");
-        Assert.True(finalOffset < 5f,
-            $"The camera should eventually bring the stored aim close to screen center. Final offset={finalOffset}.");
+        Assert.Equal((640f, 360f), scene.AimCursorPosition);
     }
-
     [Fact]
     public void ShipBuilderScene_ImGuiKeyboardCaptureSuppressesEditorShortcuts()
     {

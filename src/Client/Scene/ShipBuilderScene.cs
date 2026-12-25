@@ -110,6 +110,9 @@ public sealed class ShipBuilderScene
     private long _entityRevision = -1;
     private long _controlledEntityId;
     private ShipCargoState? _shipCargoState;
+    private StationStorageState? _stationStorageState;
+    private readonly HashSet<long> _pendingStationTransferRequests = [];
+    private readonly HashSet<long> _pendingStationRepairRequests = [];
     private SectorId? _controlledSectorId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
@@ -334,6 +337,11 @@ public sealed class ShipBuilderScene
     public int CargoUsedCapacity => _shipCargoState?.Resources.Sum(resource => resource.Amount) ?? 0;
     public IReadOnlyList<CargoResourceState> CargoResources =>
         _shipCargoState?.Resources ?? Array.Empty<CargoResourceState>();
+    public bool HasStationStorageSnapshot => _stationStorageState is not null;
+    public int StationStorageCapacity => _stationStorageState?.Capacity ?? StationStorageComponent.DefaultCapacity;
+    public int StationStorageUsedCapacity => _stationStorageState?.Resources.Sum(resource => resource.Amount) ?? 0;
+    public IReadOnlyList<CargoResourceState> StationStorageResources =>
+        _stationStorageState?.Resources ?? Array.Empty<CargoResourceState>();
 
     /// <summary>Текущее и максимальное суммарное здоровье активной конструкции.</summary>
     public int HullHealth => Math.Max(0, Ship.Stats.TotalHealth);
@@ -1428,23 +1436,15 @@ public sealed class ShipBuilderScene
                 ? ShipControlState.Neutral
                 : input.GetShipControlState();
 
-            // Мышь свободна. Новое мировое направление фиксируется только при движении
-            // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
-            bool cursorMoved = input.ConsumeCursorPositionChanged();
-            var cursorPosition = input.GetAimCursorPosition(viewportWidth, viewportHeight);
-            input.DiscardMouseDelta();
-            if (!uiWantsMouse && (enteringGameplay || cursorMoved)
-                && _gameplayCamera.TryCreateScreenRay(
-                    cursorPosition.X,
-                    cursorPosition.Y,
-                    viewportWidth,
-                    viewportHeight,
-                    out _,
-                    out Vector3 aimDirection))
-            {
-                _shipAimController.SetTargetDirection(aimDirection);
-            }
+            // FPS-style mouselook: mouse delta immediately rotates the camera.
+            // The camera forward vector is the aim target; only the ship's physical turn is smoothed.
+            var (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+            if (!uiWantsMouse)
+                _gameplayCamera.Rotate(mouseDeltaX, mouseDeltaY);
+            else
+                input.DiscardMouseDelta();
 
+            _shipAimController.SetTargetDirection(_gameplayCamera.Forward);
             (float aimPitch, float aimYaw) = _shipAimController.Update(
                 Ship.Transform.Rotation, 0f, 0f, deltaSeconds);
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
@@ -1490,25 +1490,15 @@ public sealed class ShipBuilderScene
             Camera.FollowTarget(Ship.Transform.Position + shipUp * 2.5f, deltaSeconds);
             Camera.FollowViewUpDirection(shipUp, deltaSeconds);
 
-            // Камера с инерцией догоняет мировое направление, зафиксированное последним движением мыши.
-            // Прицел — проекция этого направления: пока камера поворачивается, он естественно смещается к центру.
-            // Не пересчитываем мировой луч из экранной позиции каждый кадр — это создало бы обратную связь.
-            Camera.FollowOrientation(_shipAimController.TargetYaw, _shipAimController.TargetPitch, deltaSeconds);
-            HasAimCursorPosition = Camera.TryProjectDirectionToScreen(
-                _shipAimController.TargetDirection,
-                viewportWidth,
-                viewportHeight,
-                out Vector2 projectedAim);
+            // The view direction is controlled directly by the captured mouse.
+            // Keep the reticle hard-locked to the viewport center; the ship follows Camera.Forward.
+            HasAimCursorPosition = viewportWidth > 0f && viewportHeight > 0f;
             if (HasAimCursorPosition)
-                AimCursorPosition = (projectedAim.X, projectedAim.Y);
+                AimCursorPosition = (viewportWidth * 0.5f, viewportHeight * 0.5f);
 
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)
                 Camera.Zoom(zoomDelta);
-            else
-                input.DiscardMouseDelta();
-
-            Camera.Zoom(input.ConsumeZoomDelta());
         }
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.
@@ -1548,8 +1538,8 @@ public sealed class ShipBuilderScene
             Ship.Transform.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _inspectAngle);
         }
 
-        // В строительстве и обычном полёте луч строится из реальной позиции указателя.
-        // При удержании ПКМ курсор захвачен, и луч идёт из центра камеры.
+        // В Builder луч следует за свободным системным курсором.
+        // В Gameplay направление всегда совпадает с центральным FPS-прицелом камеры.
         UpdateInteractionRay(input, viewportWidth, viewportHeight);
         FindTarget();
 
@@ -1731,6 +1721,8 @@ public sealed class ShipBuilderScene
         // Всегда поглощаем F, но UI-поля не должны случайно управлять кораблём или стрелять.
         bool fireKeyPressed = input.ConsumeFire();
         bool mineKeyPressed = input.ConsumeMineAsteroid();
+        bool transferCargoKeyPressed = input.ConsumeTransferCargoToStation();
+        bool repairShipKeyPressed = input.ConsumeRepairShipAtStation();
         if (Mode == ClientGameMode.Gameplay
             && !uiWantsMouse
             && !uiWantsKeyboard
@@ -1744,6 +1736,18 @@ public sealed class ShipBuilderScene
             && !uiWantsMouse && !uiWantsKeyboard)
         {
             MineAsteroidAtAim();
+        }
+
+        if (transferCargoKeyPressed && Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse && !uiWantsKeyboard)
+        {
+            TransferCargoToStationAtAim();
+        }
+
+        if (repairShipKeyPressed && Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse && !uiWantsKeyboard)
+        {
+            RepairShipAtStationAtAim();
         }
     }
 
@@ -1759,7 +1763,10 @@ public sealed class ShipBuilderScene
                 _pendingWeaponRequests.Clear();
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
+                _pendingStationTransferRequests.Clear();
+                _pendingStationRepairRequests.Clear();
                 _shipCargoState = null;
+                _stationStorageState = null;
                 ClearBlueprintNetworkState(notifyServer: false);
                 _blueprintPreviewPending = false;
                 AppendChatLine(DateTimeOffset.UtcNow, "SERVER", $"Соединение потеряно: {message.Message}");
@@ -1779,6 +1786,20 @@ public sealed class ShipBuilderScene
                 }
 
                 _shipCargoState = message.Cargo;
+                continue;
+            }
+
+            if (message.Type == NetworkMessageTypes.StationStorageSnapshot)
+            {
+                if (message.StationStorage is null || !message.StationStorage.IsValid
+                    || !_networkEntities.TryGetValue(message.StationStorage.EntityId, out EntityTransformInterpolator? station)
+                    || !string.Equals(station.Current.PrototypeId, "station_mining_outpost", StringComparison.Ordinal))
+                {
+                    Console.WriteLine("Отклонён снимок хранилища: станция отсутствует в текущем интересе или данные некорректны.");
+                    continue;
+                }
+
+                _stationStorageState = message.StationStorage;
                 continue;
             }
 
@@ -1857,7 +1878,11 @@ public sealed class ShipBuilderScene
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 if (_pendingMiningRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
-                else if (message.RequestId == 0
+                if (_pendingStationTransferRequests.Remove(message.RequestId))
+                    SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 5f);
+                if (_pendingStationRepairRequests.Remove(message.RequestId))
+                    SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 6f);
+                if (message.RequestId == 0
                     && message.Message.Contains("Ваш корабль уничтожен", StringComparison.Ordinal))
                     SetCombatFeedback(
                         "КОРАБЛЬ УНИЧТОЖЕН — НАЖМИТЕ B, ЧТОБЫ ВЕРНУТЬСЯ В ЛИЧНУЮ ВЕРФЬ",
@@ -1965,6 +1990,7 @@ public sealed class ShipBuilderScene
                 _networkEntities.Clear();
                 _remoteShipStates.Clear();
                 _remoteShipSnapshotRequests.Clear();
+                _stationStorageState = null;
                 foreach (EntityTransformState state in message.Entities)
                 {
                     if (!state.IsValid)
@@ -2008,6 +2034,8 @@ public sealed class ShipBuilderScene
                     {
                         if (entityId == _controlledEntityId)
                             _shipCargoState = null;
+                        if (_stationStorageState?.EntityId == entityId)
+                            _stationStorageState = null;
                         _networkEntities.Remove(entityId);
                         _remoteShipStates.Remove(entityId);
                         _remoteShipSnapshotRequests.Remove(entityId);
@@ -5792,6 +5820,106 @@ public sealed class ShipBuilderScene
         else
         {
             SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС ДОБЫЧИ", accepted: false, durationSeconds: 3f);
+        }
+    }
+
+    private bool TryFindOutpostAtAim(out long stationEntityId)
+    {
+        stationEntityId = 0;
+        Vector3 direction = _interactionRayDirection;
+        float directionLengthSquared = direction.LengthSquared();
+        if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-8f)
+            return false;
+
+        direction = Vector3.Normalize(direction);
+        const float maximumAimDistance = 80f;
+        float bestProjection = float.PositiveInfinity;
+        foreach (EntityTransformInterpolator entity in _networkEntities.Values)
+        {
+            EntityTransformState state = entity.Current;
+            if (!string.Equals(state.PrototypeId, "station_mining_outpost", StringComparison.Ordinal))
+                continue;
+
+            Vector3 offset = state.Position.ToVector3() - _interactionRayOrigin;
+            float projection = Vector3.Dot(offset, direction);
+            if (!float.IsFinite(projection) || projection <= 0f || projection > maximumAimDistance
+                || projection >= bestProjection)
+            {
+                continue;
+            }
+
+            Vector3 closestPoint = _interactionRayOrigin + direction * projection;
+            float scale = Math.Max(Math.Abs(state.Scale.X), Math.Max(Math.Abs(state.Scale.Y), Math.Abs(state.Scale.Z)));
+            float hitRadius = Math.Clamp(scale * 0.9f, 4f, 10f);
+            if (Vector3.DistanceSquared(closestPoint, state.Position.ToVector3()) > hitRadius * hitRadius)
+                continue;
+
+            stationEntityId = state.EntityId;
+            bestProjection = projection;
+        }
+
+        return stationEntityId > 0;
+    }
+
+    private void TransferCargoToStationAtAim()
+    {
+        if (_networkClient is null)
+        {
+            SetCombatFeedback("ДОСТАВКА РЕСУРСОВ ДОСТУПНА В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (CargoUsedCapacity <= 0)
+        {
+            SetCombatFeedback("ТРЮМ ПУСТ — СНАЧАЛА ДОБУДЬТЕ РЕСУРСЫ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (!TryFindOutpostAtAim(out long targetId))
+        {
+            SetCombatFeedback("СТАНЦИЯ НЕ ПОПАЛА В ПРИЦЕЛ — НАВЕДИТЕСЬ НА OUTPOST И НАЖМИТЕ G",
+                accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (_networkClient.SendCargoToStation(targetId, out long requestId))
+        {
+            _pendingStationTransferRequests.Add(requestId);
+            SetCombatFeedback("ЗАПРОС ДОСТАВКИ ОТПРАВЛЕН — ОЖИДАНИЕ СЕРВЕРА",
+                accepted: true, durationSeconds: 2f);
+        }
+        else
+        {
+            SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС ДОСТАВКИ",
+                accepted: false, durationSeconds: 3f);
+        }
+    }
+
+    private void RepairShipAtStationAtAim()
+    {
+        if (_networkClient is null)
+        {
+            SetCombatFeedback("РЕМОНТ ДОСТУПЕН В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (!TryFindOutpostAtAim(out long stationId))
+        {
+            SetCombatFeedback("СТАНЦИЯ НЕ ПОПАЛА В ПРИЦЕЛ — НАВЕДИТЕСЬ НА OUTPOST И НАЖМИТЕ H",
+                accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (_networkClient.SendRepairShipAtStation(stationId, out long requestId))
+        {
+            _pendingStationRepairRequests.Add(requestId);
+            SetCombatFeedback("ЗАПРОС РЕМОНТА ОТПРАВЛЕН — ОЖИДАНИЕ СЕРВЕРА",
+                accepted: true, durationSeconds: 2f);
+        }
+        else
+        {
+            SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС РЕМОНТА",
+                accepted: false, durationSeconds: 3f);
         }
     }
 

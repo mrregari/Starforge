@@ -3,6 +3,7 @@ using Engine.Entities;
 namespace GameShared.Components;
 
 /// <summary>Авторитетное хранилище ресурсов стационарного объекта.</summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.PrototypeData | Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Replicated | Engine.Entities.ComponentStatePolicy.Persisted)]
 public sealed class StationStorageComponent : IComponent
 {
     public const int DefaultCapacity = 100_000;
@@ -56,5 +57,26 @@ public sealed class StationStorageComponent : IComponent
         _resources.TryGetValue(resourceId, out int current);
         _resources[resourceId] = checked(current + accepted);
         return accepted;
+    }
+
+
+    /// <summary>Списывает до запрошенного количества ресурса и возвращает фактически списанное количество.</summary>
+    public int RemoveResource(string resourceId, int requestedUnits)
+    {
+        if (!AsteroidComponent.IsValidResourceId(resourceId))
+            throw new ArgumentException("Идентификатор ресурса некорректен.", nameof(resourceId));
+        if (requestedUnits <= 0)
+            throw new ArgumentOutOfRangeException(nameof(requestedUnits));
+
+        if (!_resources.TryGetValue(resourceId, out int available))
+            return 0;
+
+        int removed = Math.Min(available, requestedUnits);
+        if (removed == available)
+            _resources.Remove(resourceId);
+        else
+            _resources[resourceId] = available - removed;
+
+        return removed;
     }
 }

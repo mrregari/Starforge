@@ -49,7 +49,6 @@ public sealed class TcpGameServer(
     private const float WeaponRange = 100f;
     private const float WeaponDamage = 10f;
     private const string WeaponPrototype = "block_weapon";
-    private const string MiningLaserPrototype = "block_mining_laser";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -84,6 +83,7 @@ public sealed class TcpGameServer(
     private readonly DeveloperCommandRegistry _developerCommands = new();
     private readonly AuthenticationRateLimiter _authenticationRateLimiter = new();
     private SectorRuntimeManager _sectorRuntimes = null!;
+    private SectorAutosaveCoordinator _sectorAutosaveCoordinator = null!;
     private float _entityReplicationElapsed;
     private long _simulationUpdateCount;
     private long _entityReplicationPassCount;
@@ -128,7 +128,9 @@ public sealed class TcpGameServer(
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
-        _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        _sectorAutosaveCoordinator = new SectorAutosaveCoordinator(_sectorRuntimes, _simulationLock);
+        SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        MiningOutpostService.EnsureInitialized(homeRuntime, allowHomeSector: true);
         if (_builderRoomStore is not null)
         {
             _builderAutosaveTask = BuilderAutosaveLoopAsync(_shutdown.Token);
@@ -240,23 +242,13 @@ public sealed class TcpGameServer(
 
                 try
                 {
-                    SectorSnapshot[] snapshots;
-                    SectorId[] inactiveAtCapture;
-                    lock (_simulationLock)
+                    SectorAutosaveResult result =
+                        await _sectorAutosaveCoordinator.SaveAndUnloadInactiveAsync(cancellationToken);
+                    if (result.UnloadedRuntimeCount > 0)
                     {
-                        snapshots = _sectorRuntimes.CaptureSnapshots();
-                        inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
-                            .Where(runtime => !runtime.IsActive)
-                            .Select(runtime => runtime.Id)
-                            .ToArray();
-                    }
-
-                    await _sectorRuntimes.SaveSnapshotsAsync(snapshots, cancellationToken);
-                    lock (_simulationLock)
-                    {
-                        int unloaded = _sectorRuntimes.UnloadInactive(inactiveAtCapture);
-                        if (unloaded > 0)
-                            Console.WriteLine($"Автосохранение: сохранено {snapshots.Length} секторов, выгружено {unloaded} неактивных runtime.");
+                        Console.WriteLine(
+                            $"Автосохранение: сохранено {result.SavedSectorCount} секторов, " +
+                            $"выгружено {result.UnloadedRuntimeCount} неактивных runtime.");
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -265,7 +257,7 @@ public sealed class TcpGameServer(
                 }
                 catch (Exception exception)
                 {
-                    // При ошибке записи runtime остаётся в памяти и не выгружается.
+                    // При ошибке записи coordinator не выгружает runtime.
                     Console.WriteLine($"Ошибка автосохранения секторов: {exception.Message}");
                 }
             }
@@ -645,7 +637,10 @@ public sealed class TcpGameServer(
 
                 lock (_simulationLock)
                 {
-                    OwnedShipLocation? savedShip = FindOwnedShip(identity.PlayerId);
+                    OwnedShipLocation? savedShip = OwnedShipReconciliationService.FindOwnedShip(
+                        _sectorRuntimes,
+                        identity.PlayerId,
+                        Console.WriteLine);
                     if (savedShip is OwnedShipLocation existing)
                     {
                         scout = existing.Entity;
@@ -677,14 +672,18 @@ public sealed class TcpGameServer(
                     {
                         gameplayWorld = createSandbox();
                         gameplayRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
-                        scout = gameplayRuntime.Entities.Spawn("ship_scout");
-                        scout.SetComponent(new ShipStructureComponent(gameplayWorld));
-                        scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
-                        // Стартуем в свободной точке домашнего стенда и не выходим
-                        // за его границы при последовательных reconnect/новых профилях.
-                        scout.GetComponent<TransformComponent>().Position =
-                            FindAvailableHomeSpawnPosition(gameplayRuntime, clientId, scout.Id);
-                        gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
+                        scout = SectorEntityLifecycleService.Spawn(
+                            gameplayRuntime,
+                            "ship_scout",
+                            createdShip =>
+                            {
+                                createdShip.SetComponent(new ShipStructureComponent(gameplayWorld));
+                                createdShip.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
+                                // Стартуем в свободной точке домашнего стенда и не выходим
+                                // за его границы при последовательных reconnect/новых профилях.
+                                createdShip.GetComponent<TransformComponent>().Position =
+                                    FindAvailableHomeSpawnPosition(gameplayRuntime, clientId, createdShip.Id);
+                            });
                     }
 
                     if (_sectorRuntimes.PersistenceEnabled)
@@ -801,6 +800,44 @@ public sealed class TcpGameServer(
                     }
 
                     await ProcessAsteroidMiningCommandAsync(connection, miningCommand, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.TransferCargoToStation)
+                {
+                    ClientStationCargoTransferCommand? transfer =
+                        JsonSerializer.Deserialize<ClientStationCargoTransferCommand>(line, JsonOptions);
+                    if (transfer is null || !transfer.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: transfer?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: "Запрос доставки содержит некорректный идентификатор станции."),
+                            serverToken);
+                        continue;
+                    }
+
+                    await ProcessStationCargoTransferAsync(connection, transfer, serverToken);
+                    continue;
+                }
+
+                if (messageType == NetworkMessageTypes.RepairShipAtStation)
+                {
+                    ClientStationShipRepairCommand? repair =
+                        JsonSerializer.Deserialize<ClientStationShipRepairCommand>(line, JsonOptions);
+                    if (repair is null || !repair.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: repair?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: "Запрос ремонта содержит некорректный идентификатор станции."),
+                            serverToken);
+                        continue;
+                    }
+
+                    await ProcessStationShipRepairAsync(connection, repair, serverToken);
                     continue;
                 }
 
@@ -1110,8 +1147,7 @@ public sealed class TcpGameServer(
             if (pendingChallengeId != Guid.Empty)
                 _identities.CancelChallenge(pendingChallengeId);
 
-            BuilderRoomSnapshot? finalBuilderSnapshot = null;
-            SectorSnapshot? finalSectorSnapshot = null;
+            ClientDisconnectPersistenceSnapshots? finalDisconnectSnapshots = null;
             lock (_simulationLock)
             {
                 if (_clients.TryRemove(clientId, out _))
@@ -1119,45 +1155,16 @@ public sealed class TcpGameServer(
                 if (connection is not null)
                 {
                     ReleaseBlueprintUploadSlot(connection);
-                    if (_builderRoomStore is not null)
-                    {
-                        try
-                        {
-                            finalBuilderSnapshot = BuilderRoomSnapshotService.Capture(
-                                connection.PlayerId,
-                                content.Hash,
-                                connection.BuilderWorld);
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine($"Не удалось создать финальный снимок Builder игрока {connection.PlayerId}: {exception.Message}");
-                        }
-                    }
-
-                    // Отключение не уничтожает принадлежащий игроку корабль: он остаётся
-                    // в секторе как обычная игровая сущность и виден остальным игрокам.
-                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? ownedShip)
-                        && ownedShip is not null
-                        && IsOwnedBy(ownedShip, connection.PlayerId)
-                        && ownedShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
-                        && control is not null)
-                    {
-                        control.SetInput(ShipControlState.Neutral);
-                    }
-
-                    if (_sectorRuntimes.PersistenceEnabled)
-                    {
-                        try
-                        {
-                            finalSectorSnapshot = SectorSnapshotService.Capture(connection.Runtime);
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine($"Не удалось создать финальный снимок сектора {connection.Runtime.Id}: {exception.Message}");
-                        }
-                    }
-
-                    _sectorRuntimes.DetachPlayer(connection.Runtime);
+                    finalDisconnectSnapshots =
+                        ClientDisconnectPersistenceService.CaptureUnderSimulationLock(
+                            connection.PlayerId,
+                            connection.ControlledEntityId,
+                            connection.BuilderWorld,
+                            content.Hash,
+                            connection.Runtime,
+                            _builderRoomStore,
+                            _sectorRuntimes,
+                            Console.WriteLine);
                     connection.Dispose();
                 }
                 else if (playerIdentityReserved)
@@ -1166,31 +1173,13 @@ public sealed class TcpGameServer(
                 }
             }
 
-            if (finalBuilderSnapshot is not null && _builderRoomStore is not null)
+            if (finalDisconnectSnapshots is not null)
             {
-                try
-                {
-                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, CancellationToken.None);
-                    Console.WriteLine($"Builder-комната игрока {finalBuilderSnapshot.PlayerId} сохранена при отключении.");
-                }
-                catch (Exception exception) when (
-                    exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
-                {
-                    Console.WriteLine($"Ошибка финального сохранения Builder игрока {finalBuilderSnapshot.PlayerId}: {exception}");
-                }
-            }
-
-            if (finalSectorSnapshot is not null)
-            {
-                try
-                {
-                    await _sectorRuntimes.SaveSnapshotsAsync([finalSectorSnapshot], CancellationToken.None);
-                    Console.WriteLine($"Состояние сектора {finalSectorSnapshot.SectorId} с кораблём игрока {connection!.PlayerId} сохранено после отключения.");
-                }
-                catch (Exception exception)
-                {
-                    Console.WriteLine($"Ошибка сохранения корабля после отключения игрока {connection!.PlayerId}: {exception}");
-                }
+                await ClientDisconnectPersistenceService.PersistAsync(
+                    finalDisconnectSnapshots,
+                    _builderRoomStore,
+                    _sectorRuntimes,
+                    Console.WriteLine);
             }
 
             if (connection is not null)
@@ -1294,8 +1283,11 @@ public sealed class TcpGameServer(
                         {
                             Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
                             connection.Dispose();
+                            continue;
                         }
                     }
+
+                    QueueNewStationStorageSnapshots(connection);
                 }
                 catch (Exception exception)
                 {
@@ -1411,15 +1403,13 @@ public sealed class TcpGameServer(
                     targetRuntime = _sectorRuntimes.RegisterLoadedCandidate(loadedTargetRuntime);
 
                     if (ReferenceEquals(sourceRuntime, targetRuntime)
-                        || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
+                        || !SectorEntityLifecycleService.TryTransfer(sourceRuntime, targetRuntime, ship.Id))
                     {
                         rejection = "Не удалось перенести корабль в ECS-контекст целевого сектора.";
                     }
                     else
                     {
                         transferredShip = ship;
-                        sourceRuntime.Sectors.RemoveEntity(ship.Id);
-                        targetRuntime.Sectors.Register(ship, targetSector.Id);
                         _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
                         sender.Runtime = targetRuntime;
 
@@ -1456,11 +1446,8 @@ public sealed class TcpGameServer(
                             }
                             catch (Exception exception)
                             {
-                                if (!targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, ship.Id))
+                                if (!SectorEntityLifecycleService.TryTransfer(targetRuntime, sourceRuntime, ship.Id))
                                     throw new InvalidOperationException("Не удалось откатить переход после ошибки создания секторного snapshot.", exception);
-
-                                targetRuntime.Sectors.RemoveEntity(ship.Id);
-                                sourceRuntime.Sectors.Register(ship, sourceRuntime.Id);
                                 _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
                                 sender.Runtime = sourceRuntime;
                                 rejection = "Гиперпрыжок отменён: целевое состояние нельзя безопасно сохранить.";
@@ -1494,24 +1481,26 @@ public sealed class TcpGameServer(
 
         if (targetSectorSnapshot is not null && sourceSectorSnapshot is not null)
         {
-            try
+            SectorTransitionPersistenceResult persistence =
+                await SectorTransitionPersistenceCoordinator.PersistAsync(
+                    _sectorRuntimes,
+                    sourceSectorSnapshot,
+                    targetSectorSnapshot,
+                    cancellationToken);
+
+            if (!persistence.DestinationSaved)
             {
-                // Commit destination first. The timestamp ordering lets startup reconciliation
-                // identify it as authoritative if the process stops before source cleanup.
-                await _sectorRuntimes.SaveSnapshotsAsync([targetSectorSnapshot], cancellationToken);
-            }
-            catch (Exception exception)
-            {
+                Exception exception = persistence.DestinationFailure
+                    ?? new InvalidOperationException("Не удалось сохранить целевой snapshot сектора.");
+
                 lock (_simulationLock)
                 {
                     if (sourceRuntime is null || targetRuntime is null || transferredShip is null
-                        || !targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, transferredShip.Id))
+                        || !SectorEntityLifecycleService.TryTransfer(targetRuntime, sourceRuntime, transferredShip.Id))
                     {
                         throw new InvalidOperationException("Не удалось откатить переход после ошибки сохранения целевого сектора.", exception);
                     }
 
-                    targetRuntime.Sectors.RemoveEntity(transferredShip.Id);
-                    sourceRuntime.Sectors.Register(transferredShip, sourceRuntime.Id);
                     _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
                     sender.Runtime = sourceRuntime;
                 }
@@ -1526,12 +1515,10 @@ public sealed class TcpGameServer(
                 return;
             }
 
-            try
+            if (!persistence.SourceCleanupSaved)
             {
-                await _sectorRuntimes.SaveSnapshotsAsync([sourceSectorSnapshot], cancellationToken);
-            }
-            catch (Exception exception)
-            {
+                Exception exception = persistence.SourceCleanupFailure
+                    ?? new InvalidOperationException("Не удалось очистить старый snapshot исходного сектора.");
                 // The destination is already durable and has a strictly newer timestamp.
                 // Keep the successful transfer; FindOwnedShip will discard an old source copy.
                 persistenceWarning = " Целевая локация сохранена; очистка старого снимка будет повторена.";
@@ -1751,7 +1738,7 @@ public sealed class TcpGameServer(
                 // После смерти SectorManager уже убрал сущность из interest set. Возвращаем
                 // её туда только после успешного (или отключённого) сохранения нового корпуса.
                 if (!sender.Runtime.Sectors.TryGetSector(ship.Id, out _))
-                    sender.Runtime.Sectors.Register(ship, sender.Runtime.Id);
+                    SectorEntityLifecycleService.RegisterExisting(sender.Runtime, ship);
 
                 if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? completedPublicationPhysics)
                     && completedPublicationPhysics is not null)
@@ -1799,6 +1786,98 @@ public sealed class TcpGameServer(
         if (deployedShip)
             BroadcastRemoteShipGeometry(sender);
     }
+
+    private async Task ProcessStationCargoTransferAsync(
+        ClientConnection sender,
+        ClientStationCargoTransferCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+        ServerMessage? cargoSnapshot;
+        long stationEntityId;
+        lock (_simulationLock)
+        {
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteCargoTransfer(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
+            stationEntityId = result.StationEntityId;
+            cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
+        }
+
+        if (accepted)
+            sender.Revision++;
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+
+        // Оба сообщения содержат полное авторитетное состояние и не зависят от порядка дельт.
+        if (cargoSnapshot is not null)
+            await sender.SendAsync(cargoSnapshot, cancellationToken);
+        if (accepted)
+            BroadcastStationStorageSnapshot(sender.Runtime, stationEntityId);
+    }
+
+
+    private async Task ProcessStationShipRepairAsync(
+        ClientConnection sender,
+        ClientStationShipRepairCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+        long stationEntityId;
+        long repairedShipId;
+        lock (_simulationLock)
+        {
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteShipRepair(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
+            stationEntityId = result.StationEntityId;
+            repairedShipId = result.RepairedShipId;
+
+            if (accepted)
+            {
+                sender.Revision++;
+                if (!sender.TryQueueSend(CreateWorldDelta(sender)))
+                {
+                    Console.WriteLine($"Не удалось передать владельцу обновление после ремонта корабля #{repairedShipId}.");
+                    sender.Dispose();
+                }
+
+                if (sender.Entities.TryGet(repairedShipId, out Entity? repairedShip)
+                    && repairedShip is not null)
+                {
+                    BroadcastDamagedShipSnapshot(sender.Runtime, repairedShip, sender);
+                }
+
+                // Re-entrant monitor lock keeps repair, cost deduction and station-state queueing ordered.
+                BroadcastStationStorageSnapshot(sender.Runtime, stationEntityId);
+            }
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+    }
+
 
     private void BroadcastSectorChat(ClientConnection sender, ClientChatMessage command)
     {
@@ -1995,33 +2074,28 @@ public sealed class TcpGameServer(
         }
 
         forward = Vector3.Normalize(forward);
-        Entity testShip = sender.Entities.Spawn("ship_scout");
-        try
-        {
-            testShip.Name = $"[DEV] Collision Test Ship {testShip.Id}";
-            var structure = StarterShipFactory.Create(content.Blocks);
-            testShip.SetComponent(new ShipStructureComponent(structure));
-            testShip.AddComponent(new DeveloperSpawnedEntityComponent());
+        Entity testShip = SectorEntityLifecycleService.Spawn(
+            sender.Runtime,
+            "ship_scout",
+            createdShip =>
+            {
+                createdShip.Name = $"[DEV] Collision Test Ship {createdShip.Id}";
+                var structure = StarterShipFactory.Create(content.Blocks);
+                createdShip.SetComponent(new ShipStructureComponent(structure));
+                createdShip.AddComponent(new DeveloperSpawnedEntityComponent());
 
-            TransformComponent transform = testShip.GetComponent<TransformComponent>();
-            transform.Position = sourceTransform.Position + forward * 30f;
-            transform.Rotation = rotation;
+                TransformComponent transform = createdShip.GetComponent<TransformComponent>();
+                transform.Position = sourceTransform.Position + forward * 30f;
+                transform.Rotation = rotation;
 
-            PhysicsComponent physics = testShip.GetComponent<PhysicsComponent>();
-            physics.SetMass(structure.Stats.TotalMass);
-            physics.LinearVelocity = -forward * 10f;
-            physics.AngularVelocity = Vector3.Zero;
+                PhysicsComponent physics = createdShip.GetComponent<PhysicsComponent>();
+                physics.SetMass(structure.Stats.TotalMass);
+                physics.LinearVelocity = -forward * 10f;
+                physics.AngularVelocity = Vector3.Zero;
 
-            ShipControlComponent control = testShip.GetComponent<ShipControlComponent>();
-            control.SetInput(ShipControlState.Neutral);
-
-            sender.Runtime.Sectors.Register(testShip, sender.Runtime.Id);
-        }
-        catch
-        {
-            sender.Entities.Remove(testShip.Id);
-            throw;
-        }
+                ShipControlComponent control = createdShip.GetComponent<ShipControlComponent>();
+                control.SetInput(ShipControlState.Neutral);
+            });
 
         message = $"Создан тестовый корабль #{testShip.Id}: он движется к вашему кораблю для проверки столкновений.";
         return true;
@@ -2076,28 +2150,23 @@ public sealed class TcpGameServer(
         }
 
         forward = Vector3.Normalize(forward);
-        Entity asteroid = sender.Entities.Spawn("asteroid_small");
-        asteroid.SetComponent(new AsteroidComponent());
-        try
-        {
-            asteroid.Name = $"[DEV] Collision Test Asteroid {asteroid.Id}";
-            asteroid.AddComponent(new DeveloperSpawnedEntityComponent());
+        Entity asteroid = SectorEntityLifecycleService.Spawn(
+            sender.Runtime,
+            "asteroid_small",
+            createdAsteroid =>
+            {
+                createdAsteroid.SetComponent(new AsteroidComponent());
+                createdAsteroid.Name = $"[DEV] Collision Test Asteroid {createdAsteroid.Id}";
+                createdAsteroid.AddComponent(new DeveloperSpawnedEntityComponent());
 
-            TransformComponent transform = asteroid.GetComponent<TransformComponent>();
-            transform.Position = sourceTransform.Position + forward * 22f;
-            transform.Rotation = rotation;
+                TransformComponent transform = createdAsteroid.GetComponent<TransformComponent>();
+                transform.Position = sourceTransform.Position + forward * 22f;
+                transform.Rotation = rotation;
 
-            PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
-            physics.LinearVelocity = -forward * 5f;
-            physics.AngularVelocity = Vector3.Zero;
-
-            sender.Runtime.Sectors.Register(asteroid, sender.Runtime.Id);
-        }
-        catch
-        {
-            sender.Entities.Remove(asteroid.Id);
-            throw;
-        }
+                PhysicsComponent physics = createdAsteroid.GetComponent<PhysicsComponent>();
+                physics.LinearVelocity = -forward * 5f;
+                physics.AngularVelocity = Vector3.Zero;
+            });
 
         message = $"Создан тестовый астероид #{asteroid.Id}: он движется к вашему кораблю для проверки динамической коллизии.";
         return true;
@@ -2121,9 +2190,7 @@ public sealed class TcpGameServer(
             .ToArray();
 
         foreach (long entityId in spawnedIds)
-            sender.Entities.Remove(entityId);
-
-        sender.Runtime.Sectors.Update(sender.Entities);
+            SectorEntityLifecycleService.Despawn(sender.Runtime, entityId);
         message = spawnedIds.Length == 0
             ? "Тестовая арена уже чиста: временных сущностей нет."
             : $"Удалено временных тестовых сущностей: {spawnedIds.Length}.";
@@ -2186,7 +2253,14 @@ public sealed class TcpGameServer(
         ServerMessage? cargoSnapshot;
         lock (_simulationLock)
         {
-            accepted = TryExecuteAsteroidMiningCommand(sender, command, out message);
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteMining(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
             cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
         }
 
@@ -2205,103 +2279,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(cargoSnapshot, cancellationToken);
     }
 
-    private bool TryExecuteAsteroidMiningCommand(
-        ClientConnection sender,
-        ClientAsteroidMiningCommand command,
-        out string message)
-    {
-        const float miningRange = 24f;
-        const int unitsPerCommand = 25;
-
-        if (sender.IsBuilderMode)
-        {
-            message = "Добыча отключена в приватной строительной комнате.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-            || ship is null
-            || !IsOwnedBy(ship, sender.PlayerId)
-            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
-            || shipTransform is null
-            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
-            || shipStructure is null
-            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
-        {
-            message = "Добыча отклонена: активный корабль не найден или не принадлежит игроку.";
-            return false;
-        }
-
-        // Добыча требует отдельный модуль: боевое оружие не должно подменять промышленное оборудование.
-        if (!HasModule(shipStructure.Structure, MiningLaserPrototype))
-        {
-            message = "Добыча отклонена: на корабле нет добывающего лазерного модуля block_mining_laser.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(command.AsteroidEntityId, out Entity? asteroidEntity)
-            || asteroidEntity is null
-            || !asteroidEntity.TryGetComponent<AsteroidComponent>(out AsteroidComponent? asteroid)
-            || asteroid is null
-            || !asteroidEntity.TryGetComponent<TransformComponent>(out TransformComponent? asteroidTransform)
-            || asteroidTransform is null
-            || !sender.Runtime.Sectors.TryGetSector(asteroidEntity.Id, out SectorId asteroidSector)
-            || asteroidSector != shipSector)
-        {
-            message = "Добыча отклонена: астероид не найден в текущем секторе или уже удалён.";
-            return false;
-        }
-
-        if (!IsFinite(shipTransform.Position)
-            || !IsFinite(asteroidTransform.Position)
-            || Vector3.DistanceSquared(shipTransform.Position, asteroidTransform.Position) > miningRange * miningRange)
-        {
-            message = $"Астероид вне дальности добычи ({miningRange:0} м).";
-            return false;
-        }
-
-        if (asteroid.RemainingReserve <= 0)
-        {
-            sender.Entities.Remove(asteroidEntity.Id);
-            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
-            message = "Астероид истощён и удалён.";
-            return false;
-        }
-
-        if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo) || cargo is null)
-        {
-            cargo = new ShipCargoComponent();
-            ship.SetComponent(cargo);
-        }
-
-        int requestedUnits = Math.Min(unitsPerCommand, cargo.FreeCapacity);
-        if (requestedUnits <= 0)
-        {
-            message = $"Грузовой отсек заполнен ({cargo.UsedCapacity}/{cargo.Capacity}).";
-            return false;
-        }
-
-        int extracted = asteroid.Extract(requestedUnits);
-        int acceptedUnits = cargo.AddResource(asteroid.ResourceId, extracted);
-        if (acceptedUnits != extracted)
-            throw new InvalidOperationException("Грузовой отсек изменился во время атомарной добычи.");
-
-        bool depleted = asteroid.RemainingReserve == 0;
-        if (depleted)
-        {
-            sender.Entities.Remove(asteroidEntity.Id);
-            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
-        }
-
-        string resourceName = asteroid.ResourceId switch
-        {
-            "iron_ore" => "железной руды",
-            _ => asteroid.ResourceId
-        };
-        message = $"Добыто {acceptedUnits} ед. {resourceName}. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}."
-            + (depleted ? " Астероид полностью истощён и удалён." : $" Остаток астероида: {asteroid.RemainingReserve}/{asteroid.MaximumReserve}.");
-        return acceptedUnits > 0;
-    }
 
     private async Task ProcessBatchCommandAsync(
         ClientConnection sender,
@@ -2313,7 +2290,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderBatchEditCommandResult result =
+                        BuilderBatchEditCommandService.Execute(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2343,16 +2326,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode
-                && command.IsValid
-                && command.LegacyCells is not null
-                && command.SpatialInstanceIds is not null)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
-                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds,
-                    command.ReplacementBlockId,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2386,14 +2365,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryMirrorBlocks(
-                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds!,
-                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
-                    command.PlaneOffset,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMirror(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2428,7 +2405,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderTransformCommandResult result =
+                        BuilderTransformCommandService.ExecuteMove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2460,17 +2443,10 @@ public sealed class TcpGameServer(
                 && command.LegacySources is not null
                 && command.SpatialInstanceIds is not null)
             {
-                var legacySources = command.LegacySources
-                    .Select(cell => (cell.X, cell.Y, cell.Z))
-                    .ToArray();
-                var offset = new Vector3(command.DeltaX, command.DeltaY, command.DeltaZ);
-                accepted = sender.BuilderWorld.TryMoveMixedBlocks(
-                    legacySources,
-                    command.SpatialInstanceIds,
-                    offset);
-                message = accepted
-                    ? $"Смешанно перемещено блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
-                    : "Смешанное перемещение отклонено: проверь границы, коллизии и связность всей конструкции.";
+                BuilderTransformCommandResult result =
+                    BuilderTransformCommandService.ExecuteMixedMove(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
         }
 
@@ -2489,27 +2465,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteMoveCommand(
-        BlockStructure world,
-        ClientBlockMoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда переноса.";
-        if (!command.IsValid || command.Sources is null)
-            return false;
-
-        var sources = command.Sources
-            .Select(cell => (cell.X, cell.Y, cell.Z))
-            .ToArray();
-        if (!world.TryMoveBlocks(sources, command.DeltaX, command.DeltaY, command.DeltaZ))
-        {
-            message = "Перенос отклонён: исходные блоки должны существовать, цель — быть свободной, а весь корабль — оставаться связанным с ядром.";
-            return false;
-        }
-
-        message = $"Перемещено блоков: {sources.Length}.";
-        return true;
-    }
 
     private async Task ProcessRotateCommandAsync(
         ClientConnection sender,
@@ -2521,7 +2476,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderTransformCommandResult result =
+                        BuilderTransformCommandService.ExecuteRotate(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2551,19 +2512,10 @@ public sealed class TcpGameServer(
                 && command.LegacySources is not null
                 && command.SpatialInstanceIds is not null)
             {
-                var legacySources = command.LegacySources
-                    .Select(cell => (cell.X, cell.Y, cell.Z))
-                    .ToArray();
-                var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
-                accepted = sender.BuilderWorld.TryRotateMixedBlocks(
-                    legacySources,
-                    command.SpatialInstanceIds,
-                    pivot,
-                    command.Axis,
-                    command.QuarterTurns);
-                message = accepted
-                    ? $"Смешанно повернуто блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
-                    : "Смешанный поворот отклонён: проверь pivot, коллизии и связность всей конструкции.";
+                BuilderTransformCommandResult result =
+                    BuilderTransformCommandService.ExecuteMixedRotate(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
         }
 
@@ -2582,28 +2534,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteRotateCommand(
-        BlockStructure world,
-        ClientBlockRotateCommand command,
-        out string message)
-    {
-        message = "Некорректная команда поворота.";
-        if (!command.IsValid || command.Sources is null)
-            return false;
-
-        var sources = command.Sources
-            .Select(cell => (cell.X, cell.Y, cell.Z))
-            .ToArray();
-        var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
-        if (!world.TryRotateBlocks(sources, pivot, command.Axis, command.QuarterTurns))
-        {
-            message = "Поворот отклонён: проверь границы сетки, свободное место и связность корабля с ядром.";
-            return false;
-        }
-
-        message = $"Повернуто блоков: {sources.Length} ({command.Axis}, {command.QuarterTurns * 90}°).";
-        return true;
-    }
 
     private async Task ProcessBuilderHistoryCommandAsync(
         ClientConnection sender,
@@ -2655,34 +2585,12 @@ public sealed class TcpGameServer(
         string message = "Смешанная вставка доступна только в строительном пространстве.";
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid
-                && command.LegacyEdits is not null
-                && command.SpatialPlacements is not null)
+            if (sender.IsBuilderMode)
             {
-                var spatialPlacements = new SpatialBlockPlacement[command.SpatialPlacements.Length];
-                bool validPlacements = true;
-                for (int i = 0; i < command.SpatialPlacements.Length; i++)
-                {
-                    if (command.SpatialPlacements[i].TryToPlacement(
-                        sender.BuilderWorld.Registry, out spatialPlacements[i]))
-                        continue;
-                    validPlacements = false;
-                    break;
-                }
-
-                if (validPlacements)
-                {
-                    var legacyPlacements = command.LegacyEdits
-                        .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-                        .ToArray();
-                    accepted = sender.BuilderWorld.TryPlaceMixedBlocks(
-                        legacyPlacements,
-                        spatialPlacements);
-                }
-
-                message = accepted
-                    ? $"Смешанно размещено блоков: {command.LegacyEdits.Length + command.SpatialPlacements.Length}."
-                    : "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.";
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMixedPlace(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
 
             if (accepted)
@@ -2831,18 +2739,14 @@ public sealed class TcpGameServer(
         BlockStructure candidate;
         try
         {
-            byte[] expectedHash = Convert.FromHexString(expectedSha256);
-            byte[] actualHash = SHA256.HashData(payload);
-            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
-            CryptographicOperations.ZeroMemory(actualHash);
-            if (!hashMatches)
-                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
-
-            document = ShipBlueprintService.Deserialize(payload);
-            candidate = await Task.Run(
-                () => ShipBlueprintService.Restore(document, content.Blocks),
+            BlueprintImportValidationResult validated = await Task.Run(
+                () => BlueprintImportValidationService.ValidateAndRestore(
+                    payload,
+                    expectedSha256,
+                    content.Blocks),
                 cancellationToken);
+            document = validated.Document;
+            candidate = validated.Structure;
         }
         catch (Exception exception) when (
             exception is InvalidDataException
@@ -2875,7 +2779,7 @@ public sealed class TcpGameServer(
                 rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
             else
             {
-                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                sender.SetBlueprintImportPreview(new BlueprintImportSessionState.PendingBlueprintImport(
                     token,
                     expectedRevision,
                     candidate,
@@ -2934,7 +2838,7 @@ public sealed class TcpGameServer(
             else if (!sender.TryGetBlueprintImportPreview(
                 command.Token,
                 command.ExpectedRevision,
-                out ClientConnection.PendingBlueprintImport? preview,
+                out BlueprintImportSessionState.PendingBlueprintImport? preview,
                 out message))
             {
                 // Expired or stale previews are invalidated by the session.
@@ -3016,7 +2920,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecutePlace(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3036,34 +2946,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialPlaceCommand(
-        BlockStructure world,
-        ClientSpatialBlockPlaceCommand command,
-        out string message)
-    {
-        message = "Некорректная команда размещения свободных блоков.";
-        if (!command.IsValid || command.Placements is null)
-            return false;
-
-        var placements = new SpatialBlockPlacement[command.Placements.Length];
-        for (int i = 0; i < command.Placements.Length; i++)
-        {
-            if (!command.Placements[i].TryToPlacement(world.Registry, out placements[i]))
-            {
-                message = "Размещение отклонено: тип блока, размеры или ориентация недопустимы.";
-                return false;
-            }
-        }
-
-        if (!world.TryPlaceSpatialBlocks(placements, out long[] instanceIds))
-        {
-            message = "Размещение отклонено: блоки пересекаются, не соединяются с ядром или превышают лимиты структуры.";
-            return false;
-        }
-
-        message = $"Размещено свободных блоков: {instanceIds.Length}.";
-        return true;
-    }
 
     private async Task ProcessSpatialResizeCommandAsync(
         ClientConnection sender,
@@ -3075,7 +2957,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteResize(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3095,27 +2983,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialResizeCommand(
-        BlockStructure world,
-        ClientSpatialBlockResizeCommand command,
-        out string message)
-    {
-        message = "Некорректная команда изменения размера свободного блока.";
-        if (!command.IsValid
-            || !BlockDimensions.TryCreate(
-                new Vector3(command.SizeX, command.SizeY, command.SizeZ),
-                out BlockDimensions dimensions))
-            return false;
-
-        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions, command.Face))
-        {
-            message = "Изменение размера отклонено: экземпляр не найден, грань недопустима, блок пересекает другие блоки или теряет связь с ядром.";
-            return false;
-        }
-
-        message = $"Размер свободного блока {command.InstanceId} изменён.";
-        return true;
-    }
 
     private async Task ProcessSpatialRemoveCommandAsync(
         ClientConnection sender,
@@ -3127,7 +2994,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3147,25 +3020,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialRemoveCommand(
-        BlockStructure world,
-        ClientSpatialBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда удаления свободных блоков.";
-        if (!command.IsValid || command.InstanceIds is null)
-            return false;
-
-        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
-        if (removed == 0)
-        {
-            message = "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.";
-            return false;
-        }
-
-        message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
-        return true;
-    }
 
     private async Task ProcessMixedRemoveCommandAsync(
         ClientConnection sender,
@@ -3177,8 +3031,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(
-                    () => TryExecuteMixedRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteMixedRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3198,28 +3057,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteMixedRemoveCommand(
-        BlockStructure world,
-        ClientMixedBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда смешанного удаления.";
-        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
-            return false;
-
-        int requestedCount = command.LegacyCells.Length + command.SpatialInstanceIds.Length;
-        int removed = world.RemoveMixedBlocks(
-            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-            command.SpatialInstanceIds);
-        if (removed < requestedCount)
-        {
-            message = "Удаление отклонено: выбранные экземпляры изменились или содержат ядро.";
-            return false;
-        }
-
-        message = $"Удалено блоков: {removed}, включая отсоединённые части.";
-        return true;
-    }
 
     private async Task ProcessSpatialTransformCommandAsync(
         ClientConnection sender,
@@ -3285,82 +3122,6 @@ public sealed class TcpGameServer(
         return accepted;
     }
 
-    private bool TryExecuteBatchCommand(
-        BlockStructure world,
-        ClientBlockBatchCommand command,
-        out string message)
-    {
-        message = "Неизвестный тип пакетной команды.";
-        if (!command.IsValid || command.Edits is null)
-        {
-            message = "Некорректная пакетная команда редактора.";
-            return false;
-        }
-
-        BlockEdit[] edits = command.Edits;
-        bool remove = edits[0].BlockId == 0;
-        var positions = new List<(int X, int Y, int Z)>(edits.Length);
-        var unique = new HashSet<(int X, int Y, int Z)>();
-
-        foreach (BlockEdit edit in edits)
-        {
-            var position = (edit.X, edit.Y, edit.Z);
-            if (!world.Grid.IsInside(edit.X, edit.Y, edit.Z) || !unique.Add(position))
-            {
-                message = "Пакет содержит координаты вне сетки или повторяющиеся ячейки.";
-                return false;
-            }
-
-            var current = world.Grid.GetBlock(edit.X, edit.Y, edit.Z);
-            if (remove)
-            {
-                if (current.IsAir || world.Registry.Find(current.Id)?.IsCore == true)
-                {
-                    message = "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.";
-                    return false;
-                }
-            }
-            else
-            {
-                var definition = world.Registry.Find(edit.BlockId);
-                if (!current.IsAir || definition is null || !definition.Buildable)
-                {
-                    message = "Вставка отклонена: ячейка занята или тип блока недоступен для стройки.";
-                    return false;
-                }
-            }
-
-            positions.Add(position);
-        }
-
-        if (remove)
-        {
-            int removed = world.RemoveBlocks(positions, notifyDestroyed: false);
-            if (removed != edits.Length)
-            {
-                message = "Удаление отклонено: состояние песочницы изменилось.";
-                return false;
-            }
-
-            BlockConnectivitySystem.DestroyDisconnected(world);
-            message = $"Удалено блоков: {removed}.";
-            return true;
-        }
-
-        BlockConnectivitySystem.DestroyDisconnected(world);
-        var placements = edits
-            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-            .ToArray();
-
-        if (!world.TryPlaceBlocks(placements))
-        {
-            message = "Вставка отклонена: группа должна помещаться в пустые ячейки и соединяться с ядром.";
-            return false;
-        }
-
-        message = $"Вставлено блоков: {placements.Length}.";
-        return true;
-    }
 
     private bool TryExecuteCommand(
         ClientConnection sender,
@@ -3592,7 +3353,11 @@ public sealed class TcpGameServer(
 
         bool targetShipDestroyed = bestStructure.Structure.IsDestroyed;
         if (targetShipDestroyed)
+        {
+            // Сразу скрываем уничтоженный корабль из sector interest/replication,
+            // но временно оставляем ECS-сущность владельцу до возврата в Builder.
             sender.Runtime.Sectors.RemoveEntity(bestTarget.Id);
+        }
 
         int replicatedClients = targetShipDestroyed
             ? 0
@@ -3655,6 +3420,7 @@ public sealed class TcpGameServer(
             {
                 if (connection.Entities.TryGet(entityId, out Entity? entity)
                     && entity is not null
+                    && IsVisibleToConnection(connection, entity)
                     && TryCreateEntityState(entity, out EntityTransformState state))
                 {
                     states.Add(state);
@@ -3663,8 +3429,11 @@ public sealed class TcpGameServer(
         }
 
         connection.LastSentEntityStates.Clear();
+        connection.KnownStationStorageEntityIds.Clear();
         foreach (EntityTransformState state in states)
+        {
             connection.LastSentEntityStates.Add(state.EntityId, state);
+        }
 
         RemoteShipState[] remoteShips = CreateRemoteShipSnapshots(connection, sectors);
         connection.LastSentRemoteShipStates.Clear();
@@ -3695,6 +3464,8 @@ public sealed class TcpGameServer(
             return null;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<ShipCargoComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         var state = new ShipCargoState(
             ship.Id,
             cargo.Capacity,
@@ -3702,6 +3473,84 @@ public sealed class TcpGameServer(
                 .Select(resource => new CargoResourceState(resource.Key, resource.Value))
                 .ToArray());
         return new ServerMessage(NetworkMessageTypes.ShipCargoSnapshot, Cargo: state);
+    }
+
+    private void QueueNewStationStorageSnapshots(ClientConnection connection)
+    {
+        if (connection.IsBuilderMode)
+            return;
+
+        foreach (EntityTransformState state in connection.LastSentEntityStates.Values)
+        {
+            if (!string.Equals(state.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+                || !connection.KnownStationStorageEntityIds.Add(state.EntityId))
+            {
+                continue;
+            }
+
+            ServerMessage? snapshot = CreateStationStorageSnapshot(connection.Entities, state.EntityId);
+            if (snapshot is null)
+            {
+                connection.KnownStationStorageEntityIds.Remove(state.EntityId);
+                continue;
+            }
+
+            if (!connection.TryQueueSend(snapshot))
+            {
+                connection.KnownStationStorageEntityIds.Remove(state.EntityId);
+                Console.WriteLine($"Клиент отключён: очередь снимка хранилища станции #{state.EntityId} переполнена.");
+                connection.Dispose();
+                return;
+            }
+        }
+    }
+
+    private void BroadcastStationStorageSnapshot(SectorRuntime runtime, long stationEntityId)
+    {
+        // Снимок формируется из текущего состояния и ставится в очереди под той же блокировкой,
+        // что и мутации хранилища: параллельные доставки не могут разослать снимки в обратном порядке.
+        lock (_simulationLock)
+        {
+            ServerMessage? snapshot = CreateStationStorageSnapshot(runtime.Entities, stationEntityId);
+            if (snapshot is null)
+                return;
+
+            foreach (ClientConnection recipient in _connectionSnapshot)
+            {
+                if (recipient.IsBuilderMode || !ReferenceEquals(recipient.Runtime, runtime))
+                    continue;
+
+                if (recipient.TryQueueSend(snapshot))
+                    continue;
+
+                Console.WriteLine($"Клиент отключён: очередь обновления хранилища станции переполнена ({recipient.PlayerId}).");
+                recipient.Dispose();
+            }
+        }
+    }
+
+    private static ServerMessage? CreateStationStorageSnapshot(
+        EntityManager entities,
+        long stationEntityId)
+    {
+        if (!entities.TryGet(stationEntityId, out Entity? station)
+            || station is null
+            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
+            || storage is null)
+        {
+            return null;
+        }
+
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<StationStorageComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
+        var state = new StationStorageState(
+            station.Id,
+            storage.Capacity,
+            storage.Resources
+                .Select(resource => new CargoResourceState(resource.Key, resource.Value))
+                .ToArray());
+        return new ServerMessage(NetworkMessageTypes.StationStorageSnapshot, StationStorage: state);
     }
 
     private ServerMessage? CreateEntityDelta(
@@ -3720,6 +3569,7 @@ public sealed class TcpGameServer(
             {
                 if (!connection.Entities.TryGet(entityId, out Entity? entity)
                     || entity is null
+                    || !IsVisibleToConnection(connection, entity)
                     || !TryCreateEntityState(entity, out EntityTransformState state))
                 {
                     continue;
@@ -3777,6 +3627,7 @@ public sealed class TcpGameServer(
         {
             connection.LastSentEntityStates.Remove(entityId);
             connection.LastSentRemoteShipStates.Remove(entityId);
+            connection.KnownStationStorageEntityIds.Remove(entityId);
         }
 
         RemoteShipState[] newlyAddedShips =
@@ -4112,6 +3963,8 @@ public sealed class TcpGameServer(
             return null;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<ShipStructureComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         BlockStructure world = shipStructure.Structure;
         if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
             return null;
@@ -4149,6 +4002,8 @@ public sealed class TcpGameServer(
             return false;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<TransformComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         state = new EntityTransformState(
             entity.Id,
             entity.PrototypeId,
@@ -4255,100 +4110,6 @@ public sealed class TcpGameServer(
         }
     }
 
-    private OwnedShipLocation? FindOwnedShip(Guid ownerPlayerId)
-    {
-        if (ownerPlayerId == Guid.Empty)
-            throw new ArgumentException("PlayerId не может быть пустым.", nameof(ownerPlayerId));
-
-        // В текущей development-галактике число секторов фиксировано и невелико.
-        // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
-        var shipsById = new Dictionary<Guid, OwnedShipLocation>();
-        var staleDuplicates = new List<OwnedShipLocation>();
-        var destroyedOwnedShips = new List<OwnedShipLocation>();
-        foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
-        foreach (Entity entity in runtime.Entities.All)
-        {
-            if (!entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
-                || ownership is null)
-            {
-                continue;
-            }
-
-            if (ownership.ShipId == Guid.Empty || ownership.OwnerPlayerId == Guid.Empty
-                || !entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
-                || structure is null)
-            {
-                throw new InvalidDataException("Найден корабль с некорректной идентичностью или структурой.");
-            }
-
-            var candidate = new OwnedShipLocation(runtime, entity);
-            if (structure.Structure.IsDestroyed)
-            {
-                // Не трогаем wreck другого всё ещё подключённого игрока. Его владелец
-                // очистит сущность при своём следующем входе; собственный wreck удаляем сейчас.
-                if (ownership.OwnerPlayerId == ownerPlayerId)
-                    destroyedOwnedShips.Add(candidate);
-                continue;
-            }
-
-            if (!runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId) || sectorId != runtime.Id)
-                throw new InvalidDataException("Найден корабль с некорректным секторным членством.");
-
-            if (!shipsById.TryGetValue(ownership.ShipId, out OwnedShipLocation existing))
-            {
-                shipsById.Add(ownership.ShipId, candidate);
-                continue;
-            }
-
-            ShipOwnershipComponent existingOwnership = existing.Entity.GetComponent<ShipOwnershipComponent>();
-            if (existingOwnership.OwnerPlayerId != ownership.OwnerPlayerId)
-                throw new InvalidDataException("Один ShipId назначен разным владельцам.");
-
-            // Межсекторный перенос пишет новый сектор первым. Если процесс остановился
-            // до очистки старого файла, более свежий snapshot указывает авторитетное место корабля.
-            if (runtime.LastSavedAtUtc > existing.Runtime.LastSavedAtUtc)
-            {
-                staleDuplicates.Add(existing);
-                shipsById[ownership.ShipId] = candidate;
-            }
-            else if (runtime.LastSavedAtUtc < existing.Runtime.LastSavedAtUtc)
-            {
-                staleDuplicates.Add(candidate);
-            }
-            else
-            {
-                throw new InvalidDataException(
-                    $"Найден неоднозначный дубликат ShipId {ownership.ShipId}: снимки имеют одинаковую версию времени.");
-            }
-        }
-
-        foreach (OwnedShipLocation stale in staleDuplicates)
-        {
-            stale.Runtime.Sectors.RemoveEntity(stale.Entity.Id);
-            stale.Runtime.Entities.Remove(stale.Entity.Id);
-            Console.WriteLine(
-                $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
-        }
-
-        foreach (OwnedShipLocation destroyed in destroyedOwnedShips)
-        {
-            destroyed.Runtime.Sectors.RemoveEntity(destroyed.Entity.Id);
-            destroyed.Runtime.Entities.Remove(destroyed.Entity.Id);
-            Console.WriteLine(
-                $"Удалён уничтоженный корабль {destroyed.Entity.GetComponent<ShipOwnershipComponent>().ShipId}; " +
-                $"личный чертёж игрока {ownerPlayerId} сохранён отдельно в Builder.");
-        }
-
-        OwnedShipLocation[] ownedShips = shipsById.Values
-            .Where(location => location.Entity.GetComponent<ShipOwnershipComponent>().OwnerPlayerId == ownerPlayerId)
-            .ToArray();
-
-        if (ownedShips.Length > 1)
-            throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
-
-        return ownedShips.Length == 0 ? null : ownedShips[0];
-    }
-
     private static Vector3 FindAvailableHomeSpawnPosition(
         SectorRuntime homeRuntime,
         long clientId,
@@ -4392,12 +4153,15 @@ public sealed class TcpGameServer(
             "В домашнем секторе нет свободного места для корабля. Освободите парковочную точку и повторите вход.");
     }
 
+    private static bool IsVisibleToConnection(ClientConnection connection, Entity entity) =>
+        !(connection.IsBuilderMode
+            && string.Equals(entity.PrototypeId, "station_mining_outpost", StringComparison.Ordinal));
+
     private static bool IsOwnedBy(Entity entity, Guid playerId) =>
         entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
         && ownership is not null
         && ownership.OwnerPlayerId == playerId;
 
-    private readonly record struct OwnedShipLocation(SectorRuntime Runtime, Entity Entity);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);

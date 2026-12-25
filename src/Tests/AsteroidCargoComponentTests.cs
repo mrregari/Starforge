@@ -19,6 +19,36 @@ public sealed class AsteroidCargoComponentTests
     }
 
     [Fact]
+    public void Cargo_RemoveResourceClampsAndRemovesEmptyResourceEntries()
+    {
+        var cargo = new ShipCargoComponent(30);
+        Assert.Equal(20, cargo.AddResource("iron_ore", 20));
+
+        Assert.Equal(7, cargo.RemoveResource("iron_ore", 7));
+        Assert.Equal(13, cargo.Resources["iron_ore"]);
+        Assert.Equal(13, cargo.RemoveResource("iron_ore", 100));
+        Assert.False(cargo.Resources.ContainsKey("iron_ore"));
+        Assert.Equal(0, cargo.RemoveResource("iron_ore", 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => cargo.RemoveResource("iron_ore", 0));
+        Assert.Throws<ArgumentException>(() => cargo.RemoveResource("bad id", 1));
+    }
+
+    [Fact]
+    public void StationStorage_RemoveResourceClampsAndRemovesEmptyEntries()
+    {
+        var storage = new StationStorageComponent(50);
+        Assert.Equal(30, storage.AddResource("iron_ore", 30));
+
+        Assert.Equal(10, storage.RemoveResource("iron_ore", 10));
+        Assert.Equal(20, storage.Resources["iron_ore"]);
+        Assert.Equal(20, storage.RemoveResource("iron_ore", 100));
+        Assert.False(storage.Resources.ContainsKey("iron_ore"));
+        Assert.Equal(0, storage.RemoveResource("iron_ore", 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => storage.RemoveResource("iron_ore", 0));
+        Assert.Throws<ArgumentException>(() => storage.RemoveResource("bad id", 1));
+    }
+
+    [Fact]
     public void Cargo_SeparatesResourcesAndNeverExceedsCapacity()
     {
         var cargo = new ShipCargoComponent(30);
