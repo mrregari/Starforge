@@ -62,7 +62,7 @@ static unsafe void Run(string[] args)
     window.OnCursorPos += (_, position) => input.OnCursorPos(position.X, position.Y);
     window.OnScroll += (_, offset) => input.OnScroll(offset.Y);
 
-    // В полёте указатель свободен; камера захватывает мышь только на время удержания ПКМ.
+    // В полёте мышь всегда захвачена для mouselook; в верфи и во время UI-ввода курсор свободен.
 
     // Добавляем расширения Vulkan, необходимые текущей операционной системе.
     var instanceExtensions = new HashSet<string>();
@@ -1064,7 +1064,9 @@ static unsafe void Run(string[] args)
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
         // Builder uses the normal pointer. During flight the cursor is disabled and locked
         // to the viewport centre (FPS mouselook); raw relative motion is enabled below when supported.
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse
+        // Reuse uiWantsMouse so the login screen, open panels and ImGui widgets always retain
+        // a normal pointer; gameplay captures it only when no UI needs mouse input.
+        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || uiWantsMouse
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
 
