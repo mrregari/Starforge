@@ -201,6 +201,76 @@ public sealed class SectorRuntimeTests
     }
 
     [Fact]
+    public void SectorEntityLifecycle_SpawnRegistersAtomicallyAndCleansUpFailedConfiguration()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        int entityCountBefore = home.Entities.Count;
+        int trackedCountBefore = home.Sectors.TrackedEntityCount;
+
+        Entity asteroid = SectorEntityLifecycleService.Spawn(
+            home,
+            "asteroid_small",
+            entity => entity.SetComponent(new AsteroidComponent()));
+
+        Assert.True(home.Entities.TryGet(asteroid.Id, out Entity? registered));
+        Assert.Same(asteroid, registered);
+        Assert.True(home.Sectors.TryGetSector(asteroid.Id, out SectorId sector));
+        Assert.Equal(home.Id, sector);
+        Assert.Equal(home.Id, asteroid.GetComponent<SectorComponent>().Id);
+        Assert.Equal(entityCountBefore + 1, home.Entities.Count);
+        Assert.Equal(trackedCountBefore + 1, home.Sectors.TrackedEntityCount);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            SectorEntityLifecycleService.Spawn(
+                home,
+                "asteroid_small",
+                _ => throw new InvalidOperationException("test configuration failure")));
+
+        Assert.Equal(entityCountBefore + 1, home.Entities.Count);
+        Assert.Equal(trackedCountBefore + 1, home.Sectors.TrackedEntityCount);
+        Assert.Equal(1, home.Entities.Query<AsteroidComponent>().Count());
+    }
+
+    [Fact]
+    public void SectorEntityLifecycle_DespawnAndTransferKeepEcsAndSectorIndexesConsistent()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime destination = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+
+        Entity disposable = SectorEntityLifecycleService.Spawn(home, "asteroid_small");
+        long disposableId = disposable.Id;
+        Assert.True(SectorEntityLifecycleService.Despawn(home, disposableId));
+        Assert.False(home.Entities.TryGet(disposableId, out _));
+        Assert.False(home.Sectors.TryGetSector(disposableId, out _));
+        Assert.False(SectorEntityLifecycleService.Despawn(home, disposableId));
+
+        Entity ship = SectorEntityLifecycleService.Spawn(home, "ship_scout");
+        ship.GetComponent<TransformComponent>().Position = new Vector3(12f, -3f, 7f);
+        long shipId = ship.Id;
+
+        Assert.True(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
+        Assert.False(home.Entities.TryGet(shipId, out _));
+        Assert.False(home.Sectors.TryGetSector(shipId, out _));
+        Assert.True(destination.Entities.TryGet(shipId, out Entity? moved));
+        Assert.Same(ship, moved);
+        Assert.True(destination.Sectors.TryGetSector(shipId, out SectorId sector));
+        Assert.Equal(destination.Id, sector);
+        Assert.Equal(destination.Id, moved!.GetComponent<SectorComponent>().Id);
+        Assert.Equal(new Vector3(12f, -3f, 7f), moved.GetComponent<TransformComponent>().Position);
+
+        Assert.False(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
+        Assert.True(SectorEntityLifecycleService.Despawn(destination, shipId));
+        Assert.False(destination.Entities.TryGet(shipId, out _));
+        Assert.False(destination.Sectors.TryGetSector(shipId, out _));
+    }
+
+    [Fact]
     public void SectorRuntimeManager_RejectsUnknownSectorAndForeignRuntime()
     {
         GameContent content = ContentLoader.Load();
