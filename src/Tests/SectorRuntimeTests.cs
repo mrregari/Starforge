@@ -178,7 +178,7 @@ public sealed class SectorRuntimeTests
     }
 
     [Fact]
-    public void SectorRuntimeManager_SeedsOnePersistentOutpostInMiningSectors()
+    public void MiningOutpostService_CreatesOneStationWhenExplicitlyRequested()
     {
         GameContent content = ContentLoader.Load();
         GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
@@ -188,6 +188,8 @@ public sealed class SectorRuntimeTests
         Assert.Empty(home.Entities.Query<StationStorageComponent>());
 
         SectorRuntime miningSector = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Assert.Empty(miningSector.Entities.Query<StationStorageComponent>());
+        Assert.True(MiningOutpostService.EnsureInitialized(miningSector));
         Entity station = Assert.Single(miningSector.Entities.Query<StationStorageComponent>());
         Assert.Equal("station_mining_outpost", station.PrototypeId);
         Assert.Equal(miningSector.Id, station.GetComponent<SectorComponent>().Id);
