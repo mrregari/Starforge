@@ -1166,8 +1166,11 @@ public sealed class SectorPersistenceTests
             ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Persisted,
             ComponentStatePolicyContract.GetRequiredPolicy<AsteroidComponent>());
         Assert.Equal(
-            ComponentStatePolicy.RuntimeState,
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState,
             ComponentStatePolicyContract.GetRequiredPolicy<DynamicColliderComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<ShipControlComponent>());
         Assert.Equal(
             ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
             ComponentStatePolicyContract.GetRequiredPolicy<ShipStructureComponent>());
@@ -1175,7 +1178,7 @@ public sealed class SectorPersistenceTests
             ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
             ComponentStatePolicyContract.GetRequiredPolicy<ShipCargoComponent>());
         Assert.Equal(
-            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
             ComponentStatePolicyContract.GetRequiredPolicy<StationStorageComponent>());
     }
 

@@ -17,15 +17,15 @@ A component may combine prototype data and runtime state. Replicated or persiste
 |---|---|---|
 | `TransformComponent` | PrototypeData, RuntimeState, Replicated, Persisted | Sector entity transform snapshot/delta; sector snapshot codec |
 | `PhysicsComponent` | PrototypeData, RuntimeState, Persisted | Sector snapshot codec; no direct network projection yet |
-| `ShipControlComponent` | RuntimeState, Persisted | Current control state is included by the sector snapshot codec; not separately replicated |
+| `ShipControlComponent` | PrototypeData, RuntimeState, Persisted | Created from the base ship prototype; current control state is included by the sector snapshot codec; not separately replicated |
 | `ShipStructureComponent` | RuntimeState, Replicated, Persisted | Remote ship snapshot/geometry delta; explicit block-structure snapshot codec |
 | `ShipOwnershipComponent` | RuntimeState, Persisted | Ship ownership fields in sector snapshot |
 | `AsteroidComponent` | RuntimeState, Persisted | Resource reserve in sector snapshot |
 | `ShipCargoComponent` | RuntimeState, Replicated, Persisted | Owner-only cargo snapshot and sector snapshot codec |
-| `StationStorageComponent` | RuntimeState, Replicated, Persisted | Same-sector station storage snapshots and sector snapshot codec |
+| `StationStorageComponent` | PrototypeData, RuntimeState, Replicated, Persisted | Capacity originates in station prototypes; same-sector station storage snapshots and sector snapshot codec |
 | `PersistentEntityIdComponent` | RuntimeState, Persisted | Sector snapshot v12; identity is not yet a network field |
 | `SectorComponent` | RuntimeState | Reconstructed by sector registration; sector identity is carried by the enclosing snapshot |
-| `DynamicColliderComponent` | RuntimeState | Derived runtime collision geometry; rebuilt from entity/prototype state |
+| `DynamicColliderComponent` | PrototypeData, RuntimeState | Collision mass and shape are initialized from object prototypes and used by runtime physics |
 | `ShipBlockComponent` | PrototypeData | Block prototype definition; not a world-entity save payload |
 | `ShipActuatorComponent` | PrototypeData | Actuator prototype definition; per-instance runtime state is owned by ship structure |
 | `DeveloperSpawnedEntityComponent` | RuntimeState | Temporary developer marker; entities carrying it are excluded from durable sector snapshots |
