@@ -35,6 +35,7 @@ internal sealed class ClientConnection : IDisposable
     private readonly TokenBucket _damageBudget = new(2d, 4d);
     private readonly TokenBucket _miningBudget = new(0.5d, 2d);
     private readonly TokenBucket _stationTransferBudget = new(0.5d, 2d);
+    private readonly TokenBucket _stationRepairBudget = new(0.25d, 1d);
     private readonly TokenBucket _snapshotBudget = new(4d, 8d);
     private readonly TokenBucket _sectorTransitionBudget = new(1d, 3d);
     private readonly TokenBucket _developerCommandBudget = new(1d, 5d);
@@ -140,6 +141,9 @@ internal sealed class ClientConnection : IDisposable
 
         if (messageType == NetworkMessageTypes.TransferCargoToStation)
             return _stationTransferBudget.TryConsume();
+
+        if (messageType == NetworkMessageTypes.RepairShipAtStation)
+            return _stationRepairBudget.TryConsume();
 
         if (messageType == NetworkMessageTypes.DeveloperCommand)
             return _developerCommandBudget.TryConsume();
