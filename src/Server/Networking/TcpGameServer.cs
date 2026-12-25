@@ -638,7 +638,10 @@ public sealed class TcpGameServer(
 
                 lock (_simulationLock)
                 {
-                    OwnedShipLocation? savedShip = FindOwnedShip(identity.PlayerId);
+                    OwnedShipLocation? savedShip = OwnedShipReconciliationService.FindOwnedShip(
+                        _sectorRuntimes,
+                        identity.PlayerId,
+                        Console.WriteLine);
                     if (savedShip is OwnedShipLocation existing)
                     {
                         scout = existing.Entity;
@@ -4615,98 +4618,6 @@ public sealed class TcpGameServer(
         }
     }
 
-    private OwnedShipLocation? FindOwnedShip(Guid ownerPlayerId)
-    {
-        if (ownerPlayerId == Guid.Empty)
-            throw new ArgumentException("PlayerId не может быть пустым.", nameof(ownerPlayerId));
-
-        // В текущей development-галактике число секторов фиксировано и невелико.
-        // Когда появится процедурная галактика, полный scan заменится постоянным owner index.
-        var shipsById = new Dictionary<Guid, OwnedShipLocation>();
-        var staleDuplicates = new List<OwnedShipLocation>();
-        var destroyedOwnedShips = new List<OwnedShipLocation>();
-        foreach (SectorRuntime runtime in _sectorRuntimes.LoadedRuntimes.ToArray())
-        foreach (Entity entity in runtime.Entities.All)
-        {
-            if (!entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
-                || ownership is null)
-            {
-                continue;
-            }
-
-            if (ownership.ShipId == Guid.Empty || ownership.OwnerPlayerId == Guid.Empty
-                || !entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? structure)
-                || structure is null)
-            {
-                throw new InvalidDataException("Найден корабль с некорректной идентичностью или структурой.");
-            }
-
-            var candidate = new OwnedShipLocation(runtime, entity);
-            if (structure.Structure.IsDestroyed)
-            {
-                // Не трогаем wreck другого всё ещё подключённого игрока. Его владелец
-                // очистит сущность при своём следующем входе; собственный wreck удаляем сейчас.
-                if (ownership.OwnerPlayerId == ownerPlayerId)
-                    destroyedOwnedShips.Add(candidate);
-                continue;
-            }
-
-            if (!runtime.Sectors.TryGetSector(entity.Id, out SectorId sectorId) || sectorId != runtime.Id)
-                throw new InvalidDataException("Найден корабль с некорректным секторным членством.");
-
-            if (!shipsById.TryGetValue(ownership.ShipId, out OwnedShipLocation existing))
-            {
-                shipsById.Add(ownership.ShipId, candidate);
-                continue;
-            }
-
-            ShipOwnershipComponent existingOwnership = existing.Entity.GetComponent<ShipOwnershipComponent>();
-            if (existingOwnership.OwnerPlayerId != ownership.OwnerPlayerId)
-                throw new InvalidDataException("Один ShipId назначен разным владельцам.");
-
-            // Межсекторный перенос пишет новый сектор первым. Если процесс остановился
-            // до очистки старого файла, более свежий snapshot указывает авторитетное место корабля.
-            if (runtime.LastSavedAtUtc > existing.Runtime.LastSavedAtUtc)
-            {
-                staleDuplicates.Add(existing);
-                shipsById[ownership.ShipId] = candidate;
-            }
-            else if (runtime.LastSavedAtUtc < existing.Runtime.LastSavedAtUtc)
-            {
-                staleDuplicates.Add(candidate);
-            }
-            else
-            {
-                throw new InvalidDataException(
-                    $"Найден неоднозначный дубликат ShipId {ownership.ShipId}: снимки имеют одинаковую версию времени.");
-            }
-        }
-
-        foreach (OwnedShipLocation stale in staleDuplicates)
-        {
-            SectorEntityLifecycleService.Despawn(stale.Runtime, stale.Entity.Id);
-            Console.WriteLine(
-                $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
-        }
-
-        foreach (OwnedShipLocation destroyed in destroyedOwnedShips)
-        {
-            SectorEntityLifecycleService.Despawn(destroyed.Runtime, destroyed.Entity.Id);
-            Console.WriteLine(
-                $"Удалён уничтоженный корабль {destroyed.Entity.GetComponent<ShipOwnershipComponent>().ShipId}; " +
-                $"личный чертёж игрока {ownerPlayerId} сохранён отдельно в Builder.");
-        }
-
-        OwnedShipLocation[] ownedShips = shipsById.Values
-            .Where(location => location.Entity.GetComponent<ShipOwnershipComponent>().OwnerPlayerId == ownerPlayerId)
-            .ToArray();
-
-        if (ownedShips.Length > 1)
-            throw new InvalidDataException("Найдено несколько основных кораблей одного владельца; автоматическое создание нового запрещено.");
-
-        return ownedShips.Length == 0 ? null : ownedShips[0];
-    }
-
     private static Vector3 FindAvailableHomeSpawnPosition(
         SectorRuntime homeRuntime,
         long clientId,
@@ -4759,7 +4670,6 @@ public sealed class TcpGameServer(
         && ownership is not null
         && ownership.OwnerPlayerId == playerId;
 
-    private readonly record struct OwnedShipLocation(SectorRuntime Runtime, Entity Entity);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);

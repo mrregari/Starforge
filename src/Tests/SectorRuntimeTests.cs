@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Security.Cryptography;
 using Engine.Entities;
+using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
@@ -502,6 +503,127 @@ public sealed class SectorRuntimeTests
     {
         Assert.True(manager.TryGet(sectorId, out SectorRuntime? runtime));
         return runtime ?? throw new InvalidOperationException($"Sector runtime {sectorId} was not loaded.");
+    }
+
+
+    [Fact]
+    public void OwnedShipReconciliationService_PrefersNewerSectorSnapshotAndDespawnsStaleDuplicate()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime olderRuntime = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime newerRuntime = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Guid ownerId = Guid.NewGuid();
+        Guid shipId = Guid.NewGuid();
+
+        Entity stale = SpawnOwnedShip(olderRuntime, content, shipId, ownerId);
+        Entity current = SpawnOwnedShip(newerRuntime, content, shipId, ownerId);
+        olderRuntime.LastSavedAtUtc = new DateTimeOffset(2026, 12, 25, 14, 0, 0, TimeSpan.Zero);
+        newerRuntime.LastSavedAtUtc = new DateTimeOffset(2026, 12, 25, 14, 1, 0, TimeSpan.Zero);
+
+        OwnedShipLocation? result =
+            OwnedShipReconciliationService.FindOwnedShip(runtimes, ownerId);
+
+        Assert.True(result.HasValue);
+        Assert.Same(current, result.Value.Entity);
+        Assert.False(olderRuntime.Entities.TryGet(stale.Id, out _));
+        Assert.False(olderRuntime.Sectors.TryGetSector(stale.Id, out _));
+        Assert.True(newerRuntime.Entities.TryGet(current.Id, out Entity? registered));
+        Assert.Same(current, registered);
+    }
+
+    [Fact]
+    public void OwnedShipReconciliationService_RejectsEqualTimestampDuplicateSnapshots()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime first = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime second = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Guid ownerId = Guid.NewGuid();
+        Guid shipId = Guid.NewGuid();
+        DateTimeOffset sameTimestamp = new(2026, 12, 25, 14, 0, 0, TimeSpan.Zero);
+
+        SpawnOwnedShip(first, content, shipId, ownerId);
+        SpawnOwnedShip(second, content, shipId, ownerId);
+        first.LastSavedAtUtc = sameTimestamp;
+        second.LastSavedAtUtc = sameTimestamp;
+
+        Assert.Throws<InvalidDataException>(() =>
+            OwnedShipReconciliationService.FindOwnedShip(runtimes, ownerId));
+    }
+
+    [Fact]
+    public void OwnedShipReconciliationService_RejectsShipIdAssignedToDifferentOwners()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime first = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime second = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Guid shipId = Guid.NewGuid();
+
+        SpawnOwnedShip(first, content, shipId, Guid.NewGuid());
+        SpawnOwnedShip(second, content, shipId, Guid.NewGuid());
+        first.LastSavedAtUtc = new DateTimeOffset(2026, 12, 25, 14, 0, 0, TimeSpan.Zero);
+        second.LastSavedAtUtc = new DateTimeOffset(2026, 12, 25, 14, 1, 0, TimeSpan.Zero);
+
+        Assert.Throws<InvalidDataException>(() =>
+            OwnedShipReconciliationService.FindOwnedShip(runtimes, Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void OwnedShipReconciliationService_RejectsMultipleDifferentShipsForOneOwner()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime first = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime second = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Guid ownerId = Guid.NewGuid();
+
+        SpawnOwnedShip(first, content, Guid.NewGuid(), ownerId);
+        SpawnOwnedShip(second, content, Guid.NewGuid(), ownerId);
+
+        Assert.Throws<InvalidDataException>(() =>
+            OwnedShipReconciliationService.FindOwnedShip(runtimes, ownerId));
+    }
+
+    [Fact]
+    public void OwnedShipReconciliationService_RemovesDestroyedOwnedShipAndReturnsNoActiveShip()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Guid ownerId = Guid.NewGuid();
+        Entity destroyed = SpawnOwnedShip(home, content, Guid.NewGuid(), ownerId, destroyed: true);
+
+        OwnedShipLocation? result =
+            OwnedShipReconciliationService.FindOwnedShip(runtimes, ownerId);
+
+        Assert.False(result.HasValue);
+        Assert.False(home.Entities.TryGet(destroyed.Id, out _));
+        Assert.False(home.Sectors.TryGetSector(destroyed.Id, out _));
+    }
+
+    private static Entity SpawnOwnedShip(
+        SectorRuntime runtime,
+        GameContent content,
+        Guid shipId,
+        Guid ownerId,
+        bool destroyed = false)
+    {
+        var structure = new BlockStructure("Owned ship", 21, 13, 31, content.Blocks);
+        if (destroyed)
+            structure.DamageBlock(structure.Core.X, structure.Core.Y, structure.Core.Z, int.MaxValue);
+
+        return SectorEntityLifecycleService.Spawn(runtime, "ship_scout", entity =>
+        {
+            entity.SetComponent(new ShipStructureComponent(structure));
+            entity.SetComponent(new ShipOwnershipComponent(shipId, ownerId));
+        });
     }
 
 
