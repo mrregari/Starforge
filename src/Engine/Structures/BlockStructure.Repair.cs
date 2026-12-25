@@ -39,11 +39,20 @@ public partial class BlockStructure
             if (definition is null || block.Health == 0)
                 continue;
 
+            int index = Index(x, y, z);
             ushort maximumHealth = definition.GetMaximumHealth(BlockDimensions.Unit);
+            long spatialInstanceId = _legacySpatialIdsByCell[index];
+            if (spatialInstanceId > 0
+                && _spatialWorld.TryGet(spatialInstanceId, out SpatialBlock legacySpatial))
+            {
+                maximumHealth = definition.GetMaximumHealth(
+                    legacySpatial.Geometry.Dimensions,
+                    legacySpatial.ShapeOverride);
+            }
+
             if (block.Health >= maximumHealth)
                 continue;
 
-            int index = Index(x, y, z);
             if (_adaptiveBlocks.ContainsKey(index))
             {
                 skippedAdaptiveBlocks++;
