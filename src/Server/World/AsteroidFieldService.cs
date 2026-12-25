@@ -40,34 +40,33 @@ public static class AsteroidFieldService
             Vector3 position = FindPosition(ref random, positions);
             positions.Add(position);
 
-            Entity asteroid = runtime.Entities.Spawn("asteroid_small");
-            asteroid.Name = $"Астероид {index + 1:00}";
-            asteroid.SetComponent(new AsteroidComponent(
-                AsteroidComponent.DefaultResourceId,
-                AsteroidComponent.DefaultMaximumReserve,
-                AsteroidComponent.DefaultMaximumReserve));
+            SectorEntityLifecycleService.Spawn(runtime, "asteroid_small", asteroid =>
+            {
+                asteroid.Name = $"Астероид {index + 1:00}";
+                asteroid.SetComponent(new AsteroidComponent(
+                    AsteroidComponent.DefaultResourceId,
+                    AsteroidComponent.DefaultMaximumReserve,
+                    AsteroidComponent.DefaultMaximumReserve));
 
-            TransformComponent transform = asteroid.GetComponent<TransformComponent>();
-            transform.Position = position;
-            transform.Rotation = Quaternion.CreateFromYawPitchRoll(
-                random.NextFloat() * MathF.Tau,
-                random.NextFloat() * MathF.Tau,
-                random.NextFloat() * MathF.Tau);
-            float scale = 0.8f + random.NextFloat() * 0.7f;
-            transform.Scale = new Vector3(scale);
+                TransformComponent transform = asteroid.GetComponent<TransformComponent>();
+                transform.Position = position;
+                transform.Rotation = Quaternion.CreateFromYawPitchRoll(
+                    random.NextFloat() * MathF.Tau,
+                    random.NextFloat() * MathF.Tau,
+                    random.NextFloat() * MathF.Tau);
+                float scale = 0.8f + random.NextFloat() * 0.7f;
+                transform.Scale = new Vector3(scale);
 
-            PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
-            physics.LinearVelocity = new Vector3(
-                (random.NextFloat() - 0.5f) * 0.18f,
-                (random.NextFloat() - 0.5f) * 0.18f,
-                (random.NextFloat() - 0.5f) * 0.18f);
-            physics.AngularVelocity = new Vector3(
-                (random.NextFloat() - 0.5f) * 0.08f,
-                (random.NextFloat() - 0.5f) * 0.08f,
-                (random.NextFloat() - 0.5f) * 0.08f);
-
-            asteroid.SetComponent(new SectorComponent(runtime.Id));
-            runtime.Sectors.Register(asteroid, runtime.Id);
+                PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
+                physics.LinearVelocity = new Vector3(
+                    (random.NextFloat() - 0.5f) * 0.18f,
+                    (random.NextFloat() - 0.5f) * 0.18f,
+                    (random.NextFloat() - 0.5f) * 0.18f);
+                physics.AngularVelocity = new Vector3(
+                    (random.NextFloat() - 0.5f) * 0.08f,
+                    (random.NextFloat() - 0.5f) * 0.08f,
+                    (random.NextFloat() - 0.5f) * 0.08f);
+            });
             spawned++;
         }
 
