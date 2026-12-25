@@ -2,6 +2,7 @@ using System.Numerics;
 using Engine.Prototypes;
 using Engine.Structures;
 using Engine.World;
+using GameShared.Content;
 using GameShared.Components;
 using GameShared.Networking;
 using GameShared.Systems;
