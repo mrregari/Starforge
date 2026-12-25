@@ -88,7 +88,7 @@ public sealed class BlueprintImportPreparationServiceTests
     public void PrepareCandidate_RejectsMalformedJsonEvenWithMatchingDigest()
     {
         BlockRegistry registry = CreateRegistry();
-        byte[] payload = Encoding.UTF8.GetBytes("{}");
+        byte[] payload = Encoding.UTF8.GetBytes("{ invalid");
         string digest = Convert.ToHexString(SHA256.HashData(payload));
 
         InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
