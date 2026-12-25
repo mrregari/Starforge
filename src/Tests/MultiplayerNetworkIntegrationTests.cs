@@ -253,6 +253,13 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(publishResult.Accepted, publishResult.Message);
 
+        ServerMessage outpostDelta = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "station_mining_outpost") == true,
+            NetworkTimeout);
+        long outpostId = Assert.Single(
+            outpostDelta.Entities!, entity => entity.PrototypeId == "station_mining_outpost").EntityId;
+
         await peer.SendAsync(new ClientDeveloperCommand(
             NetworkMessageTypes.DeveloperCommand,
             RequestId: 9301,
@@ -304,6 +311,33 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.NotNull(secondCargo.Cargo);
         Assert.True(secondCargo.Cargo!.IsValid);
         Assert.Equal(50, Assert.Single(secondCargo.Cargo.Resources).Amount);
+
+        await peer.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9304,
+            StationEntityId: outpostId));
+        ServerMessage deliveryResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9304,
+            NetworkTimeout);
+        Assert.True(deliveryResult.Accepted, deliveryResult.Message);
+        Assert.Contains("Доставлено 50 ед.", deliveryResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Трюм: 0/500", deliveryResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage emptyCargo = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.ShipCargoSnapshot
+                && message.Cargo?.EntityId == secondCargo.Cargo!.EntityId,
+            NetworkTimeout);
+        Assert.True(emptyCargo.Cargo!.IsValid);
+        Assert.Empty(emptyCargo.Cargo.Resources);
+
+        ServerMessage stationStorage = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot,
+            NetworkTimeout);
+        Assert.NotNull(stationStorage.StationStorage);
+        Assert.True(stationStorage.StationStorage!.IsValid);
+        Assert.Equal(outpostId, stationStorage.StationStorage.EntityId);
+        Assert.Equal(50, Assert.Single(stationStorage.StationStorage.Resources).Amount);
+        Assert.Equal("iron_ore", stationStorage.StationStorage.Resources[0].ResourceId);
     }
 
     [Fact]
@@ -326,6 +360,16 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         Assert.False(result.Accepted);
         Assert.Contains("строительной комнате", result.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9314,
+            StationEntityId: 1));
+        ServerMessage transferResult = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9314,
+            NetworkTimeout);
+        Assert.False(transferResult.Accepted);
+        Assert.Contains("строительной комнате", transferResult.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
