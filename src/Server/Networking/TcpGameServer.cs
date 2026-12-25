@@ -3020,7 +3020,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3040,25 +3046,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialRemoveCommand(
-        BlockStructure world,
-        ClientSpatialBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда удаления свободных блоков.";
-        if (!command.IsValid || command.InstanceIds is null)
-            return false;
-
-        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
-        if (removed == 0)
-        {
-            message = "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.";
-            return false;
-        }
-
-        message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
-        return true;
-    }
 
     private async Task ProcessMixedRemoveCommandAsync(
         ClientConnection sender,
@@ -3070,8 +3057,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(
-                    () => TryExecuteMixedRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteMixedRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3091,28 +3083,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteMixedRemoveCommand(
-        BlockStructure world,
-        ClientMixedBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда смешанного удаления.";
-        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
-            return false;
-
-        int requestedCount = command.LegacyCells.Length + command.SpatialInstanceIds.Length;
-        int removed = world.RemoveMixedBlocks(
-            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-            command.SpatialInstanceIds);
-        if (removed < requestedCount)
-        {
-            message = "Удаление отклонено: выбранные экземпляры изменились или содержат ядро.";
-            return false;
-        }
-
-        message = $"Удалено блоков: {removed}, включая отсоединённые части.";
-        return true;
-    }
 
     private async Task ProcessSpatialTransformCommandAsync(
         ClientConnection sender,

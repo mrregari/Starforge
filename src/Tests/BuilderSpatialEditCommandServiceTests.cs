@@ -154,4 +154,120 @@ public sealed class BuilderSpatialEditCommandServiceTests
         Assert.True(world.TryGetSpatialBlock(placed.InstanceId, out SpatialBlock unchanged));
         Assert.Equal(Vector3.One, unchanged.Geometry.Dimensions.Value);
     }
+    private static SpatialBlock PlaceFreeformAt(BlockStructure world, Vector3 center)
+    {
+        var placement = new SpatialBlockPlacement(
+            world.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(center, BlockDimensions.Unit, Quaternion.Identity));
+        var command = new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 20,
+            Placements: [SpatialBlockPlacementData.From(placement)]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecutePlace(world, command);
+        Assert.True(result.Accepted, result.Message);
+        return Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id
+            && Vector3.DistanceSquared(block.Geometry.Center, center) < 1e-6f);
+    }
+
+    [Fact]
+    public void ExecuteRemove_RemovesSelectedFreeformBlockAndDisconnectedChildren()
+    {
+        BlockStructure world = CreateStructure();
+        Vector3 firstCenter = world.CellToLocal(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Vector3 childCenter = world.CellToLocal(world.Core.X + 2, world.Core.Y, world.Core.Z);
+        SpatialBlock first = PlaceFreeformAt(world, firstCenter);
+        SpatialBlock child = PlaceFreeformAt(world, childCenter);
+
+        var command = new ClientSpatialBlockRemoveCommand(
+            NetworkMessageTypes.RemoveSpatialBlocks,
+            RequestId: 21,
+            InstanceIds: [first.InstanceId]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteRemove(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Contains("Удалено свободных блоков и отсоединённых частей: 2", result.Message, StringComparison.Ordinal);
+        Assert.False(world.TryGetSpatialBlock(first.InstanceId, out _));
+        Assert.False(world.TryGetSpatialBlock(child.InstanceId, out _));
+        Assert.True(world.EnumerateSpatialBlocks().Any(block =>
+            block.Block.Id == world.Registry.Get("core").Id));
+        Assert.False(world.IsDestroyed);
+    }
+
+    [Fact]
+    public void ExecuteRemove_RejectsUnknownInstanceWithoutChangingStructure()
+    {
+        BlockStructure world = CreateStructure();
+        SpatialBlock placed = PlaceOneBlock(world);
+        var command = new ClientSpatialBlockRemoveCommand(
+            NetworkMessageTypes.RemoveSpatialBlocks,
+            RequestId: 22,
+            InstanceIds: [long.MaxValue]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteRemove(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(
+            "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.",
+            result.Message);
+        Assert.True(world.TryGetSpatialBlock(placed.InstanceId, out _));
+    }
+
+    [Fact]
+    public void ExecuteMixedRemove_RemovesLegacyAndFreeformSelectionAtomically()
+    {
+        BlockStructure world = CreateStructure();
+        SpatialBlock placed = PlaceOneBlock(world);
+        var legacyCell = new BlockCell(world.Core.X, world.Core.Y + 1, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+
+        var command = new ClientMixedBlockRemoveCommand(
+            NetworkMessageTypes.RemoveMixedBlocks,
+            RequestId: 23,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [placed.InstanceId]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMixedRemove(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Contains("Удалено блоков: 2", result.Message, StringComparison.Ordinal);
+        Assert.True(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.False(world.TryGetSpatialBlock(placed.InstanceId, out _));
+        Assert.True(world.EnumerateSpatialBlocks().Any(block =>
+            block.Block.Id == world.Registry.Get("core").Id));
+        Assert.False(world.IsDestroyed);
+    }
+
+    [Fact]
+    public void ExecuteMixedRemove_RejectsInvalidSpatialIdWithoutRemovingLegacySelection()
+    {
+        BlockStructure world = CreateStructure();
+        SpatialBlock placed = PlaceOneBlock(world);
+        var legacyCell = new BlockCell(world.Core.X, world.Core.Y + 1, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+
+        var command = new ClientMixedBlockRemoveCommand(
+            NetworkMessageTypes.RemoveMixedBlocks,
+            RequestId: 24,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [long.MaxValue]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMixedRemove(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(
+            "Удаление отклонено: выбранные экземпляры изменились или содержат ядро.",
+            result.Message);
+        Assert.False(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(world.TryGetSpatialBlock(placed.InstanceId, out _));
+    }
+
+
 }

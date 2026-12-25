@@ -66,6 +66,50 @@ internal static class BuilderSpatialEditCommandService
         return Accept($"Размер свободного блока {command.InstanceId} изменён.");
     }
 
+    internal static BuilderSpatialEditCommandResult ExecuteRemove(
+        BlockStructure world,
+        ClientSpatialBlockRemoveCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.InstanceIds is null)
+            return Reject("Некорректная команда удаления свободных блоков.");
+
+        // BlockStructure validates the complete selection before mutating, then removes all
+        // selected instances and any parts disconnected by that group operation.
+        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
+        if (removed == 0)
+        {
+            return Reject(
+                "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.");
+        }
+
+        return Accept($"Удалено свободных блоков и отсоединённых частей: {removed}.");
+    }
+
+    internal static BuilderSpatialEditCommandResult ExecuteMixedRemove(
+        BlockStructure world,
+        ClientMixedBlockRemoveCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
+            return Reject("Некорректная команда смешанного удаления.");
+
+        int requestedCount = command.LegacyCells.Length + command.SpatialInstanceIds.Length;
+        int removed = world.RemoveMixedBlocks(
+            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
+            command.SpatialInstanceIds);
+        if (removed < requestedCount)
+        {
+            return Reject("Удаление отклонено: выбранные экземпляры изменились или содержат ядро.");
+        }
+
+        return Accept($"Удалено блоков: {removed}, включая отсоединённые части.");
+    }
+
     private static BuilderSpatialEditCommandResult Accept(string message) => new(true, message);
     private static BuilderSpatialEditCommandResult Reject(string message) => new(false, message);
 }
