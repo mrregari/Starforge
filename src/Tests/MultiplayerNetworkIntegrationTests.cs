@@ -276,6 +276,16 @@ public sealed class MultiplayerNetworkIntegrationTests
         long asteroidId = Assert.Single(
             asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
 
+        await peer.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9300,
+            StationEntityId: asteroidId));
+        ServerMessage notAStation = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9300,
+            NetworkTimeout);
+        Assert.False(notAStation.Accepted);
+        Assert.Contains("не поддерживает приём ресурсов", notAStation.Message, StringComparison.OrdinalIgnoreCase);
+
         await peer.SendAsync(new ClientAsteroidMiningCommand(
             NetworkMessageTypes.MineAsteroid,
             RequestId: 9302,
@@ -338,6 +348,25 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(outpostId, stationStorage.StationStorage.EntityId);
         Assert.Equal(50, Assert.Single(stationStorage.StationStorage.Resources).Amount);
         Assert.Equal("iron_ore", stationStorage.StationStorage.Resources[0].ResourceId);
+
+        await using TestPeer observer = await TestPeer.ConnectAsync(server);
+        _ = await observer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await observer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        await observer.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await observer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage observerPublish = await observer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(observerPublish.Accepted, observerPublish.Message);
+
+        ServerMessage sharedStorage = await observer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot,
+            NetworkTimeout);
+        Assert.NotNull(sharedStorage.StationStorage);
+        Assert.True(sharedStorage.StationStorage!.IsValid);
+        Assert.Equal(50, Assert.Single(sharedStorage.StationStorage.Resources).Amount);
     }
 
     [Fact]
