@@ -476,6 +476,68 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
+    public void Validate_RequiresUniquePersistentEntityIdsInVersionTwelve()
+    {
+        var (runtime, _, _) = CreateRuntimeWithShip();
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
+        SectorEntitySnapshot entity = Assert.Single(snapshot.Entities);
+
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Validate(snapshot with
+            {
+                Entities = [entity with { PersistentEntityId = null }]
+            }));
+
+        SectorEntitySnapshot duplicateIdentity = entity with
+        {
+            Id = entity.Id + 100,
+            Name = $"{entity.Name} duplicate"
+        };
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Validate(snapshot with
+            {
+                Entities = [entity, duplicateIdentity]
+            }));
+    }
+
+    [Fact]
+    public void LegacySectorSnapshots_MigratePersistentEntityIdsDeterministically()
+    {
+        var (source, content, galaxy) = CreateRuntimeWithShip();
+        SectorSnapshot current = SectorSnapshotService.Capture(source);
+        SectorSnapshot legacy = current with
+        {
+            Version = SectorSnapshotService.EleventhVersion,
+            Entities = current.Entities
+                .Select(entity => entity with { PersistentEntityId = null })
+                .ToArray()
+        };
+
+        SectorSnapshot decodedLegacy = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(legacy));
+        Assert.Null(Assert.Single(decodedLegacy.Entities).PersistentEntityId);
+
+        var firstManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime firstRuntime = firstManager.GetOrCreate(decodedLegacy.SectorId);
+        SectorSnapshotService.Restore(decodedLegacy, firstRuntime, content);
+        Entity firstRestored = Assert.Single(firstRuntime.Entities.All);
+        Guid firstPersistentId = firstRestored.GetComponent<PersistentEntityIdComponent>().Value;
+
+        var secondManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime secondRuntime = secondManager.GetOrCreate(decodedLegacy.SectorId);
+        SectorSnapshotService.Restore(decodedLegacy, secondRuntime, content);
+        Entity secondRestored = Assert.Single(secondRuntime.Entities.All);
+        Guid secondPersistentId = secondRestored.GetComponent<PersistentEntityIdComponent>().Value;
+
+        Assert.NotEqual(Guid.Empty, firstPersistentId);
+        Assert.Equal(firstPersistentId, secondPersistentId);
+        Assert.Equal(firstRestored.Id, secondRestored.Id);
+        Assert.NotEqual(
+            Assert.Single(current.Entities).PersistentEntityId,
+            firstPersistentId);
+    }
+
+    [Fact]
     public void Capture_RejectsComponentsWithoutPersistenceCodec()
     {
         var (runtime, _, _) = CreateRuntimeWithShip();
