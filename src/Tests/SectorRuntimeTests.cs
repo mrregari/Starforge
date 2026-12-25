@@ -178,6 +178,27 @@ public sealed class SectorRuntimeTests
     }
 
     [Fact]
+    public void SectorRuntimeManager_SeedsOnePersistentOutpostInMiningSectors()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        Assert.Empty(home.Entities.Query<StationStorageComponent>());
+
+        SectorRuntime miningSector = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Entity station = Assert.Single(miningSector.Entities.Query<StationStorageComponent>());
+        Assert.Equal("station_mining_outpost", station.PrototypeId);
+        Assert.Equal(miningSector.Id, station.GetComponent<SectorComponent>().Id);
+        Assert.Contains(station.Id, miningSector.Sectors.GetEntityIds(miningSector.Id));
+        Assert.Equal(StationStorageComponent.DefaultCapacity,
+            station.GetComponent<StationStorageComponent>().Capacity);
+        Assert.False(MiningOutpostService.EnsureInitialized(miningSector));
+        Assert.Single(miningSector.Entities.Query<StationStorageComponent>());
+    }
+
+    [Fact]
     public void SectorRuntimeManager_RejectsUnknownSectorAndForeignRuntime()
     {
         GameContent content = ContentLoader.Load();
