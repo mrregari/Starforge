@@ -924,7 +924,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV10_RoundTripsAsteroidReserveAndCargoAndMigratesV7()
+    public void SectorSnapshotV11_RoundTripsAsteroidCargoAndStationStorageAndMigratesOlderVersions()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);
@@ -934,6 +934,15 @@ public sealed class SectorPersistenceTests
         var cargo = new ShipCargoComponent(200);
         Assert.Equal(75, cargo.AddResource(AsteroidComponent.DefaultResourceId, 75));
         ship.SetComponent(cargo);
+
+        Entity station = source.Entities.Spawn("station_mining_outpost");
+        station.Name = "Mining Outpost";
+        station.GetComponent<TransformComponent>().Position = new Vector3(120f, 0f, 0f);
+        var stationStorage = new StationStorageComponent(1_000);
+        Assert.Equal(125, stationStorage.AddResource(AsteroidComponent.DefaultResourceId, 125));
+        station.SetComponent(stationStorage);
+        station.SetComponent(new SectorComponent(source.Id));
+        source.Sectors.Register(station, source.Id);
 
         Entity asteroid = source.Entities.Spawn("asteroid_small");
         asteroid.GetComponent<TransformComponent>().Position = new Vector3(100f, 0f, 0f);
@@ -951,6 +960,9 @@ public sealed class SectorPersistenceTests
         SectorEntitySnapshot shipState = Assert.Single(decoded.Entities, entity => entity.Id == ship.Id);
         Assert.Equal(200, shipState.Cargo!.Capacity);
         Assert.Equal(75, Assert.Single(shipState.Cargo.Resources).Amount);
+        SectorEntitySnapshot stationState = Assert.Single(decoded.Entities, entity => entity.Id == station.Id);
+        Assert.Equal(1_000, stationState.StationStorage!.Capacity);
+        Assert.Equal(125, Assert.Single(stationState.StationStorage.Resources).Amount);
 
         var destinationManager = new SectorRuntimeManager(galaxy, content);
         SectorRuntime destination = destinationManager.GetOrCreate(source.Id);
@@ -962,14 +974,36 @@ public sealed class SectorPersistenceTests
         Entity restoredCargoEntity = Assert.Single(destination.Entities.Query<ShipCargoComponent>());
         ShipCargoComponent restoredCargo = restoredCargoEntity.GetComponent<ShipCargoComponent>();
         Assert.Equal(75, restoredCargo.Resources["iron_ore"]);
+        Entity restoredStation = Assert.Single(destination.Entities.Query<StationStorageComponent>());
+        StationStorageComponent restoredStorage = restoredStation.GetComponent<StationStorageComponent>();
+        Assert.Equal(1_000, restoredStorage.Capacity);
+        Assert.Equal(125, restoredStorage.Resources["iron_ore"]);
 
-        // Снимки v7 не содержали остаток руды: существующий asteroid_small получает
-        // начальный запас при миграции, а грузовой отсек появляется после первой добычи.
+        // v10 уже сохраняла груз и астероиды, но ещё не знала о состоянии станционного хранилища.
+        SectorSnapshot legacyV10 = captured with
+        {
+            Version = SectorSnapshotService.TenthVersion,
+            Entities = captured.Entities
+                .Select(entity => entity with { StationStorage = null })
+                .ToArray()
+        };
+        SectorSnapshot decodedV10 = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(legacyV10));
+        var v10Manager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime v10Destination = v10Manager.GetOrCreate(source.Id);
+        SectorSnapshotService.Restore(decodedV10, v10Destination, content);
+        StationStorageComponent defaultStorage = Assert.Single(v10Destination.Entities.Query<StationStorageComponent>())
+            .GetComponent<StationStorageComponent>();
+        Assert.Equal(StationStorageComponent.DefaultCapacity, defaultStorage.Capacity);
+        Assert.Empty(defaultStorage.Resources);
+
+        // Снимки v7 не содержали остаток руды/груз и станционное хранилище; прототип станции
+        // восстанавливает только своё начальное пустое состояние.
         SectorSnapshot legacyV7 = captured with
         {
             Version = SectorSnapshotService.SeventhVersion,
             Entities = captured.Entities
-                .Select(entity => entity with { Asteroid = null, Cargo = null })
+                .Select(entity => entity with { Asteroid = null, Cargo = null, StationStorage = null })
                 .ToArray()
         };
         SectorSnapshot decodedV7 = SectorSnapshotBinaryCodec.Deserialize(
