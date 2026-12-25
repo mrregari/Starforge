@@ -205,6 +205,77 @@ public sealed class ShipBlueprintFileStoreTests
     }
 
     [Fact]
+    public async Task Operations_RejectSymbolicLibraryDirectoryWithoutTouchingExternalFiles()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string workspace = CreateTemporaryDirectory();
+        string externalDirectory = Path.Combine(workspace, "external");
+        string root = Path.Combine(workspace, "library");
+        Guid id = Guid.NewGuid();
+        string externalPath = Path.Combine(
+            externalDirectory,
+            id.ToString("N") + ShipBlueprintFileStore.FileExtension);
+
+        try
+        {
+            Directory.CreateDirectory(externalDirectory);
+            byte[] original = ShipBlueprintService.Serialize(CreateDocument("External"));
+            await File.WriteAllBytesAsync(externalPath, original);
+            Directory.CreateSymbolicLink(root, externalDirectory);
+
+            var store = new ShipBlueprintFileStore(root);
+
+            await Assert.ThrowsAsync<InvalidDataException>(async () => { await store.LoadAsync(id); });
+            await Assert.ThrowsAsync<InvalidDataException>(async () => { await store.DeleteAsync(id); });
+            await Assert.ThrowsAsync<InvalidDataException>(async () => { await store.ListAsync(); });
+            await Assert.ThrowsAsync<InvalidDataException>(async () => { await store.SaveAsync(id, CreateDocument("Overwrite")); });
+            await Assert.ThrowsAsync<InvalidDataException>(async () => { await store.SaveNewAsync(CreateDocument("New")); });
+
+            Assert.Equal(original, await File.ReadAllBytesAsync(externalPath));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root);
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PreCancelledOperations_StopBeforeSerializationOrFilesystemMutation()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            ShipBlueprintDocument invalid = CreateDocument() with { FormatVersion = 999 };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => { await store.SaveNewAsync(invalid, cancellation.Token); });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => { await store.SaveAsync(Guid.NewGuid(), invalid, cancellation.Token); });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => { await store.LoadAsync(Guid.NewGuid(), cancellation.Token); });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => { await store.DeleteAsync(Guid.NewGuid(), cancellation.Token); });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => { await store.ListAsync(cancellation.Token); });
+
+            Assert.False(Directory.Exists(root));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ListCompatibleAsync_MarksMissingPrototypeAsInvalidInsteadOfHidingEntry()
     {
         string root = CreateTemporaryDirectory();
