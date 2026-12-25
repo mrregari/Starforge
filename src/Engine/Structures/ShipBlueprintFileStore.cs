@@ -42,6 +42,7 @@ public sealed class ShipBlueprintFileStore
         ShipBlueprintDocument document,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] contents = ShipBlueprintService.Serialize(document);
         await _libraryLock.WaitAsync(cancellationToken);
         try
@@ -96,6 +97,7 @@ public sealed class ShipBlueprintFileStore
         CancellationToken cancellationToken = default)
     {
         ValidateId(id);
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] contents = ShipBlueprintService.Serialize(document);
         await _libraryLock.WaitAsync(cancellationToken);
         try
@@ -138,6 +140,9 @@ public sealed class ShipBlueprintFileStore
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!ValidatePrivateDirectoryIfExists())
+                return null;
+
             string path = GetPath(id);
             if (!File.Exists(path))
                 return null;
@@ -289,6 +294,9 @@ public sealed class ShipBlueprintFileStore
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!ValidatePrivateDirectoryIfExists())
+                    return false;
+
                 string path = GetPath(id);
                 if (!File.Exists(path))
                     return false;
@@ -375,10 +383,40 @@ public sealed class ShipBlueprintFileStore
 
     private void EnsurePrivateDirectory()
     {
+        // Reject an existing link before CreateDirectory can resolve it, then check again
+        // after creation to catch a directory replaced while the path was being prepared.
+        ValidatePrivateDirectoryIfExists();
         Directory.CreateDirectory(_rootDirectory);
-        RejectReparsePoint(_rootDirectory);
+        if (!ValidatePrivateDirectoryIfExists())
+            throw new DirectoryNotFoundException("Не удалось создать каталог библиотеки чертежей.");
+
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             File.SetUnixFileMode(_rootDirectory, PrivateDirectoryMode);
+    }
+
+    /// <summary>Проверяет существующий корневой каталог, не создавая его при операциях чтения/удаления.</summary>
+    private bool ValidatePrivateDirectoryIfExists()
+    {
+        FileAttributes attributes;
+        try
+        {
+            attributes = File.GetAttributes(_rootDirectory);
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Каталог библиотеки не должен быть символической ссылкой или reparse point.");
+        if ((attributes & FileAttributes.Directory) == 0)
+            throw new InvalidDataException("Путь библиотеки чертежей не является каталогом.");
+
+        return true;
     }
 
     private int CountBlueprintFiles() =>
