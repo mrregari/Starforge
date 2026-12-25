@@ -13,6 +13,8 @@ public sealed class SectorManager
 {
     private readonly Dictionary<SectorId, HashSet<long>> _entitiesBySector = [];
     private readonly Dictionary<long, SectorId> _entitySectors = [];
+    private readonly Dictionary<Guid, long> _entitiesByPersistentId = [];
+    private readonly Dictionary<long, Guid> _persistentIdsByEntity = [];
     private readonly List<long> _staleEntityIds = [];
 
     public int SectorCount => _entitiesBySector.Count;
@@ -26,6 +28,15 @@ public sealed class SectorManager
         if (!sectorId.IsValid)
             throw new ArgumentException("Для регистрации требуется корректный SectorId.", nameof(sectorId));
 
+        if (!entity.TryGetComponent<PersistentEntityIdComponent>(out PersistentEntityIdComponent? persistentId)
+            || persistentId is null)
+        {
+            persistentId = new PersistentEntityIdComponent(Guid.NewGuid());
+            entity.SetComponent(persistentId);
+        }
+
+        EnsurePersistentIdAvailable(entity.Id, persistentId.Value);
+
         if (!entity.TryGetComponent<SectorComponent>(out SectorComponent? sector) || sector is null)
         {
             sector = new SectorComponent(sectorId);
@@ -33,6 +44,8 @@ public sealed class SectorManager
         }
 
         SetMembership(entity.Id, sector, sectorId);
+        _entitiesByPersistentId[persistentId.Value] = entity.Id;
+        _persistentIdsByEntity[entity.Id] = persistentId.Value;
     }
 
     /// <summary>
@@ -52,7 +65,7 @@ public sealed class SectorManager
         }
 
         EnsureHasTransform(entity);
-        SetMembership(entity.Id, sector, target);
+        Register(entity, target);
         return true;
     }
 
@@ -86,6 +99,13 @@ public sealed class SectorManager
 
     public void RemoveEntity(long entityId)
     {
+        if (_persistentIdsByEntity.Remove(entityId, out Guid persistentId)
+            && _entitiesByPersistentId.TryGetValue(persistentId, out long registeredEntityId)
+            && registeredEntityId == entityId)
+        {
+            _entitiesByPersistentId.Remove(persistentId);
+        }
+
         if (!_entitySectors.Remove(entityId, out SectorId previous))
             return;
 
@@ -95,6 +115,26 @@ public sealed class SectorManager
         entityIds.Remove(entityId);
         if (entityIds.Count == 0)
             _entitiesBySector.Remove(previous);
+    }
+
+    private void EnsurePersistentIdAvailable(long entityId, Guid persistentId)
+    {
+        if (persistentId == Guid.Empty)
+            throw new InvalidOperationException($"Сущность {entityId} содержит пустой PersistentEntityId.");
+
+        if (_persistentIdsByEntity.TryGetValue(entityId, out Guid currentId)
+            && currentId != persistentId)
+        {
+            throw new InvalidOperationException(
+                $"PersistentEntityId сущности {entityId} нельзя изменить после секторной регистрации.");
+        }
+
+        if (_entitiesByPersistentId.TryGetValue(persistentId, out long registeredEntityId)
+            && registeredEntityId != entityId)
+        {
+            throw new InvalidOperationException(
+                $"PersistentEntityId {persistentId} уже принадлежит сущности {registeredEntityId}.");
+        }
     }
 
     private static void EnsureHasTransform(Entity entity)

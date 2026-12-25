@@ -192,22 +192,29 @@ public sealed class SectorRuntimeManager
                 : await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
             if (snapshot is not null)
             {
-                SectorSnapshotService.Restore(snapshot, runtime, _content);
+                bool contentMigrated = SectorSnapshotService.Restore(snapshot, runtime, _content);
+                if (contentMigrated)
+                {
+                    Console.WriteLine(
+                        $"Сектор {runtime.Id} восстановлен после обновления контента. " +
+                        $"Сохранённый SHA-256: {snapshot.ContentHash}; текущий: {_content.Hash}. " +
+                        "Прототипы и геометрия проверены; следующее автосохранение запишет актуальный hash.");
+                }
                 runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
 
-                // Snapshot v7 marks that initial asteroid generation has been applied.
-                // Only v1-v6 predate asteroid fields. A v7 or v8 empty snapshot is
+                // Snapshots v7+ mark that initial asteroid generation has been applied.
+                // Only v1-v6 predate asteroid fields. An empty newer snapshot is
                 // authoritative and must never respawn depleted content.
                 if (snapshot.Version < SectorSnapshotService.SeventhVersion
                     && !runtime.Entities.All.Any(entity =>
                         string.Equals(entity.PrototypeId, "asteroid_small", StringComparison.Ordinal)))
                 {
-                    AsteroidFieldService.Initialize(runtime);
+                    SectorContentSpawnService.InitializeDefaultContent(runtime);
                 }
             }
             else
             {
-                AsteroidFieldService.Initialize(runtime);
+                SectorContentSpawnService.InitializeDefaultContent(runtime);
             }
 
             return runtime;
