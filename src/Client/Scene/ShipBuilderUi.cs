@@ -722,7 +722,7 @@ public static class ShipBuilderUi
             else
             {
                 ImGui.Text("AIM AT AN OUTPOST TO DELIVER");
-                ImGui.Text("STORAGE IS SHOWN AFTER FIRST DELIVERY");
+                ImGui.Text("OUTPOST NOT IN CURRENT INTEREST");
             }
         }
         ImGui.End();
