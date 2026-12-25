@@ -38,7 +38,7 @@ public static class SectorEntityLifecycleService
         }
     }
 
-    /// <summary>Регистрирует уже восстановленную ECS-сущность в индексе её runtime.</summary>
+    /// <summary>Регистрирует существующую ECS-сущность в секторном индексе её runtime.</summary>
     public static void RegisterExisting(SectorRuntime runtime, Entity entity)
     {
         ArgumentNullException.ThrowIfNull(runtime);
@@ -90,7 +90,8 @@ public static class SectorEntityLifecycleService
             || sourceSector != source.Id
             || !entity.TryGetComponent<SectorComponent>(out SectorComponent? sectorComponent)
             || sectorComponent is null
-            || sectorComponent.Id != source.Id)
+            || sectorComponent.Id != source.Id
+            || !entity.HasComponent<TransformComponent>())
         {
             return false;
         }
