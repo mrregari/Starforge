@@ -805,6 +805,25 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.TransferCargoToStation)
+                {
+                    ClientStationCargoTransferCommand? transfer =
+                        JsonSerializer.Deserialize<ClientStationCargoTransferCommand>(line, JsonOptions);
+                    if (transfer is null || !transfer.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: transfer?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: "Запрос доставки содержит некорректный идентификатор станции."),
+                            serverToken);
+                        continue;
+                    }
+
+                    await ProcessStationCargoTransferAsync(connection, transfer, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ChatMessage)
                 {
                     ClientChatMessage? chat = JsonSerializer.Deserialize<ClientChatMessage>(line, JsonOptions);
@@ -1799,6 +1818,126 @@ public sealed class TcpGameServer(
 
         if (deployedShip)
             BroadcastRemoteShipGeometry(sender);
+    }
+
+    private async Task ProcessStationCargoTransferAsync(
+        ClientConnection sender,
+        ClientStationCargoTransferCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+        ServerMessage? cargoSnapshot;
+        ServerMessage? stationSnapshot;
+        lock (_simulationLock)
+        {
+            accepted = TryExecuteStationCargoTransfer(
+                sender, command, out message, out long stationEntityId);
+            cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
+            stationSnapshot = accepted
+                ? CreateStationStorageSnapshot(sender.Entities, stationEntityId)
+                : null;
+        }
+
+        if (accepted)
+            sender.Revision++;
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+
+        // Оба сообщения содержат полное авторитетное состояние и не зависят от порядка дельт.
+        if (cargoSnapshot is not null)
+            await sender.SendAsync(cargoSnapshot, cancellationToken);
+        if (stationSnapshot is not null)
+            await sender.SendAsync(stationSnapshot, cancellationToken);
+    }
+
+    private bool TryExecuteStationCargoTransfer(
+        ClientConnection sender,
+        ClientStationCargoTransferCommand command,
+        out string message,
+        out long stationEntityId)
+    {
+        const float dockingRange = 24f;
+        stationEntityId = 0;
+
+        if (sender.IsBuilderMode)
+        {
+            message = "Доставка ресурсов отключена в приватной строительной комнате.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            || ship is null
+            || !IsOwnedBy(ship, sender.PlayerId)
+            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
+            || shipTransform is null
+            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+            || shipStructure is null
+            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+        {
+            message = "Доставка отклонена: активный корабль не найден или не принадлежит игроку.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(command.StationEntityId, out Entity? station)
+            || station is null
+            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
+            || storage is null
+            || !station.TryGetComponent<TransformComponent>(out TransformComponent? stationTransform)
+            || stationTransform is null
+            || !sender.Runtime.Sectors.TryGetSector(station.Id, out SectorId stationSector)
+            || stationSector != shipSector)
+        {
+            message = "Станция не найдена в текущем секторе или не поддерживает приём ресурсов.";
+            return false;
+        }
+
+        if (!IsFinite(shipTransform.Position)
+            || !IsFinite(stationTransform.Position)
+            || Vector3.DistanceSquared(shipTransform.Position, stationTransform.Position) > dockingRange * dockingRange)
+        {
+            message = $"Станция вне дальности доставки ({dockingRange:0} м).";
+            return false;
+        }
+
+        if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo)
+            || cargo is null
+            || cargo.UsedCapacity <= 0)
+        {
+            message = "Доставка невозможна: грузовой отсек пуст.";
+            return false;
+        }
+
+        int delivered = 0;
+        foreach (KeyValuePair<string, int> resource in cargo.Resources.ToArray())
+        {
+            int accepted = storage.AddResource(resource.Key, resource.Value);
+            if (accepted <= 0)
+                continue;
+
+            int removed = cargo.RemoveResource(resource.Key, accepted);
+            if (removed != accepted)
+                throw new InvalidOperationException("Содержимое трюма изменилось во время атомарной доставки ресурсов.");
+
+            delivered = checked(delivered + accepted);
+        }
+
+        if (delivered <= 0)
+        {
+            message = $"Хранилище станции заполнено ({storage.UsedCapacity}/{storage.Capacity}); ресурсы остались в трюме.";
+            return false;
+        }
+
+        stationEntityId = station.Id;
+        message = $"Доставлено {delivered} ед. ресурсов на станцию. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}. " +
+            $"Хранилище: {storage.UsedCapacity}/{storage.Capacity}.";
+        return true;
     }
 
     private void BroadcastSectorChat(ClientConnection sender, ClientChatMessage command)
@@ -3656,6 +3795,7 @@ public sealed class TcpGameServer(
             {
                 if (connection.Entities.TryGet(entityId, out Entity? entity)
                     && entity is not null
+                    && IsVisibleToConnection(connection, entity)
                     && TryCreateEntityState(entity, out EntityTransformState state))
                 {
                     states.Add(state);
@@ -3705,6 +3845,28 @@ public sealed class TcpGameServer(
         return new ServerMessage(NetworkMessageTypes.ShipCargoSnapshot, Cargo: state);
     }
 
+    private static ServerMessage? CreateStationStorageSnapshot(
+        EntityManager entities,
+        long stationEntityId)
+    {
+        if (!entities.TryGet(stationEntityId, out Entity? station)
+            || station is null
+            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
+            || storage is null)
+        {
+            return null;
+        }
+
+        var state = new StationStorageState(
+            station.Id,
+            storage.Capacity,
+            storage.Resources
+                .Select(resource => new CargoResourceState(resource.Key, resource.Value))
+                .ToArray());
+        return new ServerMessage(NetworkMessageTypes.StationStorageSnapshot, StationStorage: state);
+    }
+
     private ServerMessage? CreateEntityDelta(
         ClientConnection connection,
         SectorManager sectors)
@@ -3721,6 +3883,7 @@ public sealed class TcpGameServer(
             {
                 if (!connection.Entities.TryGet(entityId, out Entity? entity)
                     || entity is null
+                    || !IsVisibleToConnection(connection, entity)
                     || !TryCreateEntityState(entity, out EntityTransformState state))
                 {
                     continue;
@@ -4392,6 +4555,10 @@ public sealed class TcpGameServer(
         throw new InvalidOperationException(
             "В домашнем секторе нет свободного места для корабля. Освободите парковочную точку и повторите вход.");
     }
+
+    private static bool IsVisibleToConnection(ClientConnection connection, Entity entity) =>
+        !(connection.IsBuilderMode
+            && string.Equals(entity.PrototypeId, "station_mining_outpost", StringComparison.Ordinal));
 
     private static bool IsOwnedBy(Entity entity, Guid playerId) =>
         entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
