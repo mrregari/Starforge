@@ -8,12 +8,13 @@ namespace Starforge.Server.World;
 /// <summary>Создаёт одну публичную добывающую станцию в каждом секторе.</summary>
 public static class MiningOutpostService
 {
-    public static bool EnsureInitialized(SectorRuntime runtime)
+    public static bool EnsureInitialized(SectorRuntime runtime, bool allowHomeSector = false)
     {
         ArgumentNullException.ThrowIfNull(runtime);
 
-        // Домашний сектор остаётся чистой тестовой площадкой; outposts появляются в игровых секторах добычи.
-        if (runtime.Id == GalaxyRegistry.HomeSectorId)
+        // SectorRuntimeManager сохраняет домашний сектор тестовой площадкой по умолчанию.
+        // Dedicated/gameplay-сервер явно включает точку доставки для первой альфы.
+        if (runtime.Id == GalaxyRegistry.HomeSectorId && !allowHomeSector)
             return false;
 
         if (runtime.Entities.All.Any(entity =>
@@ -26,7 +27,9 @@ public static class MiningOutpostService
         station.Name = "Mining Outpost";
 
         TransformComponent transform = station.GetComponent<TransformComponent>();
-        transform.Position = Vector3.Zero;
+        transform.Position = runtime.Id == GalaxyRegistry.HomeSectorId
+            ? new Vector3(0f, 2f, -16f)
+            : Vector3.Zero;
         transform.Scale = new Vector3(8f, 4f, 8f);
 
         station.SetComponent(new SectorComponent(runtime.Id));
