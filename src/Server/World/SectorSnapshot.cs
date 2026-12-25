@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
 using Engine.Entities;
 using Engine.Parameters;
 using Engine.Prototypes;
@@ -36,7 +39,8 @@ public sealed record SectorEntitySnapshot(
     Guid? OwnerPlayerId = null,
     AsteroidSnapshot? Asteroid = null,
     CargoSnapshot? Cargo = null,
-    StationStorageSnapshot? StationStorage = null);
+    StationStorageSnapshot? StationStorage = null,
+    Guid? PersistentEntityId = null);
 
 public sealed record AsteroidSnapshot(string ResourceId, int MaximumReserve, int RemainingReserve);
 public sealed record CargoResourceSnapshot(string ResourceId, int Amount);
@@ -103,7 +107,8 @@ public static class SectorSnapshotService
     public const int NinthVersion = 9;
     public const int TenthVersion = 10;
     public const int EleventhVersion = 11;
-    public const int CurrentVersion = EleventhVersion;
+    public const int TwelfthVersion = 12;
+    public const int CurrentVersion = TwelfthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -164,7 +169,8 @@ public static class SectorSnapshotService
                     and not DynamicColliderComponent
                     and not AsteroidComponent
                     and not ShipCargoComponent
-                    and not StationStorageComponent)
+                    and not StationStorageComponent
+                    and not PersistentEntityIdComponent)
                 {
                     throw new NotSupportedException(
                         $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
@@ -198,6 +204,14 @@ public static class SectorSnapshotService
             {
                 throw new InvalidDataException(
                     $"Entity {entity.Id} помечена сектором {sectorComponent.Id}, но находится в runtime {runtime.Id}.");
+            }
+
+            if (!entity.TryGetComponent(out PersistentEntityIdComponent? persistentEntityId)
+                || persistentEntityId is null
+                || persistentEntityId.Value == Guid.Empty)
+            {
+                throw new InvalidDataException(
+                    $"Entity {entity.Id} не имеет постоянного идентификатора; сначала зарегистрируйте её в SectorManager.");
             }
 
             ShipControlSnapshot? control = null;
@@ -262,7 +276,8 @@ public static class SectorSnapshotService
                 ownerPlayerId,
                 asteroid,
                 cargo,
-                stationStorage));
+                stationStorage,
+                persistentEntityId.Value));
         }
 
         var snapshot = new SectorSnapshot(
@@ -315,6 +330,10 @@ public static class SectorSnapshotService
                 entitySnapshot.PrototypeId,
                 entitySnapshot.Id,
                 entitySnapshot.Name);
+
+            Guid persistentId = entitySnapshot.PersistentEntityId
+                ?? CreateLegacyPersistentEntityId(snapshot.SectorId, entitySnapshot.Id, entitySnapshot.PrototypeId);
+            entity.SetComponent(new PersistentEntityIdComponent(persistentId));
 
             if (entitySnapshot.Transform is { } transform)
             {
@@ -398,9 +417,10 @@ public static class SectorSnapshotService
             && snapshot.Version != EighthVersion
             && snapshot.Version != NinthVersion
             && snapshot.Version != TenthVersion
-            && snapshot.Version != EleventhVersion)
+            && snapshot.Version != EleventhVersion
+            && snapshot.Version != TwelfthVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{EleventhVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{TwelfthVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -413,6 +433,7 @@ public static class SectorSnapshotService
             throw new InvalidDataException("Снимок не содержит времени сохранения или списка сущностей.");
 
         var ids = new HashSet<long>();
+        var persistentEntityIds = new HashSet<Guid>();
         var shipIds = new HashSet<Guid>();
         var shipOwners = new HashSet<Guid>();
         foreach (SectorEntitySnapshot entity in snapshot.Entities)
@@ -421,6 +442,18 @@ public static class SectorSnapshotService
                 throw new InvalidDataException("Снимок содержит пустой или повторяющийся EntityId.");
             if (string.IsNullOrWhiteSpace(entity.PrototypeId) || string.IsNullOrWhiteSpace(entity.Name))
                 throw new InvalidDataException($"Сущность {entity.Id} содержит пустой прототип или имя.");
+
+            if (snapshot.Version < TwelfthVersion && entity.PersistentEntityId is not null)
+                throw new InvalidDataException("Старая версия снимка не может содержать PersistentEntityId.");
+
+            if (snapshot.Version >= TwelfthVersion
+                && (entity.PersistentEntityId is not Guid persistentId
+                    || persistentId == Guid.Empty
+                    || !persistentEntityIds.Add(persistentId)))
+            {
+                throw new InvalidDataException(
+                    $"Снимок содержит пустой или повторяющийся PersistentEntityId (Entity {entity.Id}).");
+            }
 
             if (entity.Transform is not { } transform)
                 throw new InvalidDataException($"Сущность {entity.Id} не содержит обязательный Transform.");
@@ -552,6 +585,34 @@ public static class SectorSnapshotService
                 ValidateStructure(structure, entity.Id, snapshot.Version);
             }
         }
+    }
+
+    /// <summary>
+    /// Создаёт постоянный ID для старого snapshot, в котором ещё не было отдельной
+    /// идентичности world entity. Одинаковый legacy snapshot всегда мигрирует одинаково.
+    /// </summary>
+    private static Guid CreateLegacyPersistentEntityId(SectorId sectorId, long entityId, string prototypeId)
+    {
+        byte[] prototypeBytes = Encoding.UTF8.GetBytes(prototypeId);
+        byte[] payload = new byte[16 + sizeof(long) + sizeof(int) + prototypeBytes.Length];
+        sectorId.Value.TryWriteBytes(payload);
+        BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(16, sizeof(long)), entityId);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(16 + sizeof(long), sizeof(int)), prototypeBytes.Length);
+        prototypeBytes.CopyTo(payload.AsSpan(16 + sizeof(long) + sizeof(int)));
+
+        byte[] hash = SHA256.HashData(payload);
+        CryptographicOperations.ZeroMemory(payload);
+        CryptographicOperations.ZeroMemory(prototypeBytes);
+
+        // Mark this deterministic value as a custom UUID version 8 identifier.
+        hash[7] = (byte)((hash[7] & 0x0F) | 0x80);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        Guid result = new(hash.AsSpan(0, 16));
+        CryptographicOperations.ZeroMemory(hash);
+        if (result == Guid.Empty)
+            throw new InvalidDataException("Не удалось создать legacy PersistentEntityId.");
+
+        return result;
     }
 
     private static ShipStructureSnapshot CaptureStructure(BlockStructure structure)
