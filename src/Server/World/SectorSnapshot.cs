@@ -146,13 +146,11 @@ public static class SectorSnapshotService
             if (entity.HasComponent<DeveloperSpawnedEntityComponent>())
                 continue;
 
-            // Уничтоженный корабль игрока больше не является сохраняемой конструкцией:
-            // чертёж хранится отдельно в BuilderRoom, откуда владелец восстановит корпус.
-            if (entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownedShipOwner)
-                && ownedShipOwner is not null
-                && entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? ownedStructure)
-                && ownedStructure is not null
-                && ownedStructure.Structure.IsDestroyed)
+            // Уничтоженный корпус пока не имеет отдельного wreck lifecycle и не сохраняется.
+            // Чертёж принадлежащего игроку корабля хранится отдельно в BuilderRoom.
+            if (entity.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? destroyedShip)
+                && destroyedShip is not null
+                && destroyedShip.Structure.IsDestroyed)
             {
                 continue;
             }
