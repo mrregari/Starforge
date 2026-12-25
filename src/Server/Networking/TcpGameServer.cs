@@ -678,14 +678,18 @@ public sealed class TcpGameServer(
                     {
                         gameplayWorld = createSandbox();
                         gameplayRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
-                        scout = gameplayRuntime.Entities.Spawn("ship_scout");
-                        scout.SetComponent(new ShipStructureComponent(gameplayWorld));
-                        scout.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
-                        // Стартуем в свободной точке домашнего стенда и не выходим
-                        // за его границы при последовательных reconnect/новых профилях.
-                        scout.GetComponent<TransformComponent>().Position =
-                            FindAvailableHomeSpawnPosition(gameplayRuntime, clientId, scout.Id);
-                        gameplayRuntime.Sectors.Register(scout, GalaxyRegistry.HomeSectorId);
+                        scout = SectorEntityLifecycleService.Spawn(
+                            gameplayRuntime,
+                            "ship_scout",
+                            createdShip =>
+                            {
+                                createdShip.SetComponent(new ShipStructureComponent(gameplayWorld));
+                                createdShip.SetComponent(new ShipOwnershipComponent(Guid.NewGuid(), identity.PlayerId));
+                                // Стартуем в свободной точке домашнего стенда и не выходим
+                                // за его границы при последовательных reconnect/новых профилях.
+                                createdShip.GetComponent<TransformComponent>().Position =
+                                    FindAvailableHomeSpawnPosition(gameplayRuntime, clientId, createdShip.Id);
+                            });
                     }
 
                     if (_sectorRuntimes.PersistenceEnabled)
@@ -1793,7 +1797,7 @@ public sealed class TcpGameServer(
                 // После смерти SectorManager уже убрал сущность из interest set. Возвращаем
                 // её туда только после успешного (или отключённого) сохранения нового корпуса.
                 if (!sender.Runtime.Sectors.TryGetSector(ship.Id, out _))
-                    sender.Runtime.Sectors.Register(ship, sender.Runtime.Id);
+                    SectorEntityLifecycleService.RegisterExisting(sender.Runtime, ship);
 
                 if (ship.TryGetComponent<PhysicsComponent>(out PhysicsComponent? completedPublicationPhysics)
                     && completedPublicationPhysics is not null)
@@ -2286,33 +2290,28 @@ public sealed class TcpGameServer(
         }
 
         forward = Vector3.Normalize(forward);
-        Entity testShip = sender.Entities.Spawn("ship_scout");
-        try
-        {
-            testShip.Name = $"[DEV] Collision Test Ship {testShip.Id}";
-            var structure = StarterShipFactory.Create(content.Blocks);
-            testShip.SetComponent(new ShipStructureComponent(structure));
-            testShip.AddComponent(new DeveloperSpawnedEntityComponent());
+        Entity testShip = SectorEntityLifecycleService.Spawn(
+            sender.Runtime,
+            "ship_scout",
+            createdShip =>
+            {
+                createdShip.Name = $"[DEV] Collision Test Ship {createdShip.Id}";
+                var structure = StarterShipFactory.Create(content.Blocks);
+                createdShip.SetComponent(new ShipStructureComponent(structure));
+                createdShip.AddComponent(new DeveloperSpawnedEntityComponent());
 
-            TransformComponent transform = testShip.GetComponent<TransformComponent>();
-            transform.Position = sourceTransform.Position + forward * 30f;
-            transform.Rotation = rotation;
+                TransformComponent transform = createdShip.GetComponent<TransformComponent>();
+                transform.Position = sourceTransform.Position + forward * 30f;
+                transform.Rotation = rotation;
 
-            PhysicsComponent physics = testShip.GetComponent<PhysicsComponent>();
-            physics.SetMass(structure.Stats.TotalMass);
-            physics.LinearVelocity = -forward * 10f;
-            physics.AngularVelocity = Vector3.Zero;
+                PhysicsComponent physics = createdShip.GetComponent<PhysicsComponent>();
+                physics.SetMass(structure.Stats.TotalMass);
+                physics.LinearVelocity = -forward * 10f;
+                physics.AngularVelocity = Vector3.Zero;
 
-            ShipControlComponent control = testShip.GetComponent<ShipControlComponent>();
-            control.SetInput(ShipControlState.Neutral);
-
-            sender.Runtime.Sectors.Register(testShip, sender.Runtime.Id);
-        }
-        catch
-        {
-            sender.Entities.Remove(testShip.Id);
-            throw;
-        }
+                ShipControlComponent control = createdShip.GetComponent<ShipControlComponent>();
+                control.SetInput(ShipControlState.Neutral);
+            });
 
         message = $"Создан тестовый корабль #{testShip.Id}: он движется к вашему кораблю для проверки столкновений.";
         return true;
@@ -2367,28 +2366,23 @@ public sealed class TcpGameServer(
         }
 
         forward = Vector3.Normalize(forward);
-        Entity asteroid = sender.Entities.Spawn("asteroid_small");
-        asteroid.SetComponent(new AsteroidComponent());
-        try
-        {
-            asteroid.Name = $"[DEV] Collision Test Asteroid {asteroid.Id}";
-            asteroid.AddComponent(new DeveloperSpawnedEntityComponent());
+        Entity asteroid = SectorEntityLifecycleService.Spawn(
+            sender.Runtime,
+            "asteroid_small",
+            createdAsteroid =>
+            {
+                createdAsteroid.SetComponent(new AsteroidComponent());
+                createdAsteroid.Name = $"[DEV] Collision Test Asteroid {createdAsteroid.Id}";
+                createdAsteroid.AddComponent(new DeveloperSpawnedEntityComponent());
 
-            TransformComponent transform = asteroid.GetComponent<TransformComponent>();
-            transform.Position = sourceTransform.Position + forward * 22f;
-            transform.Rotation = rotation;
+                TransformComponent transform = createdAsteroid.GetComponent<TransformComponent>();
+                transform.Position = sourceTransform.Position + forward * 22f;
+                transform.Rotation = rotation;
 
-            PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
-            physics.LinearVelocity = -forward * 5f;
-            physics.AngularVelocity = Vector3.Zero;
-
-            sender.Runtime.Sectors.Register(asteroid, sender.Runtime.Id);
-        }
-        catch
-        {
-            sender.Entities.Remove(asteroid.Id);
-            throw;
-        }
+                PhysicsComponent physics = createdAsteroid.GetComponent<PhysicsComponent>();
+                physics.LinearVelocity = -forward * 5f;
+                physics.AngularVelocity = Vector3.Zero;
+            });
 
         message = $"Создан тестовый астероид #{asteroid.Id}: он движется к вашему кораблю для проверки динамической коллизии.";
         return true;
@@ -2412,9 +2406,7 @@ public sealed class TcpGameServer(
             .ToArray();
 
         foreach (long entityId in spawnedIds)
-            sender.Entities.Remove(entityId);
-
-        sender.Runtime.Sectors.Update(sender.Entities);
+            SectorEntityLifecycleService.Despawn(sender.Runtime, entityId);
         message = spawnedIds.Length == 0
             ? "Тестовая арена уже чиста: временных сущностей нет."
             : $"Удалено временных тестовых сущностей: {spawnedIds.Length}.";
@@ -2553,8 +2545,7 @@ public sealed class TcpGameServer(
 
         if (asteroid.RemainingReserve <= 0)
         {
-            sender.Entities.Remove(asteroidEntity.Id);
-            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
+            SectorEntityLifecycleService.Despawn(sender.Runtime, asteroidEntity.Id);
             message = "Астероид истощён и удалён.";
             return false;
         }
@@ -2580,8 +2571,7 @@ public sealed class TcpGameServer(
         bool depleted = asteroid.RemainingReserve == 0;
         if (depleted)
         {
-            sender.Entities.Remove(asteroidEntity.Id);
-            sender.Runtime.Sectors.RemoveEntity(asteroidEntity.Id);
+            SectorEntityLifecycleService.Despawn(sender.Runtime, asteroidEntity.Id);
         }
 
         string resourceName = asteroid.ResourceId switch
@@ -4697,16 +4687,14 @@ public sealed class TcpGameServer(
 
         foreach (OwnedShipLocation stale in staleDuplicates)
         {
-            stale.Runtime.Sectors.RemoveEntity(stale.Entity.Id);
-            stale.Runtime.Entities.Remove(stale.Entity.Id);
+            SectorEntityLifecycleService.Despawn(stale.Runtime, stale.Entity.Id);
             Console.WriteLine(
                 $"Удалена устаревшая копия корабля {stale.Entity.GetComponent<ShipOwnershipComponent>().ShipId} из сектора {stale.Runtime.Id}.");
         }
 
         foreach (OwnedShipLocation destroyed in destroyedOwnedShips)
         {
-            destroyed.Runtime.Sectors.RemoveEntity(destroyed.Entity.Id);
-            destroyed.Runtime.Entities.Remove(destroyed.Entity.Id);
+            SectorEntityLifecycleService.Despawn(destroyed.Runtime, destroyed.Entity.Id);
             Console.WriteLine(
                 $"Удалён уничтоженный корабль {destroyed.Entity.GetComponent<ShipOwnershipComponent>().ShipId}; " +
                 $"личный чертёж игрока {ownerPlayerId} сохранён отдельно в Builder.");
