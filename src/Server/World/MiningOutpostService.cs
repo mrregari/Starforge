@@ -23,17 +23,15 @@ public static class MiningOutpostService
             return false;
         }
 
-        Entity station = runtime.Entities.Spawn("station_mining_outpost");
-        station.Name = "Mining Outpost";
-
-        TransformComponent transform = station.GetComponent<TransformComponent>();
-        transform.Position = runtime.Id == GalaxyRegistry.HomeSectorId
-            ? new Vector3(0f, 2f, -16f)
-            : Vector3.Zero;
-        transform.Scale = new Vector3(8f, 4f, 8f);
-
-        station.SetComponent(new SectorComponent(runtime.Id));
-        runtime.Sectors.Register(station, runtime.Id);
+        SectorEntityLifecycleService.Spawn(runtime, "station_mining_outpost", station =>
+        {
+            station.Name = "Mining Outpost";
+            TransformComponent transform = station.GetComponent<TransformComponent>();
+            transform.Position = runtime.Id == GalaxyRegistry.HomeSectorId
+                ? new Vector3(0f, 2f, -16f)
+                : Vector3.Zero;
+            transform.Scale = new Vector3(8f, 4f, 8f);
+        });
         return true;
     }
 }
