@@ -2946,7 +2946,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecutePlace(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -2966,34 +2972,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialPlaceCommand(
-        BlockStructure world,
-        ClientSpatialBlockPlaceCommand command,
-        out string message)
-    {
-        message = "Некорректная команда размещения свободных блоков.";
-        if (!command.IsValid || command.Placements is null)
-            return false;
-
-        var placements = new SpatialBlockPlacement[command.Placements.Length];
-        for (int i = 0; i < command.Placements.Length; i++)
-        {
-            if (!command.Placements[i].TryToPlacement(world.Registry, out placements[i]))
-            {
-                message = "Размещение отклонено: тип блока, размеры или ориентация недопустимы.";
-                return false;
-            }
-        }
-
-        if (!world.TryPlaceSpatialBlocks(placements, out long[] instanceIds))
-        {
-            message = "Размещение отклонено: блоки пересекаются, не соединяются с ядром или превышают лимиты структуры.";
-            return false;
-        }
-
-        message = $"Размещено свободных блоков: {instanceIds.Length}.";
-        return true;
-    }
 
     private async Task ProcessSpatialResizeCommandAsync(
         ClientConnection sender,
@@ -3005,7 +2983,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteResize(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3025,27 +3009,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialResizeCommand(
-        BlockStructure world,
-        ClientSpatialBlockResizeCommand command,
-        out string message)
-    {
-        message = "Некорректная команда изменения размера свободного блока.";
-        if (!command.IsValid
-            || !BlockDimensions.TryCreate(
-                new Vector3(command.SizeX, command.SizeY, command.SizeZ),
-                out BlockDimensions dimensions))
-            return false;
-
-        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions, command.Face))
-        {
-            message = "Изменение размера отклонено: экземпляр не найден, грань недопустима, блок пересекает другие блоки или теряет связь с ядром.";
-            return false;
-        }
-
-        message = $"Размер свободного блока {command.InstanceId} изменён.";
-        return true;
-    }
 
     private async Task ProcessSpatialRemoveCommandAsync(
         ClientConnection sender,

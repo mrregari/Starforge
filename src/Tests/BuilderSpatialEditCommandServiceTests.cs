@@ -1,0 +1,155 @@
+using System.Numerics;
+using Engine.Prototypes;
+using Engine.Structures;
+using Engine.World;
+using GameShared.Networking;
+using GameShared.Systems;
+using Starforge.Server.World;
+using Xunit;
+
+namespace Starforge.Tests;
+
+public sealed class BuilderSpatialEditCommandServiceTests
+{
+    private static BlockRegistry CreateRegistry()
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+                  canResize: "false"
+            """);
+        prototypes.LoadYaml("""
+            id: hull
+            name: Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "2"
+                  maxHealth: "100"
+                  buildable: "true"
+                  canResize: "true"
+            """);
+
+        return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
+    }
+
+    private static BlockStructure CreateStructure() =>
+        new("builder-spatial-edit-test", 5, 5, 5, CreateRegistry());
+
+    private static ClientSpatialBlockPlaceCommand CreateValidPlaceCommand(BlockStructure world)
+    {
+        var geometry = new BlockInstanceGeometry(
+            world.CellToLocal(world.Core.X + 1, world.Core.Y, world.Core.Z),
+            BlockDimensions.Unit,
+            Quaternion.Identity);
+        var placement = new SpatialBlockPlacement(
+            world.Registry.Get("hull").Id,
+            geometry);
+        return new ClientSpatialBlockPlaceCommand(
+            NetworkMessageTypes.PlaceSpatialBlocks,
+            RequestId: 1,
+            Placements: [SpatialBlockPlacementData.From(placement)]);
+    }
+
+    private static SpatialBlock PlaceOneBlock(BlockStructure world)
+    {
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecutePlace(world, CreateValidPlaceCommand(world));
+        Assert.True(result.Accepted, result.Message);
+        return Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id);
+    }
+
+    [Fact]
+    public void ExecutePlace_ValidatesAndPlacesSupportedFreeformBlock()
+    {
+        BlockStructure world = CreateStructure();
+        ClientSpatialBlockPlaceCommand command = CreateValidPlaceCommand(world);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecutePlace(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Contains("Размещено свободных блоков: 1", result.Message, StringComparison.Ordinal);
+        SpatialBlock placed = Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id);
+        SpatialBlock core = Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("core").Id);
+        Assert.True(placed.Geometry.TouchesFace(core.Geometry));
+    }
+
+    [Fact]
+    public void ExecutePlace_RejectsInvalidRotationWithoutChangingWorld()
+    {
+        BlockStructure world = CreateStructure();
+        ClientSpatialBlockPlaceCommand valid = CreateValidPlaceCommand(world);
+        SpatialBlockPlacementData invalidPlacement = valid.Placements![0] with
+        {
+            RotationW = 0f
+        };
+        var command = valid with { Placements = [invalidPlacement] };
+        int before = world.EnumerateSpatialBlocks().Count();
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecutePlace(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Некорректная команда размещения свободных блоков.", result.Message);
+        Assert.Equal(before, world.EnumerateSpatialBlocks().Count());
+    }
+
+    [Fact]
+    public void ExecuteResize_ChangesDimensionsWhilePreservingSupportContact()
+    {
+        BlockStructure world = CreateStructure();
+        SpatialBlock placed = PlaceOneBlock(world);
+        var command = new ClientSpatialBlockResizeCommand(
+            NetworkMessageTypes.ResizeSpatialBlock,
+            RequestId: 2,
+            InstanceId: placed.InstanceId,
+            Face: SpatialBlockFace.PositiveX,
+            SizeX: 1.5f,
+            SizeY: 1f,
+            SizeZ: 1f);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteResize(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.True(world.TryGetSpatialBlock(placed.InstanceId, out SpatialBlock resized));
+        Assert.Equal(new Vector3(1.5f, 1f, 1f), resized.Geometry.Dimensions.Value);
+        SpatialBlock core = Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("core").Id);
+        Assert.True(resized.Geometry.TouchesFace(core.Geometry));
+    }
+
+    [Fact]
+    public void ExecuteResize_RejectsInvalidFaceWithoutChangingDimensions()
+    {
+        BlockStructure world = CreateStructure();
+        SpatialBlock placed = PlaceOneBlock(world);
+        var command = new ClientSpatialBlockResizeCommand(
+            NetworkMessageTypes.ResizeSpatialBlock,
+            RequestId: 3,
+            InstanceId: placed.InstanceId,
+            Face: (SpatialBlockFace)int.MaxValue,
+            SizeX: 1.5f,
+            SizeY: 1f,
+            SizeZ: 1f);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteResize(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Некорректная команда изменения размера свободного блока.", result.Message);
+        Assert.True(world.TryGetSpatialBlock(placed.InstanceId, out SpatialBlock unchanged));
+        Assert.Equal(Vector3.One, unchanged.Geometry.Dimensions.Value);
+    }
+}
