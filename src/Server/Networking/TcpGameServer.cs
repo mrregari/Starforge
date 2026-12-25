@@ -1831,15 +1831,12 @@ public sealed class TcpGameServer(
         bool accepted;
         string message;
         ServerMessage? cargoSnapshot;
-        ServerMessage? stationSnapshot;
+        long stationEntityId;
         lock (_simulationLock)
         {
             accepted = TryExecuteStationCargoTransfer(
-                sender, command, out message, out long stationEntityId);
+                sender, command, out message, out stationEntityId);
             cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
-            stationSnapshot = accepted
-                ? CreateStationStorageSnapshot(sender.Entities, stationEntityId)
-                : null;
         }
 
         if (accepted)
@@ -1855,8 +1852,8 @@ public sealed class TcpGameServer(
         // Оба сообщения содержат полное авторитетное состояние и не зависят от порядка дельт.
         if (cargoSnapshot is not null)
             await sender.SendAsync(cargoSnapshot, cancellationToken);
-        if (stationSnapshot is not null)
-            BroadcastStationStorageSnapshot(sender.Runtime, stationSnapshot);
+        if (accepted)
+            BroadcastStationStorageSnapshot(sender.Runtime, stationEntityId);
     }
 
     private bool TryExecuteStationCargoTransfer(
@@ -3881,24 +3878,27 @@ public sealed class TcpGameServer(
         }
     }
 
-    private void BroadcastStationStorageSnapshot(SectorRuntime runtime, ServerMessage snapshot)
+    private void BroadcastStationStorageSnapshot(SectorRuntime runtime, long stationEntityId)
     {
-        ClientConnection[] recipients;
+        // Снимок формируется из текущего состояния и ставится в очереди под той же блокировкой,
+        // что и мутации хранилища: параллельные доставки не могут разослать снимки в обратном порядке.
         lock (_simulationLock)
         {
-            recipients = _connectionSnapshot
-                .Where(connection => !connection.IsBuilderMode
-                    && ReferenceEquals(connection.Runtime, runtime))
-                .ToArray();
-        }
+            ServerMessage? snapshot = CreateStationStorageSnapshot(runtime.Entities, stationEntityId);
+            if (snapshot is null)
+                return;
 
-        foreach (ClientConnection recipient in recipients)
-        {
-            if (recipient.TryQueueSend(snapshot))
-                continue;
+            foreach (ClientConnection recipient in _connectionSnapshot)
+            {
+                if (recipient.IsBuilderMode || !ReferenceEquals(recipient.Runtime, runtime))
+                    continue;
 
-            Console.WriteLine($"Клиент отключён: очередь обновления хранилища станции переполнена ({recipient.PlayerId}).");
-            recipient.Dispose();
+                if (recipient.TryQueueSend(snapshot))
+                    continue;
+
+                Console.WriteLine($"Клиент отключён: очередь обновления хранилища станции переполнена ({recipient.PlayerId}).");
+                recipient.Dispose();
+            }
         }
     }
 
