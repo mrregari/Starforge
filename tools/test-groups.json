@@ -102,7 +102,8 @@
         "SpatialBlockMirrorBuilderTests",
         "BlockSelectionFilterTests",
         "BlockStructureReplacementTests",
-        "BlockStructureMirrorTests"
+        "BlockStructureMirrorTests",
+        "BuilderSpatialEditCommandServiceTests"
       ]
     },
     {
@@ -123,7 +124,8 @@
       "classes": [
         "BuilderRoomPersistenceTests",
         "ShipBlueprintServiceTests",
-        "ShipBlueprintFileStoreTests"
+        "ShipBlueprintFileStoreTests",
+        "BlueprintImportSessionStateTests"
       ]
     },
     {

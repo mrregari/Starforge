@@ -2290,7 +2290,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderBatchEditCommandResult result =
+                        BuilderBatchEditCommandService.Execute(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2320,16 +2326,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode
-                && command.IsValid
-                && command.LegacyCells is not null
-                && command.SpatialInstanceIds is not null)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
-                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds,
-                    command.ReplacementBlockId,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2363,14 +2365,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryMirrorBlocks(
-                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds!,
-                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
-                    command.PlaneOffset,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMirror(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2585,34 +2585,12 @@ public sealed class TcpGameServer(
         string message = "Смешанная вставка доступна только в строительном пространстве.";
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid
-                && command.LegacyEdits is not null
-                && command.SpatialPlacements is not null)
+            if (sender.IsBuilderMode)
             {
-                var spatialPlacements = new SpatialBlockPlacement[command.SpatialPlacements.Length];
-                bool validPlacements = true;
-                for (int i = 0; i < command.SpatialPlacements.Length; i++)
-                {
-                    if (command.SpatialPlacements[i].TryToPlacement(
-                        sender.BuilderWorld.Registry, out spatialPlacements[i]))
-                        continue;
-                    validPlacements = false;
-                    break;
-                }
-
-                if (validPlacements)
-                {
-                    var legacyPlacements = command.LegacyEdits
-                        .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-                        .ToArray();
-                    accepted = sender.BuilderWorld.TryPlaceMixedBlocks(
-                        legacyPlacements,
-                        spatialPlacements);
-                }
-
-                message = accepted
-                    ? $"Смешанно размещено блоков: {command.LegacyEdits.Length + command.SpatialPlacements.Length}."
-                    : "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.";
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMixedPlace(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
 
             if (accepted)
@@ -2761,18 +2739,14 @@ public sealed class TcpGameServer(
         BlockStructure candidate;
         try
         {
-            byte[] expectedHash = Convert.FromHexString(expectedSha256);
-            byte[] actualHash = SHA256.HashData(payload);
-            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
-            CryptographicOperations.ZeroMemory(actualHash);
-            if (!hashMatches)
-                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
-
-            document = ShipBlueprintService.Deserialize(payload);
-            candidate = await Task.Run(
-                () => ShipBlueprintService.Restore(document, content.Blocks),
+            BlueprintImportValidationResult validated = await Task.Run(
+                () => BlueprintImportValidationService.ValidateAndRestore(
+                    payload,
+                    expectedSha256,
+                    content.Blocks),
                 cancellationToken);
+            document = validated.Document;
+            candidate = validated.Structure;
         }
         catch (Exception exception) when (
             exception is InvalidDataException
@@ -2805,7 +2779,7 @@ public sealed class TcpGameServer(
                 rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
             else
             {
-                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                sender.SetBlueprintImportPreview(new BlueprintImportSessionState.PendingBlueprintImport(
                     token,
                     expectedRevision,
                     candidate,
@@ -2864,7 +2838,7 @@ public sealed class TcpGameServer(
             else if (!sender.TryGetBlueprintImportPreview(
                 command.Token,
                 command.ExpectedRevision,
-                out ClientConnection.PendingBlueprintImport? preview,
+                out BlueprintImportSessionState.PendingBlueprintImport? preview,
                 out message))
             {
                 // Expired or stale previews are invalidated by the session.
@@ -2946,7 +2920,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialPlaceCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecutePlace(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -2966,34 +2946,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialPlaceCommand(
-        BlockStructure world,
-        ClientSpatialBlockPlaceCommand command,
-        out string message)
-    {
-        message = "Некорректная команда размещения свободных блоков.";
-        if (!command.IsValid || command.Placements is null)
-            return false;
-
-        var placements = new SpatialBlockPlacement[command.Placements.Length];
-        for (int i = 0; i < command.Placements.Length; i++)
-        {
-            if (!command.Placements[i].TryToPlacement(world.Registry, out placements[i]))
-            {
-                message = "Размещение отклонено: тип блока, размеры или ориентация недопустимы.";
-                return false;
-            }
-        }
-
-        if (!world.TryPlaceSpatialBlocks(placements, out long[] instanceIds))
-        {
-            message = "Размещение отклонено: блоки пересекаются, не соединяются с ядром или превышают лимиты структуры.";
-            return false;
-        }
-
-        message = $"Размещено свободных блоков: {instanceIds.Length}.";
-        return true;
-    }
 
     private async Task ProcessSpatialResizeCommandAsync(
         ClientConnection sender,
@@ -3005,7 +2957,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialResizeCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteResize(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3025,27 +2983,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialResizeCommand(
-        BlockStructure world,
-        ClientSpatialBlockResizeCommand command,
-        out string message)
-    {
-        message = "Некорректная команда изменения размера свободного блока.";
-        if (!command.IsValid
-            || !BlockDimensions.TryCreate(
-                new Vector3(command.SizeX, command.SizeY, command.SizeZ),
-                out BlockDimensions dimensions))
-            return false;
-
-        if (!world.TryResizeSpatialBlock(command.InstanceId, dimensions, command.Face))
-        {
-            message = "Изменение размера отклонено: экземпляр не найден, грань недопустима, блок пересекает другие блоки или теряет связь с ядром.";
-            return false;
-        }
-
-        message = $"Размер свободного блока {command.InstanceId} изменён.";
-        return true;
-    }
 
     private async Task ProcessSpatialRemoveCommandAsync(
         ClientConnection sender,
@@ -3057,7 +2994,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteSpatialRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3077,25 +3020,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteSpatialRemoveCommand(
-        BlockStructure world,
-        ClientSpatialBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда удаления свободных блоков.";
-        if (!command.IsValid || command.InstanceIds is null)
-            return false;
-
-        int removed = world.RemoveSpatialBlocks(command.InstanceIds);
-        if (removed == 0)
-        {
-            message = "Удаление отклонено: экземпляры не существуют, выбрано ядро/legacy-блок или структура потеряет допустимое состояние.";
-            return false;
-        }
-
-        message = $"Удалено свободных блоков и отсоединённых частей: {removed}.";
-        return true;
-    }
 
     private async Task ProcessMixedRemoveCommandAsync(
         ClientConnection sender,
@@ -3107,8 +3031,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(
-                    () => TryExecuteMixedRemoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderSpatialEditCommandResult result =
+                        BuilderSpatialEditCommandService.ExecuteMixedRemove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
 
             if (accepted)
                 sender.Revision++;
@@ -3128,28 +3057,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteMixedRemoveCommand(
-        BlockStructure world,
-        ClientMixedBlockRemoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда смешанного удаления.";
-        if (!command.IsValid || command.LegacyCells is null || command.SpatialInstanceIds is null)
-            return false;
-
-        int requestedCount = command.LegacyCells.Length + command.SpatialInstanceIds.Length;
-        int removed = world.RemoveMixedBlocks(
-            command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-            command.SpatialInstanceIds);
-        if (removed < requestedCount)
-        {
-            message = "Удаление отклонено: выбранные экземпляры изменились или содержат ядро.";
-            return false;
-        }
-
-        message = $"Удалено блоков: {removed}, включая отсоединённые части.";
-        return true;
-    }
 
     private async Task ProcessSpatialTransformCommandAsync(
         ClientConnection sender,
@@ -3215,82 +3122,6 @@ public sealed class TcpGameServer(
         return accepted;
     }
 
-    private bool TryExecuteBatchCommand(
-        BlockStructure world,
-        ClientBlockBatchCommand command,
-        out string message)
-    {
-        message = "Неизвестный тип пакетной команды.";
-        if (!command.IsValid || command.Edits is null)
-        {
-            message = "Некорректная пакетная команда редактора.";
-            return false;
-        }
-
-        BlockEdit[] edits = command.Edits;
-        bool remove = edits[0].BlockId == 0;
-        var positions = new List<(int X, int Y, int Z)>(edits.Length);
-        var unique = new HashSet<(int X, int Y, int Z)>();
-
-        foreach (BlockEdit edit in edits)
-        {
-            var position = (edit.X, edit.Y, edit.Z);
-            if (!world.Grid.IsInside(edit.X, edit.Y, edit.Z) || !unique.Add(position))
-            {
-                message = "Пакет содержит координаты вне сетки или повторяющиеся ячейки.";
-                return false;
-            }
-
-            var current = world.Grid.GetBlock(edit.X, edit.Y, edit.Z);
-            if (remove)
-            {
-                if (current.IsAir || world.Registry.Find(current.Id)?.IsCore == true)
-                {
-                    message = "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.";
-                    return false;
-                }
-            }
-            else
-            {
-                var definition = world.Registry.Find(edit.BlockId);
-                if (!current.IsAir || definition is null || !definition.Buildable)
-                {
-                    message = "Вставка отклонена: ячейка занята или тип блока недоступен для стройки.";
-                    return false;
-                }
-            }
-
-            positions.Add(position);
-        }
-
-        if (remove)
-        {
-            int removed = world.RemoveBlocks(positions, notifyDestroyed: false);
-            if (removed != edits.Length)
-            {
-                message = "Удаление отклонено: состояние песочницы изменилось.";
-                return false;
-            }
-
-            BlockConnectivitySystem.DestroyDisconnected(world);
-            message = $"Удалено блоков: {removed}.";
-            return true;
-        }
-
-        BlockConnectivitySystem.DestroyDisconnected(world);
-        var placements = edits
-            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-            .ToArray();
-
-        if (!world.TryPlaceBlocks(placements))
-        {
-            message = "Вставка отклонена: группа должна помещаться в пустые ячейки и соединяться с ядром.";
-            return false;
-        }
-
-        message = $"Вставлено блоков: {placements.Length}.";
-        return true;
-    }
 
     private bool TryExecuteCommand(
         ClientConnection sender,
