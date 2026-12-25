@@ -272,4 +272,69 @@ public sealed class ShipBlueprintFileStoreTests
                 Directory.Delete(root, recursive: true);
         }
     }
+    [Fact]
+    public async Task ConcurrentSaveAsync_LeavesOneValidDocumentAndNoTemporaryFiles()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            Guid id = Guid.NewGuid();
+            await store.SaveAsync(id, CreateDocument("Initial"));
+
+            Task[] writers = Enumerable.Range(0, 24)
+                .Select(index => store.SaveAsync(id, CreateDocument($"Concurrent revision {index}")))
+                .ToArray();
+
+            await Task.WhenAll(writers);
+
+            ShipBlueprintDocument? loaded = await store.LoadAsync(id);
+            Assert.NotNull(loaded);
+            Assert.StartsWith("Concurrent revision ", loaded.Name, StringComparison.Ordinal);
+            Assert.Single(await store.ListAsync());
+            Assert.Empty(Directory.EnumerateFiles(root, "*.tmp-*", SearchOption.TopDirectoryOnly));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveNewAsync_RejectsLibraryAtMaximumFileCountWithoutCreatingTemporaryFile()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            Directory.CreateDirectory(root);
+            for (int index = 0; index < ShipBlueprintFileStore.MaximumFileCount; index++)
+            {
+                string path = Path.Combine(
+                    root,
+                    Guid.NewGuid().ToString("N") + ShipBlueprintFileStore.FileExtension);
+                await File.WriteAllBytesAsync(path, []);
+            }
+
+            var store = new ShipBlueprintFileStore(root);
+            InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => store.SaveNewAsync(CreateDocument("Must not be written")));
+
+            Assert.Contains(
+                $"максимальное количество чертежей: {ShipBlueprintFileStore.MaximumFileCount}",
+                exception.Message,
+                StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(
+                ShipBlueprintFileStore.MaximumFileCount,
+                Directory.EnumerateFiles(root, "*" + ShipBlueprintFileStore.FileExtension).Count());
+            Assert.Empty(Directory.EnumerateFiles(root, "*.tmp-*", SearchOption.TopDirectoryOnly));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+
 }
