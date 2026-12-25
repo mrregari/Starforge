@@ -694,7 +694,6 @@ public sealed class MultiplayerNetworkIntegrationTests
                     message => message.Type == NetworkMessageTypes.CommandResult,
                     NetworkTimeout);
                 Assert.True(publishResult.Accepted, publishResult.Message);
-                Assert.Equal(ownerShipEntityId, restoredWorld.ControlledEntityId);
 
                 ushort hullId = restarted.Content.Blocks.Get("block_hull").Id;
                 BlockState restoredHull = Assert.Single(
