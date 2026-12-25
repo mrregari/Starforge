@@ -368,9 +368,12 @@ public sealed class ShipBlueprintFileStore
     private void EnsureOutsideLibrary(string path)
     {
         string relative = Path.GetRelativePath(_rootDirectory, path);
-        if (relative == "." || relative == ".."
-            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            || Path.IsPathRooted(relative))
+        bool isInsideLibrary = !Path.IsPathRooted(relative)
+            && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+
+        if (isInsideLibrary)
         {
             throw new InvalidDataException("Экспорт должен находиться вне каталога внутренней библиотеки чертежей.");
         }
