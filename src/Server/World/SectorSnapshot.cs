@@ -198,12 +198,14 @@ public static class SectorSnapshotService
                     Vector3Snapshot.From(physicsComponent.AngularVelocity));
             }
 
-            if (entity.TryGetComponent(out SectorComponent? sectorComponent)
-                && sectorComponent is not null
-                && sectorComponent.Id != runtime.Id)
+            if (!entity.TryGetComponent(out SectorComponent? sectorComponent)
+                || sectorComponent is null
+                || sectorComponent.Id != runtime.Id
+                || !runtime.Sectors.TryGetSector(entity.Id, out SectorId trackedSector)
+                || trackedSector != runtime.Id)
             {
                 throw new InvalidDataException(
-                    $"Entity {entity.Id} помечена сектором {sectorComponent.Id}, но находится в runtime {runtime.Id}.");
+                    $"Entity {entity.Id} не зарегистрирована в SectorManager runtime {runtime.Id}.");
             }
 
             if (!entity.TryGetComponent(out PersistentEntityIdComponent? persistentEntityId)
