@@ -102,13 +102,15 @@
         "SpatialBlockMirrorBuilderTests",
         "BlockSelectionFilterTests",
         "BlockStructureReplacementTests",
-        "BlockStructureMirrorTests"
+        "BlockStructureMirrorTests",
+        "BuilderSpatialEditCommandServiceTests"
       ]
     },
     {
       "name": "Редактор строительства",
       "classes": [
-        "BuilderEditorTests"
+        "BuilderEditorTests",
+        "BuilderTransformCommandServiceTests"
       ]
     },
     {
@@ -122,7 +124,8 @@
       "classes": [
         "BuilderRoomPersistenceTests",
         "ShipBlueprintServiceTests",
-        "ShipBlueprintFileStoreTests"
+        "ShipBlueprintFileStoreTests",
+        "BlueprintImportSessionStateTests"
       ]
     },
     {
