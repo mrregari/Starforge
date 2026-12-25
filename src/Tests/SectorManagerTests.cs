@@ -88,6 +88,7 @@ public sealed class SectorManagerTests
         sectors.Update(entities);
 
         Assert.False(ship.TryGetComponent<SectorComponent>(out _));
+        Assert.False(ship.TryGetComponent<PersistentEntityIdComponent>(out _));
         Assert.False(sectors.TryGetSector(ship.Id, out _));
         Assert.Equal(0, sectors.TrackedEntityCount);
     }
