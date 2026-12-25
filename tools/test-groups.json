@@ -108,7 +108,8 @@
     {
       "name": "Редактор строительства",
       "classes": [
-        "BuilderEditorTests"
+        "BuilderEditorTests",
+        "BuilderTransformCommandServiceTests"
       ]
     },
     {
