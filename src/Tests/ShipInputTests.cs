@@ -109,6 +109,20 @@ public sealed class ShipInputTests
         Assert.False(input.IsRightMouseDown);
         Assert.Equal((6f, 3f), input.ConsumeLookDelta());
     }
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public void CursorModePolicy_UsesNormalCursorForBuilderOrAnyMouseUi(
+        bool isBuilderMode,
+        bool uiWantsMouse,
+        bool expectedNormalCursor)
+    {
+        Assert.Equal(
+            expectedNormalCursor,
+            CursorModePolicy.ShouldUseNormalCursor(isBuilderMode, uiWantsMouse));
+    }
+
     [Fact]
     public void InputState_PlayerAimCursorIgnoresSystemCursorWarp()
     {

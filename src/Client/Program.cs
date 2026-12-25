@@ -1066,7 +1066,9 @@ static unsafe void Run(string[] args)
         // to the viewport centre (FPS mouselook); raw relative motion is enabled below when supported.
         // Reuse uiWantsMouse so the login screen, open panels and ImGui widgets always retain
         // a normal pointer; gameplay captures it only when no UI needs mouse input.
-        var desiredCursorMode = scene.Mode == ClientGameMode.Builder || uiWantsMouse
+        var desiredCursorMode = CursorModePolicy.ShouldUseNormalCursor(
+            isBuilderMode: scene.Mode == ClientGameMode.Builder,
+            uiWantsMouse)
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
             : Glfw.Constants.GLFW_CURSOR_DISABLED;
 
