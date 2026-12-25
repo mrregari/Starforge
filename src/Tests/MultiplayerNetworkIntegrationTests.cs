@@ -259,6 +259,12 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         long outpostId = Assert.Single(
             outpostDelta.Entities!, entity => entity.PrototypeId == "station_mining_outpost").EntityId;
+        ServerMessage initialStorage = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                && message.StationStorage?.EntityId == outpostId,
+            NetworkTimeout);
+        Assert.True(initialStorage.StationStorage!.IsValid);
+        Assert.Empty(initialStorage.StationStorage.Resources);
 
         await peer.SendAsync(new ClientDeveloperCommand(
             NetworkMessageTypes.DeveloperCommand,
