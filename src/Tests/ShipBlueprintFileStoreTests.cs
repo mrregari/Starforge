@@ -369,6 +369,7 @@ public sealed class ShipBlueprintFileStoreTests
         string oversizedPath = Path.Combine(workspace, "oversized" + ShipBlueprintFileStore.FileExtension);
         try
         {
+            Directory.CreateDirectory(workspace);
             await File.WriteAllBytesAsync(
                 incompatiblePath,
                 ShipBlueprintService.Serialize(CreateDocument()) );
