@@ -299,6 +299,35 @@ public static class ShipBuilderUi
                     scene.MirrorSelectedBlocks();
             }
 
+            if (scene.HasClipboard)
+            {
+                ImGui.Separator();
+                ImGui.Text("CLIPBOARD MIRROR (BUFFER LOCAL)"u8);
+                if (ImGui.Button("NORMAL X##builder-clipboard-mirror-x"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.X);
+                if (ImGui.Button("NORMAL Y##builder-clipboard-mirror-y"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.Y);
+                if (ImGui.Button("NORMAL Z##builder-clipboard-mirror-z"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.Z);
+                Vector3 clipboardNormal = scene.ClipboardMirrorPlaneNormal;
+                float clipboardNormalX = clipboardNormal.X;
+                float clipboardNormalY = clipboardNormal.Y;
+                float clipboardNormalZ = clipboardNormal.Z;
+                bool clipboardNormalChanged = false;
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL X##builder-clipboard-normal-x"u8, ref clipboardNormalX);
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL Y##builder-clipboard-normal-y"u8, ref clipboardNormalY);
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL Z##builder-clipboard-normal-z"u8, ref clipboardNormalZ);
+                if (clipboardNormalChanged)
+                    scene.TrySetClipboardMirrorPlaneNormal(new Vector3(
+                        clipboardNormalX, clipboardNormalY, clipboardNormalZ));
+                float clipboardOffset = scene.ClipboardMirrorPlaneOffset;
+                if (ImGui.InputFloat("PLANE OFFSET (m)##builder-clipboard-mirror"u8, ref clipboardOffset))
+                    scene.TrySetClipboardMirrorPlaneOffset(clipboardOffset);
+                if (ImGui.Button("MIRROR CLIPBOARD ABOUT ROOT##builder-clipboard-mirror"u8))
+                    scene.MirrorClipboard();
+                ImGui.Text("Grid entries become spatial when reflection changes grid alignment, shape, or rotation."u8);
+            }
+
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
