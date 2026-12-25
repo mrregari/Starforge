@@ -582,6 +582,57 @@ public sealed class ShipBuilderScene
         _blueprintOperation = DeleteBlueprintAsync(id, clearSelection, clearPreview);
     }
 
+    /// <summary>Импортирует внешний portable blueprint в локальную библиотеку без изменения текущего корабля.</summary>
+    public void ImportBlueprintFromFile(string sourcePath)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Импорт доступен только в личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending || _blueprintPreviewPending || _blueprintImportCommittedRevision.HasValue)
+        {
+            _blueprintStatus = "Дождитесь завершения текущей операции с чертежом.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            _blueprintStatus = "Укажите полный путь к файлу .sfblueprint.";
+            return;
+        }
+
+        _blueprintStatus = "Импорт portable-чертежа...";
+        _blueprintOperation = ImportBlueprintAsync(sourcePath);
+    }
+
+    /// <summary>Экспортирует выбранную запись библиотеки во внешний .sfblueprint файл.</summary>
+    public void ExportBlueprintToFile(Guid id, string destinationPath)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Экспорт доступен только в личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending || _blueprintPreviewPending || _blueprintImportCommittedRevision.HasValue)
+        {
+            _blueprintStatus = "Дождитесь завершения текущей операции с чертежом.";
+            return;
+        }
+        if (!_blueprintEntries.Any(entry => entry.Id == id && entry.IsValid))
+        {
+            _blueprintStatus = "Выбранный чертёж недоступен для экспорта.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            _blueprintStatus = "Укажите полный путь для файла .sfblueprint.";
+            return;
+        }
+
+        _blueprintStatus = "Экспорт portable-чертежа...";
+        _blueprintOperation = ExportBlueprintAsync(id, destinationPath);
+    }
+
     /// <summary>
     /// Применяет просмотренную конструкцию только в автономной верфи.
     /// Сетевой импорт требует отдельной server-authoritative транзакции.
@@ -820,6 +871,25 @@ public sealed class ShipBuilderScene
             deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
     }
 
+    private async Task<BlueprintOperationResult> ImportBlueprintAsync(string sourcePath)
+    {
+        Guid importedId = await _blueprintStore.ImportAsync(sourcePath, _registry);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, importedId, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            $"Чертёж импортирован в библиотеку с новым ID {importedId:N}.");
+    }
+
+    private async Task<BlueprintOperationResult> ExportBlueprintAsync(Guid id, string destinationPath)
+    {
+        await _blueprintStore.ExportAsync(id, destinationPath);
+        return new BlueprintOperationResult(
+            null, id, ReplaceSelection: false,
+            null, null, ReplacePreview: false,
+            $"Чертёж экспортирован: {Path.GetFullPath(destinationPath)}");
+    }
+
     private void CompleteBlueprintOperationIfReady()
     {
         PollNetworkBlueprintUpload();
@@ -863,7 +933,9 @@ public sealed class ShipBuilderScene
                 or UnauthorizedAccessException
                 or InvalidDataException
                 or ArgumentException
-                or InvalidOperationException)
+                or InvalidOperationException
+                or NotSupportedException
+                or System.Security.SecurityException)
         {
             _blueprintPreviewPending = false;
             _blueprintStatus = $"Ошибка библиотеки чертежей: {exception.Message}";
