@@ -26,6 +26,12 @@ public sealed class SectorManager
         if (!sectorId.IsValid)
             throw new ArgumentException("Для регистрации требуется корректный SectorId.", nameof(sectorId));
 
+        if (!entity.TryGetComponent<PersistentEntityIdComponent>(out PersistentEntityIdComponent? persistentId)
+            || persistentId is null)
+        {
+            entity.SetComponent(new PersistentEntityIdComponent(Guid.NewGuid()));
+        }
+
         if (!entity.TryGetComponent<SectorComponent>(out SectorComponent? sector) || sector is null)
         {
             sector = new SectorComponent(sectorId);
