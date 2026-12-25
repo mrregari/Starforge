@@ -1148,8 +1148,7 @@ public sealed class TcpGameServer(
             if (pendingChallengeId != Guid.Empty)
                 _identities.CancelChallenge(pendingChallengeId);
 
-            BuilderRoomSnapshot? finalBuilderSnapshot = null;
-            SectorSnapshot? finalSectorSnapshot = null;
+            ClientDisconnectPersistenceSnapshots? finalDisconnectSnapshots = null;
             lock (_simulationLock)
             {
                 if (_clients.TryRemove(clientId, out _))
@@ -1157,45 +1156,16 @@ public sealed class TcpGameServer(
                 if (connection is not null)
                 {
                     ReleaseBlueprintUploadSlot(connection);
-                    if (_builderRoomStore is not null)
-                    {
-                        try
-                        {
-                            finalBuilderSnapshot = BuilderRoomSnapshotService.Capture(
-                                connection.PlayerId,
-                                content.Hash,
-                                connection.BuilderWorld);
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine($"Не удалось создать финальный снимок Builder игрока {connection.PlayerId}: {exception.Message}");
-                        }
-                    }
-
-                    // Отключение не уничтожает принадлежащий игроку корабль: он остаётся
-                    // в секторе как обычная игровая сущность и виден остальным игрокам.
-                    if (connection.Entities.TryGet(connection.ControlledEntityId, out Entity? ownedShip)
-                        && ownedShip is not null
-                        && IsOwnedBy(ownedShip, connection.PlayerId)
-                        && ownedShip.TryGetComponent<ShipControlComponent>(out ShipControlComponent? control)
-                        && control is not null)
-                    {
-                        control.SetInput(ShipControlState.Neutral);
-                    }
-
-                    if (_sectorRuntimes.PersistenceEnabled)
-                    {
-                        try
-                        {
-                            finalSectorSnapshot = SectorSnapshotService.Capture(connection.Runtime);
-                        }
-                        catch (Exception exception)
-                        {
-                            Console.WriteLine($"Не удалось создать финальный снимок сектора {connection.Runtime.Id}: {exception.Message}");
-                        }
-                    }
-
-                    _sectorRuntimes.DetachPlayer(connection.Runtime);
+                    finalDisconnectSnapshots =
+                        ClientDisconnectPersistenceService.CaptureUnderSimulationLock(
+                            connection.PlayerId,
+                            connection.ControlledEntityId,
+                            connection.BuilderWorld,
+                            content.Hash,
+                            connection.Runtime,
+                            _builderRoomStore,
+                            _sectorRuntimes,
+                            Console.WriteLine);
                     connection.Dispose();
                 }
                 else if (playerIdentityReserved)
@@ -1204,31 +1174,13 @@ public sealed class TcpGameServer(
                 }
             }
 
-            if (finalBuilderSnapshot is not null && _builderRoomStore is not null)
+            if (finalDisconnectSnapshots is not null)
             {
-                try
-                {
-                    await _builderRoomStore.SaveAsync(finalBuilderSnapshot, CancellationToken.None);
-                    Console.WriteLine($"Builder-комната игрока {finalBuilderSnapshot.PlayerId} сохранена при отключении.");
-                }
-                catch (Exception exception) when (
-                    exception is not OperationCanceledException || !serverToken.IsCancellationRequested)
-                {
-                    Console.WriteLine($"Ошибка финального сохранения Builder игрока {finalBuilderSnapshot.PlayerId}: {exception}");
-                }
-            }
-
-            if (finalSectorSnapshot is not null)
-            {
-                try
-                {
-                    await _sectorRuntimes.SaveSnapshotsAsync([finalSectorSnapshot], CancellationToken.None);
-                    Console.WriteLine($"Состояние сектора {finalSectorSnapshot.SectorId} с кораблём игрока {connection!.PlayerId} сохранено после отключения.");
-                }
-                catch (Exception exception)
-                {
-                    Console.WriteLine($"Ошибка сохранения корабля после отключения игрока {connection!.PlayerId}: {exception}");
-                }
+                await ClientDisconnectPersistenceService.PersistAsync(
+                    finalDisconnectSnapshots,
+                    _builderRoomStore,
+                    _sectorRuntimes,
+                    Console.WriteLine);
             }
 
             if (connection is not null)

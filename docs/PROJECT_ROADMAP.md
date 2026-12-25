@@ -437,7 +437,8 @@ Starforge — многопользовательская космическая 
 - [x] Проверить despawn → save → unload → reload для астероидов и отсутствие регенерации удалённой сущности — PR #212 (30/30 групп, 624/624 checks, все публикации прошли).
 - [x] Извлечь периодический sector snapshot autosave в `SectorAutosaveCoordinator`: capture и unload выполняются под simulation lock, дисковая запись — вне lock; runtime выгружается только после успешного save и повторной проверки неактивности — PR #216 (CI pending).
 - [x] Выделить reconciliation сохранённых кораблей владельца в `OwnedShipReconciliationService`: проверка ShipId/OwnerPlayerId/sector membership, выбор актуальной копии по `LastSavedAtUtc`, очистка устаревших дубликатов и уничтоженного собственного корпуса. Вызов остаётся под simulation lock — PR #217 (CI pending).
-- [ ] Продолжить декомпозицию lifecycle/snapshot orchestration в `TcpGameServer` для disconnect и sector transitions, затем переходить к replication и gameplay command routing. Не переписывать сервер целиком; сохранять границы lock ownership и проверять поведение после каждого извлечения.
+- [x] Выделить disconnect snapshot orchestration в `ClientDisconnectPersistenceService`: neutralize control, Builder/sector capture и detach под simulation lock; независимая запись обоих файлов вне lock; reconnect identity снимается только после завершения обеих попыток сохранения — PR #218 (CI pending).
+- [ ] Продолжить декомпозицию sector transitions и gameplay command routing в `TcpGameServer`, сохраняя границы lock ownership и проверяя поведение после каждого извлечения.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
