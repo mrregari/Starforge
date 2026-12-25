@@ -228,7 +228,8 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.SeventhVersion
                     && version != SectorSnapshotService.EighthVersion
                     && version != SectorSnapshotService.NinthVersion
-                    && version != SectorSnapshotService.CurrentVersion)
+                    && version != SectorSnapshotService.TenthVersion
+                    && version != SectorSnapshotService.EleventhVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
                 }
