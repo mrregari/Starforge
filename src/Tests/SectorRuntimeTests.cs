@@ -250,6 +250,16 @@ public sealed class SectorRuntimeTests
         Assert.False(home.Sectors.TryGetSector(disposableId, out _));
         Assert.False(SectorEntityLifecycleService.Despawn(home, disposableId));
 
+        Entity invalid = SectorEntityLifecycleService.Spawn(home, "asteroid_small");
+        long invalidId = invalid.Id;
+        Assert.True(invalid.RemoveComponent<TransformComponent>());
+        Assert.False(SectorEntityLifecycleService.TryTransfer(home, destination, invalidId));
+        Assert.True(home.Entities.TryGet(invalidId, out Entity? stillHome));
+        Assert.Same(invalid, stillHome);
+        Assert.True(home.Sectors.TryGetSector(invalidId, out SectorId invalidSector));
+        Assert.Equal(home.Id, invalidSector);
+        Assert.True(SectorEntityLifecycleService.Despawn(home, invalidId));
+
         Entity ship = home.Entities.Spawn("ship_scout");
         long shipId = ship.Id;
 
