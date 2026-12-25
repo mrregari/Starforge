@@ -135,7 +135,8 @@
     {
       "name": "Структура и разрушение блоков",
       "classes": [
-        "BlockStructureFractureTests"
+        "BlockStructureFractureTests",
+        "BlockStructureRepairTests"
       ]
     },
     {
