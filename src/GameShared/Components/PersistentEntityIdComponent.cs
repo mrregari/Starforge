@@ -6,6 +6,7 @@ namespace GameShared.Components;
 /// Постоянная идентичность мировой сущности. Не заменяет локальный ECS Entity.Id:
 /// значение сохраняется между рестартами и остаётся неизменным при переносе между секторами.
 /// </summary>
+[ComponentLifecycle(ComponentLifecyclePolicy.Persisted)]
 public sealed class PersistentEntityIdComponent : IComponent
 {
     public PersistentEntityIdComponent(Guid value)
