@@ -193,4 +193,98 @@ public sealed class BlueprintImportSessionStateTests
         Assert.True(previewState.Cancel(uploadRequestId: 0, token: preview.Token));
         Assert.Null(previewState.Preview);
     }
+    private sealed class ManualTimeProvider(DateTimeOffset initialUtcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = initialUtcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan duration) => _utcNow += duration;
+    }
+
+    [Fact]
+    public void TryExpire_ExpiresOnlyMatchingUploadAfterItsDeadline()
+    {
+        DateTimeOffset start = new(2026, 12, 25, 16, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var state = new BlueprintImportSessionState(clock);
+        ClientBlueprintImportBegin begin = CreateBegin(
+            totalBytes: 3,
+            chunkCount: 1,
+            requestId: 61);
+
+        Assert.True(state.TryBegin(begin, isBuilderMode: true, currentRevision: 4, out string error), error);
+        Assert.True(state.HasActiveUpload);
+        Assert.False(state.TryExpire(requestId: 60));
+
+        clock.Advance(TimeSpan.FromSeconds(44));
+        Assert.False(state.TryExpire(requestId: 61));
+        Assert.True(state.HasActiveUpload);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.True(state.TryExpire(requestId: 61));
+        Assert.False(state.HasActiveUpload);
+        Assert.False(state.TryExpire(requestId: 61));
+    }
+
+    [Fact]
+    public void TryBegin_ClearsExpiredPreviewAndAllowsNextUpload()
+    {
+        DateTimeOffset start = new(2026, 12, 25, 16, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var state = new BlueprintImportSessionState(clock);
+        var structure = new BlockStructure("expired-preview-test", 3, 3, 3, CreateRegistry());
+        var preview = new BlueprintImportSessionState.PendingBlueprintImport(
+            Guid.NewGuid(),
+            ExpectedRevision: 4,
+            structure,
+            "Expired preview",
+            BlockCount: 1,
+            Mass: 10f,
+            BoundsSize: Vector3.One,
+            start.AddSeconds(1));
+
+        state.SetPreview(preview, isBuilderMode: true);
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        ClientBlueprintImportBegin begin = CreateBegin(
+            totalBytes: 3,
+            chunkCount: 1,
+            requestId: 62);
+        Assert.True(state.TryBegin(begin, isBuilderMode: true, currentRevision: 4, out string error), error);
+        Assert.Null(state.Preview);
+        Assert.True(state.HasActiveUpload);
+    }
+
+    [Fact]
+    public void TryGetPreview_RejectsExpiredTokenAndClearsIt()
+    {
+        DateTimeOffset start = new(2026, 12, 25, 16, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var state = new BlueprintImportSessionState(clock);
+        var structure = new BlockStructure("expired-preview-lookup-test", 3, 3, 3, CreateRegistry());
+        var preview = new BlueprintImportSessionState.PendingBlueprintImport(
+            Guid.NewGuid(),
+            ExpectedRevision: 4,
+            structure,
+            "Expired preview",
+            BlockCount: 1,
+            Mass: 10f,
+            BoundsSize: Vector3.One,
+            start.AddSeconds(1));
+        state.SetPreview(preview, isBuilderMode: true);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.False(state.TryGetPreview(
+            preview.Token,
+            expectedRevision: 4,
+            isBuilderMode: true,
+            currentRevision: 4,
+            out BlueprintImportSessionState.PendingBlueprintImport? found,
+            out _));
+        Assert.Null(found);
+        Assert.Null(state.Preview);
+    }
+
+
 }
