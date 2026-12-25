@@ -270,6 +270,8 @@ public sealed class SectorRuntimeTests
         Assert.False(destination.Entities.TryGet(shipId, out _));
 
         SectorEntityLifecycleService.RegisterExisting(home, ship);
+        Guid persistentEntityId = ship.GetComponent<PersistentEntityIdComponent>().Value;
+        Assert.NotEqual(Guid.Empty, persistentEntityId);
         ship.GetComponent<TransformComponent>().Position = new Vector3(12f, -3f, 7f);
 
         Assert.True(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
@@ -280,6 +282,7 @@ public sealed class SectorRuntimeTests
         Assert.True(destination.Sectors.TryGetSector(shipId, out SectorId sector));
         Assert.Equal(destination.Id, sector);
         Assert.Equal(destination.Id, moved!.GetComponent<SectorComponent>().Id);
+        Assert.Equal(persistentEntityId, moved.GetComponent<PersistentEntityIdComponent>().Value);
         Assert.Equal(new Vector3(12f, -3f, 7f), moved.GetComponent<TransformComponent>().Position);
 
         Assert.False(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
