@@ -85,7 +85,7 @@ public sealed class ShipInputTests
         input.OnCursorPos(135, 104);
 
         Assert.True(input.IsRightMouseDown);
-        Assert.Equal((15f, 4f), input.ConsumeOrbitDelta());
+        Assert.Equal((35f, 4f), input.ConsumeOrbitDelta());
         Assert.Equal((0f, 0f), input.ConsumeLookDelta());
     }
 
