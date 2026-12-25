@@ -449,8 +449,8 @@ Starforge — многопользовательская космическая 
 - [x] Выделить `BlueprintImportValidationService`: checksum SHA-256 с constant-time compare, deserialize/validate и восстановление candidate структуры. Upload limits, chunk sequencing, expiry, cancellation, preview tokens и commit/save rollback остаются в `TcpGameServer`/`ClientConnection` — PR #227 (CI: 30/30 групп, 671/671 проверка, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
 - [x] Вынести per-connection upload/chunk/preview state machine в `BlueprintImportSessionState`; `ClientConnection` остаётся фасадом сессии, global semaphore и сетевой транспорт не затронуты — PR #228 (CI: 30/30 групп, 676/676 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
 - [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI: 30/30 групп, 679/679 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
-- [x] Добавить проверки конкурирующих SaveAsync и отказа SaveNewAsync при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (CI pending).
-- [ ] Продолжить аудит portable blueprint file store cancellation и directory-level reparse-point handling, не меняя формат документа.
+- [x] Добавить проверки конкурентных `SaveAsync` и отказа `SaveNewAsync` при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (30/30 логических групп, 683/683 проверки, Build и Release publish успешны).
+- [x] Закрыть аудит `ShipBlueprintFileStore`: проверка root-каталога до/после создания и при чтении/удалении; отказ от directory symlink/reparse point без доступа к внешним файлам; pre-cancel операции завершаются до сериализации и файловых изменений. Regression-тесты прошли: 30/30 логических групп; .NET, demo-client Linux/Windows и Game/Server publish успешны — PR #234.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
@@ -608,15 +608,18 @@ Starforge — многопользовательская космическая 
 - Одновременная продольная и боковая тяга нормализуется, поэтому диагональное движение не получает дополнительную мощность.
 - Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v27 (PR #109 добавил allocator 6DOF и активные исполнительные модули). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
 
-**Реализовано в PR #43 (первый проход):**
+**Историческая реализация PR #43 (первый проход, заменена текущей схемой):**
 - `Mouse Steering` включён по умолчанию: движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос; W/S и A/D сохраняют тягу и боковое перемещение.
 - ПКМ временно передаёт мышь свободному обзору камеры; после отпускания камера мягко возвращается к курсу корабля, не перескакивая мгновенно.
 - Камера следует за поворотом корабля с экспоненциальным сглаживанием; чувствительность возврата настраивается через `FreeCamera.FollowResponsiveness`.
 - `Keyboard Steering` сохраняет J/L и стрелки для вращения, а мышь независимо управляет камерой.
 - F2 переключает схемы; режим остаётся клиентской настройкой, обе схемы отправляют один и тот же `ShipControlState`.
-- Захват курсора сверяется с фактическим состоянием GLFW; raw mouse motion включается, если платформа его поддерживает.
+- Текущая схема полёта: GLFW `CURSOR_DISABLED` прячет и фиксирует указатель в центре окна; raw mouse motion используется, если платформа его поддерживает.
+- Yaw/pitch камеры обновляются непосредственно от относительного mouse delta без FollowOrientation smoothing. Центральное перекрестие всегда совпадает с `Camera.Forward`; `ShipAimController` каждый кадр получает направление камеры, а корпус плавно доворачивается через PD-контур и серверную физику.
+- Позиция камеры продолжает плавно сопровождать корабль, а её screen-up — плавно следовать нормали корпуса; эти сглаживания не влияют на yaw/pitch и положение центрального прицела.
+- ПКМ не переключает камеру и остаётся зарезервированной под стрельбу. В верфи остаётся обычный системный курсор и орбитальное управление по ПКМ.
 
-**Следующая проверка:** ручная проверка движения мыши и мягкого возврата камеры после ПКМ в графическом клиенте, особенно под XWayland/Bazzite. Захват курсора в полёте остаётся включённым, чтобы указатель не уходил за окно.
+**Следующая проверка:** ручная проверка FPS-style mouselook, постоянного центрального перекрестия и плавного доворота корпуса в графическом клиенте, особенно под Wayland/Bazzite; отдельно проверить обычный курсор в меню входа, после перехода в верфь, при открытии UI и Developer Console.
 
 
 ---
