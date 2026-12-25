@@ -1,13 +1,13 @@
 # План разработки Starforge
 
 **Последняя сверка реализации:** 26 декабря 2026.
-**Последняя интеграция с master:** `115b7d07bd12af3197c89208982b7b306c79aabc` (25 декабря 2026). База уже содержит PR #200 (clipboard mirror), #205 (rename локальных чертежей) и #206 (portable `.sfblueprint` import/export в Builder UI). Корневая ветка #207 включает зависимую цепочку #208–#230 и #233–#234; перед публикацией в master выполняется итоговый CI.
+**Последняя проверенная версия master:** `441929b03497d3a7d7810d5c5fb87dcd506ca443` (26 декабря 2026). В master объединены PR #200, #205–#230 и #233–#234; ранее уже были слиты #182–#198 и #201–#204. Push CI на этой версии прошёл: .NET 30/30, Release 30/30, demo-client/Game/Server Linux/Windows. Ручные Vulkan/ImGui и многоклиентские smoke-тесты остаются обязательными.
 
 **Статус Builder:** PR #200, #205 и #206 слиты в master. Доступны зеркалирование clipboard до вставки, переименование локальных чертежей и импорт/экспорт portable `.sfblueprint` из интерфейса верфи. Пути к файлам вводятся вручную; native file picker пока не реализован. Ручная Vulkan/ImGui-проверка остаётся обязательной.
 
 **Чертежи:** PR #201–#206 слиты в master. Доступны portable JSON v1 на стабильных PrototypeId, локальная GUID-библиотека, Builder UI с cyan 3D preview, переименование и переносимый `.sfblueprint` import/export из верфи. Импорт добавляет запись с новым GUID; экспорт не перезаписывает существующий файл без явного согласия. Путь к файлу вводится вручную, системный file picker не добавлен. Формат v1 не сохраняет текущий урон/adaptive voxel trees/runtime-параметры/ownership и per-instance shape overrides; расширение формата — отдельная задача. Ручная Vulkan/двухклиентская проверка ещё не выполнена.
 
-**Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами. PR #207 добавляет persistent StationStorage и sector snapshot v11; #208 — Home Outpost, server-authoritative cargo transfer и репликацию хранилища; #209 — ремонт legacy/OBB-блоков за iron_ore; #210 — end-to-end test reload после штатного завершения старого TcpGameServer и запуска нового экземпляра; PR #213 повышает snapshot до v12 и добавляет persistent world entity ID (CI: 30/30 логических групп, 627/627 проверок; demo-client и все Game/Server Linux/Windows publish jobs прошли; GitHub Release пропущен, поскольку workflow запускается по тегу). PR #207–#212 прошли Build и 30 логических групп тестов; PR #212 — 624/624 проверок. Все Game/Server Release publish jobs Linux/Windows и обе demo-client публикации успешны. GitHub Release штатно пропущен (ветка не запускалась по тегу). PR #214–#220 завершили bootstrap-контент, компонентные lifecycle-контракты, persistence/reconnect/disconnect, durable commit sector transition и вынесли server-authoritative resource commands; CI и платформенные публикации для всех этих PR прошли. Отдельный OS-процесс/внешний dedicated host и ручной Vulkan smoke test пока не проверены. Переработка, другие ресурсы и respawn остаются вне минимального цикла.
+**Астероиды, добыча и станции:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, mining-модуль, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами. PR #207–#230 и #233–#234 слиты: persistent StationStorage и snapshot v11/v12, Home Outpost, server-authoritative cargo transfer, ремонт legacy/OBB-блоков за iron_ore, persistence resource loop после перезапуска, persistent world entity IDs, lifecycle spawn/despawn/transfer, component lifecycle policies, station content bootstrap, autosave/reconciliation/disconnect/sector-transition/resource-command services и выделенные Builder command services. Итоговый push CI на master прошёл (30/30 логических групп в обоих workflow и все Linux/Windows demo-client/Game/Server публикации). Отдельный OS-процесс/внешний dedicated host и ручные Vulkan/multiplayer smoke-тесты пока не подтверждены. Полную экономику, другие ресурсы и respawn не включать в минимальный цикл.
 
 **Решение по персонажам:** персонажей и экипаж пока не реализуем. Игрок — аккаунт/сетевая сессия; корабль управляется напрямую. Не добавлять персонажные сущности, компоненты, сетевые сообщения или обязательные зависимости.
 
@@ -23,7 +23,7 @@
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#198 и #201–#204 находятся в master; PR #200 и #205–#218 остаются открытыми draft-ветками. Цепочка ресурсного цикла и lifecycle: #207 → #208 → #209 → #210 → #211 → #212; дальнейшая основа мира и серверная декомпозиция: #213 → #214 → #215 → #216 → #217 → #218 → #219 → #220. Все CI для #213–#220 на текущих проверенных SHA прошли; ни один из этих PR не слит. Исторические статусы ниже уточняются этой актуализацией от 25.12.2026.
+Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#198, #200, #201–#230 и #233–#234 слиты в master. Ветвей Draft и открытых PR этой цепочки больше нет. Исторические статусы ниже уточняются актуализацией от 26.12.2026.
 
 ---
 
@@ -251,7 +251,7 @@ Starforge — многопользовательская космическая 
 
 **Правило:** личная строительная комната остаётся изолированной. Совместное редактирование опубликованных кораблей, если оно появится, будет отдельной серверной системой прав и репликации.
 
-**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, gridless spatial Builder, face-aligned placement, пять режимов snap, Match Support Size/Shape, per-instance convex shape, Move/Rotate/Size Gizmo, парное Mirror Placement новых блоков, фильтрованное выделение и атомарная массовая замена типа реализованы (PR #101–#102, #113, #194–#197). Portable/local/network blueprint workflows находятся в master (PR #201–#204). Зеркалирование выбранных групп по произвольной плоскости реализуется в PR #198. Следующие инструменты: clipboard mirror, rename/export blueprint и ручной Vulkan/двухклиентский smoke test; adaptive fracture отложен.
+**Статус master:** приватная верфь, публикация, legacy/OBB mixed tools, Undo/Redo, gridless spatial Builder, face-aligned placement, snap, Match Support Size/Shape, per-instance convex shape, Move/Rotate/Size Gizmo, paired Mirror Placement, filtered selection, bulk replacement и зеркалирование clipboard/выбранных групп реализованы (PR #101–#102, #113, #194–#200). Portable/local/network blueprint workflows, rename и `.sfblueprint` import/export находятся в master (PR #201–#206). Серверная валидация и Builder command services выделены в отдельные компоненты (PR #221–#230). Следующие проверки: ручной Vulkan/ImGui и двухклиентский smoke test; adaptive fracture и material/color editing отложены.
 
 ## Этап VI (отложен). Возможные персонажи и экипаж — открытое дизайнерское решение
 
@@ -665,11 +665,11 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 20. [x] Vulkan mesh rendering для convex shapes, единая геометрия local/remote и shape-aware place/paste/move/rotate previews — PR #101.
 21. [x] Первые buildable Wedge/CornerWedge/BeveledBox prototypes в Example-мод, с ContentLoader integration test — PR #102.
 22. [ ] Ручная Vulkan/ImGui UX-проверка всех инструментов для convex shapes.
-23. [x] Чертежи/шаблоны: portable JSON v1, безопасная локальная GUID-библиотека, Builder UI с cyan-preview и server-authoritative multiplayer import (PR #201–#204, protocol v35). Остались rename/export, выбор каталога, расширение metadata и ручная Vulkan/двухклиентская проверка.
+23. [x] Чертежи/шаблоны: portable JSON v1, безопасная локальная GUID-библиотека, Builder UI с cyan-preview, server-authoritative multiplayer import, rename и portable `.sfblueprint` import/export (PR #201–#206). Внешний файл выбирается через ввод полного пути; native picker, расширение metadata и ручная Vulkan/двухклиентская проверка остаются отдельными задачами.
 24. [x] Mirror Placement: атомарное парное размещение новых spatial-блоков, ship-local X/Y/Z и зеркальные Wedge/CornerWedge — PR #195 слит; ручная Vulkan-проверка остаётся.
 25. [x] Фильтрованное выделение по PrototypeId и фактической convex-форме для legacy/spatial блоков с additive selection и ограничением 256 — PR #196 слит; ручная Vulkan-проверка остаётся.
 26. [x] Атомарная массовая замена типа в смешанном legacy/spatial выделении с сохранением геометрии, ориентации, InstanceId, ShapeOverride и integrity ratio; Undo/Redo, серверная валидация и приватная репликация — PR #197 слит. Adaptive-voxel повреждённые блоки отклоняются до отдельной миграции.
-27. [ ] Зеркалирование выбранных mixed legacy/spatial-групп по произвольной ship-local плоскости, promotion legacy с тем же InstanceId, проверка convex-контактов, приватная серверная репликация и Undo/Redo — PR #198, ожидает CI/merge и ручную Vulkan-проверку.
+27. [x] Зеркалирование выбранных mixed legacy/spatial-групп по произвольной ship-local плоскости, promotion legacy с тем же InstanceId, проверка convex-контактов, приватная серверная репликация и Undo/Redo — PR #198 слит; ручная Vulkan-проверка остаётся.
 28. [ ] Shape-aware adaptive voxel subdivision/damage — отложенный поздний этап.
 
 **Оценка готовности строительного этапа (инженерная оценка по реализованным критериям, не процент готовности всей игры):**
@@ -679,7 +679,7 @@ PR #75–#106 завершили первый UI-проход верфи, OBB Mo
 | Первый UI-проход и базовые операции | 90% | Осталась ручная проверка Vulkan/ImGui UX на реальном клиенте |
 | OBB placement, resize, clipboard, Move/Rotate, Undo/Redo | 98% | Все операции включая mixed clipboard и общий Undo/Redo реализованы; остаётся ручная проверка Vulkan/ImGui UX |
 | Единый Transform Gizmo | 98% | PR #82/#84/#89 — общий gizmo для legacy, OBB и смешанных групп; PR #86/#87/#89/#93 — атомарные mixed Move/Rotate/Copy/Paste и ghost preview; CI 232/232. Не выполнен ручной Vulkan UX-тест |
-| Convex shapes и чертежи | 80% | Portable/local/network blueprint workflows реализованы (PR #201–#204); остаются ручной Vulkan UX-тест, rename/export, расширение metadata и поздний adaptive fracture |
+| Convex shapes и чертежи | 90% | Clipboard/group mirror, rename и portable/local/network blueprint workflows реализованы (PR #198–#206); остаются ручной Vulkan UX-тест, native file picker, расширение metadata и поздний adaptive fracture |
 
 **Детализация выполнения единого Transform (инженерная оценка):**
 
