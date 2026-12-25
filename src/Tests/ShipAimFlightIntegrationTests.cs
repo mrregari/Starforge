@@ -1,3 +1,4 @@
+using Engine.Camera;
 using Starforge.Client;
 using System.Numerics;
 using Engine.Entities;
@@ -24,20 +25,27 @@ public sealed class ShipAimFlightIntegrationTests
         PhysicsComponent physics = ship.GetComponent<PhysicsComponent>();
         var aimController = new ShipAimController();
         aimController.Reset(transform.Rotation);
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(transform.Position + Vector3.UnitY * 2.5f, 27f);
         var systems = content.CreateSystemRunner();
+
+        // Mouse movement rotates the camera immediately. Its forward vector becomes the
+        // persistent aim target; the ship must then turn toward it through real actuators.
+        camera.Rotate(100f, -40f);
+        Vector3 cameraDirection = camera.Forward;
+        aimController.SetTargetDirection(cameraDirection);
+        Vector3 initialShipForward = Vector3.Normalize(
+            Vector3.Transform(-Vector3.UnitZ, transform.Rotation));
+        Assert.True(Vector3.Dot(initialShipForward, cameraDirection) < 0.99f);
 
         const float deltaSeconds = 1f / 60f;
         const int simulationTicks = 600;
         for (int tick = 0; tick < simulationTicks; tick++)
         {
-            // Один mouse-look импульс задаёт новый курс; после него игрок ничего
-            // не нажимает, а контроллер должен самостоятельно довести корабль до цели.
-            float mouseDeltaX = tick == 0 ? 100f : 0f;
-            float mouseDeltaY = tick == 0 ? -40f : 0f;
             (float pitch, float yaw) = aimController.Update(
                 transform.Rotation,
-                mouseDeltaX,
-                mouseDeltaY,
+                mouseDeltaX: 0f,
+                mouseDeltaY: 0f,
                 deltaSeconds);
 
             controls.SetInput(new ShipControlState(
@@ -48,6 +56,9 @@ public sealed class ShipAimFlightIntegrationTests
 
             systems.Update(entities, deltaSeconds);
         }
+
+        Assert.True(Vector3.Distance(cameraDirection, camera.Forward) < 1e-6f,
+            "The camera must stay fixed on the mouse-selected direction while the ship catches up.");
 
         Vector3 actualForward = Vector3.Normalize(
             Vector3.Transform(-Vector3.UnitZ, transform.Rotation));

@@ -192,7 +192,14 @@ public sealed class SectorRuntimeManager
                 : await _snapshotStore.LoadAsync(descriptor.Id, CancellationToken.None);
             if (snapshot is not null)
             {
-                SectorSnapshotService.Restore(snapshot, runtime, _content);
+                bool contentMigrated = SectorSnapshotService.Restore(snapshot, runtime, _content);
+                if (contentMigrated)
+                {
+                    Console.WriteLine(
+                        $"Сектор {runtime.Id} восстановлен после обновления контента. " +
+                        $"Сохранённый SHA-256: {snapshot.ContentHash}; текущий: {_content.Hash}. " +
+                        "Прототипы и геометрия проверены; следующее автосохранение запишет актуальный hash.");
+                }
                 runtime.LastSavedAtUtc = snapshot.SavedAtUtc;
 
                 // Snapshots v7+ mark that initial asteroid generation has been applied.
