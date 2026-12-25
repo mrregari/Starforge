@@ -824,6 +824,25 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.RepairShipAtStation)
+                {
+                    ClientStationShipRepairCommand? repair =
+                        JsonSerializer.Deserialize<ClientStationShipRepairCommand>(line, JsonOptions);
+                    if (repair is null || !repair.IsValid)
+                    {
+                        await connection.SendAsync(new ServerMessage(
+                            NetworkMessageTypes.CommandResult,
+                            RequestId: repair?.RequestId ?? 0,
+                            Accepted: false,
+                            Message: "Запрос ремонта содержит некорректный идентификатор станции."),
+                            serverToken);
+                        continue;
+                    }
+
+                    await ProcessStationShipRepairAsync(connection, repair, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.ChatMessage)
                 {
                     ClientChatMessage? chat = JsonSerializer.Deserialize<ClientChatMessage>(line, JsonOptions);
@@ -1937,6 +1956,151 @@ public sealed class TcpGameServer(
         stationEntityId = station.Id;
         message = $"Доставлено {delivered} ед. ресурсов на станцию. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}. " +
             $"Хранилище: {storage.UsedCapacity}/{storage.Capacity}.";
+        return true;
+    }
+
+    private async Task ProcessStationShipRepairAsync(
+        ClientConnection sender,
+        ClientStationShipRepairCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted;
+        string message;
+        long stationEntityId;
+        long repairedShipId;
+        ScalarBlockRepairResult repairResult;
+        int oreCost;
+
+        lock (_simulationLock)
+        {
+            accepted = TryExecuteStationShipRepair(
+                sender,
+                command,
+                out message,
+                out stationEntityId,
+                out repairedShipId,
+                out repairResult,
+                out oreCost);
+
+            if (accepted)
+            {
+                sender.Revision++;
+                if (sender.TryQueueSend(CreateWorldDelta(sender)))
+                {
+                    // The owner receives the updated authoritative world state above.
+                }
+                else
+                {
+                    Console.WriteLine($"Не удалось передать владельцу обновление после ремонта корабля #{repairedShipId}.");
+                    sender.Dispose();
+                }
+
+                if (sender.Entities.TryGet(repairedShipId, out Entity? repairedShip)
+                    && repairedShip is not null)
+                {
+                    BroadcastDamagedShipSnapshot(sender.Runtime, repairedShip, sender);
+                }
+
+                // Re-entrant monitor lock keeps repair, cost deduction and station-state queueing ordered.
+                BroadcastStationStorageSnapshot(sender.Runtime, stationEntityId);
+            }
+        }
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            RequestId: command.RequestId,
+            Accepted: accepted,
+            Message: message,
+            Revision: sender.Revision), cancellationToken);
+    }
+
+    private bool TryExecuteStationShipRepair(
+        ClientConnection sender,
+        ClientStationShipRepairCommand command,
+        out string message,
+        out long stationEntityId,
+        out long repairedShipId,
+        out ScalarBlockRepairResult repairResult,
+        out int oreCost)
+    {
+        const float dockingRange = 24f;
+        const int HealthPerIronOre = 10;
+        stationEntityId = 0;
+        repairedShipId = 0;
+        repairResult = default;
+        oreCost = 0;
+
+        if (sender.IsBuilderMode)
+        {
+            message = "Ремонт отключён в приватной строительной комнате.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
+            || ship is null
+            || !IsOwnedBy(ship, sender.PlayerId)
+            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
+            || shipTransform is null
+            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+            || shipStructure is null
+            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
+        {
+            message = "Ремонт отклонён: активный корабль не найден или не принадлежит игроку.";
+            return false;
+        }
+
+        if (!sender.Entities.TryGet(command.StationEntityId, out Entity? station)
+            || station is null
+            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
+            || storage is null
+            || !station.TryGetComponent<TransformComponent>(out TransformComponent? stationTransform)
+            || stationTransform is null
+            || !sender.Runtime.Sectors.TryGetSector(station.Id, out SectorId stationSector)
+            || stationSector != shipSector)
+        {
+            message = "Станция не найдена в текущем секторе или не поддерживает ремонт.";
+            return false;
+        }
+
+        if (!IsFinite(shipTransform.Position)
+            || !IsFinite(stationTransform.Position)
+            || Vector3.DistanceSquared(shipTransform.Position, stationTransform.Position) > dockingRange * dockingRange)
+        {
+            message = $"Станция вне дальности ремонта ({dockingRange:0} м).";
+            return false;
+        }
+
+        if (!storage.Resources.TryGetValue(AsteroidComponent.DefaultResourceId, out int availableOre)
+            || availableOre <= 0)
+        {
+            message = "В хранилище станции нет iron_ore для ремонта.";
+            return false;
+        }
+
+        // Клиент не передаёт объём восстановления или стоимость. Одна единица руды
+        // позволяет восстановить до десяти единиц обычной прочности.
+        int healthBudget = (int)Math.Min(int.MaxValue, (long)availableOre * HealthPerIronOre);
+        repairResult = shipStructure.Structure.RepairScalarDamage(healthBudget);
+        if (repairResult.RestoredHealth <= 0)
+        {
+            message = repairResult.SkippedAdaptiveBlocks > 0
+                ? $"Обычные блоки не повреждены. Пропущено adaptive voxel-блоков: {repairResult.SkippedAdaptiveBlocks}; их ремонт пока не поддерживается."
+                : "Корабль уже исправен.";
+            return false;
+        }
+
+        oreCost = (int)(((long)repairResult.RestoredHealth + HealthPerIronOre - 1) / HealthPerIronOre);
+        int removedOre = storage.RemoveResource(AsteroidComponent.DefaultResourceId, oreCost);
+        if (removedOre != oreCost)
+            throw new InvalidOperationException("Содержимое станционного хранилища изменилось во время атомарного ремонта.");
+
+        stationEntityId = station.Id;
+        repairedShipId = ship.Id;
+        message = $"Ремонт завершён: восстановлено {repairResult.RestoredHealth} ед. прочности в {repairResult.RepairedBlocks} блоках. " +
+            $"Стоимость: {oreCost} iron_ore. Остаток хранилища: {storage.Resources.GetValueOrDefault(AsteroidComponent.DefaultResourceId)}/{storage.Capacity}.";
+        if (repairResult.SkippedAdaptiveBlocks > 0)
+            message += $" Adaptive voxel-блоков пропущено: {repairResult.SkippedAdaptiveBlocks}.";
         return true;
     }
 
