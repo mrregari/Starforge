@@ -3,6 +3,7 @@ using Engine.Entities;
 namespace GameShared.Components;
 
 /// <summary>Авторитетный ресурсный запас астероида.</summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Persisted)]
 public sealed class AsteroidComponent : IComponent
 {
     public const string DefaultResourceId = "iron_ore";

@@ -16,6 +16,7 @@ public static class AsteroidFieldService
     private const float MinimumRadius = 85f;
     private const float RadiusRange = 135f;
     private const float MinimumSeparation = 24f;
+    public const int MaximumPlacementAttemptsPerAsteroid = 64;
 
     public static int Initialize(SectorRuntime runtime)
     {
@@ -89,7 +90,7 @@ public static class AsteroidFieldService
 
     private static Vector3 FindPosition(ref DeterministicRandom random, IReadOnlyList<Vector3> existing)
     {
-        for (int attempt = 0; attempt < 64; attempt++)
+        for (int attempt = 0; attempt < MaximumPlacementAttemptsPerAsteroid; attempt++)
         {
             float z = random.NextFloat() * 2f - 1f;
             float angle = random.NextFloat() * MathF.Tau;
