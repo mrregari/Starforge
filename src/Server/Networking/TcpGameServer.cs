@@ -2739,18 +2739,14 @@ public sealed class TcpGameServer(
         BlockStructure candidate;
         try
         {
-            byte[] expectedHash = Convert.FromHexString(expectedSha256);
-            byte[] actualHash = SHA256.HashData(payload);
-            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
-            CryptographicOperations.ZeroMemory(actualHash);
-            if (!hashMatches)
-                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
-
-            document = ShipBlueprintService.Deserialize(payload);
-            candidate = await Task.Run(
-                () => ShipBlueprintService.Restore(document, content.Blocks),
+            BlueprintImportValidationResult validated = await Task.Run(
+                () => BlueprintImportValidationService.ValidateAndRestore(
+                    payload,
+                    expectedSha256,
+                    content.Blocks),
                 cancellationToken);
+            document = validated.Document;
+            candidate = validated.Structure;
         }
         catch (Exception exception) when (
             exception is InvalidDataException

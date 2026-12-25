@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Security.Cryptography;
 using Engine.Prototypes;
 using Engine.Structures;
 using Engine.World;
@@ -292,4 +293,63 @@ public sealed class ShipBlueprintServiceTests
                 ]
             }));
     }
+    [Fact]
+    public void BlueprintImportValidationService_VerifiesChecksumAndRestoresCandidate()
+    {
+        BlockStructure source = CreateStructure();
+        AddSampleBlocks(source);
+        ShipBlueprintDocument document = ShipBlueprintService.Capture(source, "Validated import");
+        byte[] payload = ShipBlueprintService.Serialize(document);
+        string checksum = Convert.ToHexString(SHA256.HashData(payload));
+        byte[] originalPayload = payload.ToArray();
+
+        BlueprintImportValidationResult result =
+            BlueprintImportValidationService.ValidateAndRestore(
+                payload,
+                checksum,
+                source.Registry);
+
+        Assert.Equal("Validated import", result.Document.Name);
+        Assert.Equal(3, result.Structure.Stats.BlockCount);
+        Assert.Equal(0, result.Structure.Stats.DisconnectedCount);
+        Assert.Equal(originalPayload, payload);
+    }
+
+    [Fact]
+    public void BlueprintImportValidationService_RejectsChecksumMismatchBeforeDeserialization()
+    {
+        BlockStructure source = CreateStructure();
+        AddSampleBlocks(source);
+        byte[] payload = ShipBlueprintService.Serialize(
+            ShipBlueprintService.Capture(source, "Checksum mismatch"));
+        string wrongChecksum = Convert.ToHexString(SHA256.HashData("different payload"u8));
+
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
+            BlueprintImportValidationService.ValidateAndRestore(
+                payload,
+                wrongChecksum,
+                source.Registry));
+
+        Assert.Equal("Контрольная сумма чертежа не совпала.", exception.Message);
+    }
+
+    [Fact]
+    public void BlueprintImportValidationService_RejectsMalformedChecksumEncoding()
+    {
+        BlockStructure source = CreateStructure();
+        byte[] payload = ShipBlueprintService.Serialize(
+            ShipBlueprintService.Capture(source, "Malformed checksum"));
+
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
+            BlueprintImportValidationService.ValidateAndRestore(
+                payload,
+                "not-a-sha256",
+                source.Registry));
+
+        Assert.Equal(
+            "Сохранённая контрольная сумма чертежа имеет некорректный формат.",
+            exception.Message);
+    }
+
+
 }
