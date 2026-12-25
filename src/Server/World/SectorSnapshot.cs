@@ -595,12 +595,18 @@ public static class SectorSnapshotService
     /// </summary>
     private static Guid CreateLegacyPersistentEntityId(SectorId sectorId, long entityId, string prototypeId)
     {
+        ReadOnlySpan<byte> domain = "Starforge.PersistentEntityId.v1"u8;
         byte[] prototypeBytes = Encoding.UTF8.GetBytes(prototypeId);
-        byte[] payload = new byte[16 + sizeof(long) + sizeof(int) + prototypeBytes.Length];
-        sectorId.Value.TryWriteBytes(payload);
-        BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(16, sizeof(long)), entityId);
-        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(16 + sizeof(long), sizeof(int)), prototypeBytes.Length);
-        prototypeBytes.CopyTo(payload.AsSpan(16 + sizeof(long) + sizeof(int)));
+        int sectorOffset = domain.Length;
+        int entityOffset = sectorOffset + 16;
+        int lengthOffset = entityOffset + sizeof(long);
+        int prototypeOffset = lengthOffset + sizeof(int);
+        byte[] payload = new byte[prototypeOffset + prototypeBytes.Length];
+        domain.CopyTo(payload);
+        sectorId.Value.TryWriteBytes(payload.AsSpan(sectorOffset, 16));
+        BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(entityOffset, sizeof(long)), entityId);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(lengthOffset, sizeof(int)), prototypeBytes.Length);
+        prototypeBytes.CopyTo(payload.AsSpan(prototypeOffset));
 
         byte[] hash = SHA256.HashData(payload);
         CryptographicOperations.ZeroMemory(payload);
