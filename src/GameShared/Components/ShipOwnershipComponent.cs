@@ -6,6 +6,7 @@ namespace GameShared.Components;
 /// Постоянная идентичность игрового корабля и подтверждённого владельца.
 /// В отличие от ECS EntityId, ShipId не меняется при переносе между секторами.
 /// </summary>
+[ComponentLifecycle(ComponentLifecyclePolicy.Persisted)]
 public sealed class ShipOwnershipComponent : IComponent
 {
     public ShipOwnershipComponent(Guid shipId, Guid ownerPlayerId)
