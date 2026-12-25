@@ -1314,8 +1314,11 @@ public sealed class TcpGameServer(
                         {
                             Console.WriteLine("Клиент отключён: очередь ECS-репликации переполнена.");
                             connection.Dispose();
+                            continue;
                         }
                     }
+
+                    QueueNewStationStorageSnapshots(connection);
                 }
                 catch (Exception exception)
                 {
@@ -1853,7 +1856,7 @@ public sealed class TcpGameServer(
         if (cargoSnapshot is not null)
             await sender.SendAsync(cargoSnapshot, cancellationToken);
         if (stationSnapshot is not null)
-            await sender.SendAsync(stationSnapshot, cancellationToken);
+            BroadcastStationStorageSnapshot(sender.Runtime, stationSnapshot);
     }
 
     private bool TryExecuteStationCargoTransfer(
@@ -3804,8 +3807,13 @@ public sealed class TcpGameServer(
         }
 
         connection.LastSentEntityStates.Clear();
+        connection.KnownStationStorageEntityIds.Clear();
         foreach (EntityTransformState state in states)
+        {
             connection.LastSentEntityStates.Add(state.EntityId, state);
+            if (string.Equals(state.PrototypeId, "station_mining_outpost", StringComparison.Ordinal))
+                connection.KnownStationStorageEntityIds.Add(state.EntityId);
+        }
 
         RemoteShipState[] remoteShips = CreateRemoteShipSnapshots(connection, sectors);
         connection.LastSentRemoteShipStates.Clear();
@@ -3843,6 +3851,57 @@ public sealed class TcpGameServer(
                 .Select(resource => new CargoResourceState(resource.Key, resource.Value))
                 .ToArray());
         return new ServerMessage(NetworkMessageTypes.ShipCargoSnapshot, Cargo: state);
+    }
+
+    private void QueueNewStationStorageSnapshots(ClientConnection connection)
+    {
+        if (connection.IsBuilderMode)
+            return;
+
+        foreach (EntityTransformState state in connection.LastSentEntityStates.Values)
+        {
+            if (!string.Equals(state.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
+                || !connection.KnownStationStorageEntityIds.Add(state.EntityId))
+            {
+                continue;
+            }
+
+            ServerMessage? snapshot = CreateStationStorageSnapshot(connection.Entities, state.EntityId);
+            if (snapshot is null)
+            {
+                connection.KnownStationStorageEntityIds.Remove(state.EntityId);
+                continue;
+            }
+
+            if (!connection.TryQueueSend(snapshot))
+            {
+                connection.KnownStationStorageEntityIds.Remove(state.EntityId);
+                Console.WriteLine($"Клиент отключён: очередь снимка хранилища станции #{state.EntityId} переполнена.");
+                connection.Dispose();
+                return;
+            }
+        }
+    }
+
+    private void BroadcastStationStorageSnapshot(SectorRuntime runtime, ServerMessage snapshot)
+    {
+        ClientConnection[] recipients;
+        lock (_simulationLock)
+        {
+            recipients = _connectionSnapshot
+                .Where(connection => !connection.IsBuilderMode
+                    && ReferenceEquals(connection.Runtime, runtime))
+                .ToArray();
+        }
+
+        foreach (ClientConnection recipient in recipients)
+        {
+            if (recipient.TryQueueSend(snapshot))
+                continue;
+
+            Console.WriteLine($"Клиент отключён: очередь обновления хранилища станции переполнена ({recipient.PlayerId}).");
+            recipient.Dispose();
+        }
     }
 
     private static ServerMessage? CreateStationStorageSnapshot(
@@ -3941,6 +4000,7 @@ public sealed class TcpGameServer(
         {
             connection.LastSentEntityStates.Remove(entityId);
             connection.LastSentRemoteShipStates.Remove(entityId);
+            connection.KnownStationStorageEntityIds.Remove(entityId);
         }
 
         RemoteShipState[] newlyAddedShips =
