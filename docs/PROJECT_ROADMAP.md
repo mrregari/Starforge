@@ -445,7 +445,8 @@ Starforge — многопользовательская космическая 
 - [x] Persistence сектора, autosave, безопасная загрузка/выгрузка runtime и sector snapshot v12 (включая station storage и persistent entity ID).
 - [x] Детерминированные asteroid fields и сохранение остатка ресурса.
 - [ ] Выделить серверный SectorContent/Spawn service с детерминированным seed, правилами Home Sector и безопасными лимитами количества объектов.
-- [x] Добавить проверку сохранения жизненного цикла динамического объекта с состоянием поверх prototype-конфигурации: астероид despawn-нут, snapshot сохранён, runtime выгружен и загружен вновь — PR #212. [ ] Расширить аналогичные сценарии на wreck/NPC.
+- [x] Добавить проверку сохранения жизненного цикла динамического объекта с состоянием поверх prototype-конфигурации: астероид despawn-нут, snapshot сохранён, runtime выгружен и загружен вновь — PR #212.
+- [ ] Расширить аналогичные сценарии на wreck/NPC.
 - [ ] Ввести базовый prototype станции как обычную world entity: transform, ownership/faction placeholder и серверные interaction points — без торговли и сложного UI.
 - [ ] Определить lifecycle wreck/salvage как отдельного типа world entity, не смешивая его с оторвавшимися группами блоков.
 
