@@ -77,4 +77,25 @@ public sealed class FollowCameraTests
         Assert.True(camera.Position.Y > 0f, $"Camera should be above the ship: {camera.Position}.");
         Assert.True(camera.Position.Z > 20f);
     }
+    [Fact]
+    public void Rotate_ChangesFlightViewDirectionImmediatelyWithoutFollowSmoothing()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        Vector3 initialForward = camera.Forward;
+
+        camera.Rotate(100f, -40f);
+
+        Assert.Equal(0.25f, camera.Yaw, 5);
+        Assert.Equal(0.1f, camera.Pitch, 5);
+        Assert.True(Vector3.Distance(initialForward, camera.Forward) > 0.1f);
+        Assert.Equal(
+            Vector3.Normalize(new Vector3(
+                MathF.Sin(0.25f) * MathF.Cos(0.1f),
+                MathF.Sin(0.1f),
+                -MathF.Cos(0.25f) * MathF.Cos(0.1f))),
+            camera.Forward);
+    }
+
+
 }
