@@ -40,6 +40,14 @@ public partial class BlockStructure
                 continue;
 
             int index = Index(x, y, z);
+            // Adaptive state хранит прочность в листьях дерева; базовый Block.Health
+            // может оставаться максимальным и не отражать потерю материала.
+            if (_adaptiveBlocks.ContainsKey(index))
+            {
+                skippedAdaptiveBlocks++;
+                continue;
+            }
+
             ushort maximumHealth = definition.GetMaximumHealth(BlockDimensions.Unit);
             long spatialInstanceId = _legacySpatialIdsByCell[index];
             if (spatialInstanceId > 0
@@ -52,12 +60,6 @@ public partial class BlockStructure
 
             if (block.Health >= maximumHealth)
                 continue;
-
-            if (_adaptiveBlocks.ContainsKey(index))
-            {
-                skippedAdaptiveBlocks++;
-                continue;
-            }
 
             int repair = Math.Min(maximumHealth - block.Health, remainingBudget);
             if (!Grid.SetBlock(x, y, z, block.WithHealth((ushort)(block.Health + repair))))
