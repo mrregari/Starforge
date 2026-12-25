@@ -157,21 +157,24 @@ public static class SectorSnapshotService
 
             foreach (IComponent component in entity.Components)
             {
+                ComponentStatePolicy policy = ComponentStatePolicyContract.GetRequiredPolicy(component.GetType());
+                if ((policy & ComponentStatePolicy.Persisted) == 0)
+                    continue;
+
+                // Persisted means the component must have an explicit, versioned codec below.
+                // Runtime-only and prototype-only components are reconstructed elsewhere.
                 if (component is not TransformComponent
                     and not PhysicsComponent
-                    and not SectorComponent
                     and not ShipControlComponent
-                    and not ShipBlockComponent
                     and not ShipStructureComponent
                     and not ShipOwnershipComponent
-                    and not DynamicColliderComponent
                     and not AsteroidComponent
                     and not ShipCargoComponent
                     and not StationStorageComponent
                     and not PersistentEntityIdComponent)
                 {
                     throw new NotSupportedException(
-                        $"Сохранение компонента {component.GetType().FullName} пока не реализовано (Entity {entity.Id}).");
+                        $"Для Persisted-компонента {component.GetType().FullName} ещё нет snapshot codec (Entity {entity.Id}).");
                 }
             }
 

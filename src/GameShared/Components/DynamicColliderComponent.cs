@@ -14,6 +14,7 @@ public readonly record struct DynamicColliderShape(
 /// Составная collision geometry динамического тела, которое не обязано быть кораблём.
 /// Масса, центр масс и инерция задаются относительно локального начала сущности.
 /// </summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState)]
 public sealed class DynamicColliderComponent : IComponent
 {
     private readonly DynamicColliderShape[] _colliders;

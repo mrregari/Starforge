@@ -36,6 +36,7 @@ public static class DeveloperAccessList
 /// Маркер временной сущности, созданной developer-командой. Такие сущности участвуют
 /// в симуляции и репликации, но не попадают в постоянные snapshots секторов.
 /// </summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState)]
 public sealed class DeveloperSpawnedEntityComponent : IComponent
 {
 }

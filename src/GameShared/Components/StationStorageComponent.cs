@@ -3,6 +3,7 @@ using Engine.Entities;
 namespace GameShared.Components;
 
 /// <summary>Авторитетное хранилище ресурсов стационарного объекта.</summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Replicated | Engine.Entities.ComponentStatePolicy.Persisted)]
 public sealed class StationStorageComponent : IComponent
 {
     public const int DefaultCapacity = 100_000;

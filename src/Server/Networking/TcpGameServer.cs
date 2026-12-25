@@ -3977,6 +3977,8 @@ public sealed class TcpGameServer(
             return null;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<ShipCargoComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         var state = new ShipCargoState(
             ship.Id,
             cargo.Capacity,
@@ -4053,6 +4055,8 @@ public sealed class TcpGameServer(
             return null;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<StationStorageComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         var state = new StationStorageState(
             station.Id,
             storage.Capacity,
@@ -4472,6 +4476,8 @@ public sealed class TcpGameServer(
             return null;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<ShipStructureComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         BlockStructure world = shipStructure.Structure;
         if (world.Stats.BlockCount <= 0 || world.Stats.BlockCount > MaxReplicatedShipBlockCount)
             return null;
@@ -4509,6 +4515,8 @@ public sealed class TcpGameServer(
             return false;
         }
 
+        Engine.Entities.ComponentStatePolicyContract.RequirePolicy<TransformComponent>(
+            Engine.Entities.ComponentStatePolicy.Replicated);
         state = new EntityTransformState(
             entity.Id,
             entity.PrototypeId,
