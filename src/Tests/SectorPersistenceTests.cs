@@ -606,7 +606,8 @@ public sealed class SectorPersistenceTests
         var duplicate = new SectorEntitySnapshot(
             1, "ship_scout", "Scout",
             new TransformSnapshot(default, new QuaternionSnapshot(0, 0, 0, 1), new Vector3Snapshot(1, 1, 1)),
-            null, null);
+            null, null,
+            PersistentEntityId: Guid.NewGuid());
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Validate(valid with { Entities = [duplicate, duplicate] }));
     }
