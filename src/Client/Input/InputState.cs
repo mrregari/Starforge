@@ -65,6 +65,7 @@ public sealed class InputState
     private bool _toggleMode;
     private bool _fire;
     private bool _mineAsteroid;
+    private bool _transferCargoToStation;
     private bool _toggleDebugArena;
     private bool _toggleDebugTelemetry;
     private bool _toggleDeveloperConsole;
@@ -86,6 +87,8 @@ public sealed class InputState
                 _fire = true;
             else if (key == GlfwKey.E)
                 _mineAsteroid = true;
+            else if (key == GlfwKey.G)
+                _transferCargoToStation = true;
             else if (key == GlfwKey.F2)
                 _toggleDeveloperConsole = true;
             else if (key == GlfwKey.F3)
@@ -368,6 +371,13 @@ public sealed class InputState
     {
         bool result = _mineAsteroid;
         _mineAsteroid = false;
+        return result;
+    }
+
+    public bool ConsumeTransferCargoToStation()
+    {
+        bool result = _transferCargoToStation;
+        _transferCargoToStation = false;
         return result;
     }
 
