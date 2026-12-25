@@ -39,6 +39,17 @@ public sealed class BuilderSpatialEditCommandServiceTests
                   canResize: "true"
             """);
 
+        prototypes.LoadYaml("""
+            id: reinforced_hull
+            name: Reinforced Hull
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "3"
+                  maxHealth: "200"
+                  buildable: "true"
+                  canResize: "true"
+            """);
         return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
 
@@ -362,6 +373,246 @@ public sealed class BuilderSpatialEditCommandServiceTests
         Assert.True(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
         Assert.DoesNotContain(world.EnumerateSpatialBlocks(), block =>
             block.Block.Id == world.Registry.Get("hull").Id);
+    }
+
+
+    [Fact]
+    public void ExecuteBatchEdit_PlacesConnectedLegacyBlockGroup()
+    {
+        BlockStructure world = CreateStructure();
+        var cell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        var command = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 40,
+            Edits: [new BlockEdit(cell.X, cell.Y, cell.Z, world.Registry.Get("hull").Id)]);
+
+        BuilderBatchEditCommandResult result =
+            BuilderBatchEditCommandService.Execute(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Equal("Вставлено блоков: 1.", result.Message);
+        Assert.Equal(world.Registry.Get("hull").Id, world.Grid.GetBlock(cell.X, cell.Y, cell.Z).Id);
+        Assert.True(world.IsConnected(cell.X, cell.Y, cell.Z));
+    }
+
+    [Fact]
+    public void ExecuteBatchEdit_RemovesLegacyBlockGroup()
+    {
+        BlockStructure world = CreateStructure();
+        var cell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(cell.X, cell.Y, cell.Z, "hull"));
+        var command = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 41,
+            Edits: [new BlockEdit(cell.X, cell.Y, cell.Z, BlockId: 0)]);
+
+        BuilderBatchEditCommandResult result =
+            BuilderBatchEditCommandService.Execute(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Equal("Удалено блоков: 1.", result.Message);
+        Assert.True(world.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir);
+        Assert.False(world.IsDestroyed);
+    }
+
+    [Fact]
+    public void ExecuteBatchEdit_RejectsDuplicateCoordinatesWithoutPartialPlacement()
+    {
+        BlockStructure world = CreateStructure();
+        var cell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        ushort hullId = world.Registry.Get("hull").Id;
+        var command = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 42,
+            Edits:
+            [
+                new BlockEdit(cell.X, cell.Y, cell.Z, hullId),
+                new BlockEdit(cell.X, cell.Y, cell.Z, hullId)
+            ]);
+
+        BuilderBatchEditCommandResult result =
+            BuilderBatchEditCommandService.Execute(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Пакет содержит координаты вне сетки или повторяющиеся ячейки.", result.Message);
+        Assert.True(world.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir);
+    }
+
+    [Fact]
+    public void ExecuteBatchEdit_RejectsMixedInsertAndRemoveWithoutChangingWorld()
+    {
+        BlockStructure world = CreateStructure();
+        var cell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        var command = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 43,
+            Edits:
+            [
+                new BlockEdit(cell.X, cell.Y, cell.Z, world.Registry.Get("hull").Id),
+                new BlockEdit(cell.X, cell.Y, cell.Z + 1, BlockId: 0)
+            ]);
+
+        BuilderBatchEditCommandResult result =
+            BuilderBatchEditCommandService.Execute(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Некорректная пакетная команда редактора.", result.Message);
+        Assert.True(world.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir);
+        Assert.True(world.Grid.GetBlock(cell.X, cell.Y, cell.Z + 1).IsAir);
+    }
+
+    [Fact]
+    public void ExecuteBatchEdit_RejectsRemovingCore()
+    {
+        BlockStructure world = CreateStructure();
+        var core = new BlockCell(world.Core.X, world.Core.Y, world.Core.Z);
+        var command = new ClientBlockBatchCommand(
+            NetworkMessageTypes.BatchEditBlocks,
+            RequestId: 44,
+            Edits: [new BlockEdit(core.X, core.Y, core.Z, BlockId: 0)]);
+
+        BuilderBatchEditCommandResult result =
+            BuilderBatchEditCommandService.Execute(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(
+            "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.",
+            result.Message);
+        Assert.False(world.Grid.GetBlock(core.X, core.Y, core.Z).IsAir);
+        Assert.False(world.IsDestroyed);
+    }
+
+
+    private static SpatialBlockPlacement MakePlacement(BlockStructure world, Vector3 center) =>
+        new(
+            world.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(center, BlockDimensions.Unit, Quaternion.Identity));
+
+    [Fact]
+    public void ExecuteReplaceBlockTypes_ReplacesMixedSelectionWithOneUndoTransaction()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Assert.True(world.TryPlaceSpatialBlocks(
+            [MakePlacement(world, Vector3.UnitY)],
+            out long[] spatialIds));
+        long spatialId = Assert.Single(spatialIds);
+        ushort replacementId = world.Registry.Get("reinforced_hull").Id;
+
+        var command = new ClientReplaceBlockTypesCommand(
+            NetworkMessageTypes.ReplaceBlockTypes,
+            RequestId: 50,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [spatialId],
+            ReplacementBlockId: replacementId);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Equal(replacementId, world.Grid.GetBlock(
+            legacyCell.X, legacyCell.Y, legacyCell.Z).Id);
+        Assert.True(world.TryGetSpatialBlock(spatialId, out SpatialBlock replaced));
+        Assert.Equal(replacementId, replaced.Block.Id);
+        Assert.True(world.UndoBuilderEdit());
+        Assert.Equal(world.Registry.Get("hull").Id, world.Grid.GetBlock(
+            legacyCell.X, legacyCell.Y, legacyCell.Z).Id);
+        Assert.True(world.TryGetSpatialBlock(spatialId, out SpatialBlock restored));
+        Assert.Equal(world.Registry.Get("hull").Id, restored.Block.Id);
+    }
+
+    [Fact]
+    public void ExecuteReplaceBlockTypes_RejectsUnknownReplacementWithoutMutation()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Block before = world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z);
+
+        var command = new ClientReplaceBlockTypesCommand(
+            NetworkMessageTypes.ReplaceBlockTypes,
+            RequestId: 51,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [],
+            ReplacementBlockId: ushort.MaxValue);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(before, world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z));
+        Assert.False(world.CanUndoBuilderEdit);
+    }
+
+    [Fact]
+    public void ExecuteMirror_ReflectsMixedLegacyAndSpatialSelectionAndCanUndo()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Assert.True(world.TryPlaceSpatialBlocks(
+            [
+                MakePlacement(world, Vector3.UnitY),
+                MakePlacement(world, new Vector3(1f, 1f, 0f))
+            ],
+            out long[] spatialIds));
+        long supportId = spatialIds[0];
+        long selectedId = spatialIds[1];
+
+        var command = new ClientBlockMirrorCommand(
+            NetworkMessageTypes.MirrorBlocks,
+            RequestId: 52,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [selectedId],
+            PlaneNormalX: 1f,
+            PlaneNormalY: 0f,
+            PlaneNormalZ: 0f,
+            PlaneOffset: 0f);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMirror(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.True(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(world.TryGetSpatialBlock(selectedId, out SpatialBlock mirrored));
+        Assert.Equal(new Vector3(-1f, 1f, 0f), mirrored.Geometry.Center);
+        Assert.True(world.TryGetSpatialBlock(supportId, out SpatialBlock support));
+        Assert.Equal(Vector3.UnitY, support.Geometry.Center);
+        Assert.Equal(0, world.Stats.DisconnectedCount);
+
+        Assert.True(world.UndoBuilderEdit());
+        Assert.False(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.True(world.TryGetSpatialBlock(selectedId, out SpatialBlock restored));
+        Assert.Equal(new Vector3(1f, 1f, 0f), restored.Geometry.Center);
+        Assert.Equal(0, world.Stats.DisconnectedCount);
+    }
+
+    [Fact]
+    public void ExecuteMirror_RejectsInvalidPlaneWithoutChangingSelection()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Assert.True(world.PlaceBlockAt(legacyCell.X, legacyCell.Y, legacyCell.Z, "hull"));
+        Block before = world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z);
+
+        var command = new ClientBlockMirrorCommand(
+            NetworkMessageTypes.MirrorBlocks,
+            RequestId: 53,
+            LegacyCells: [legacyCell],
+            SpatialInstanceIds: [],
+            PlaneNormalX: float.NaN,
+            PlaneNormalY: 0f,
+            PlaneNormalZ: 0f,
+            PlaneOffset: 0f);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMirror(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Запрос зеркалирования содержит некорректное выделение или плоскость.", result.Message);
+        Assert.Equal(before, world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z));
+        Assert.False(world.CanUndoBuilderEdit);
     }
 
 

@@ -2290,7 +2290,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteBatchCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderBatchEditCommandResult result =
+                        BuilderBatchEditCommandService.Execute(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2320,16 +2326,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode
-                && command.IsValid
-                && command.LegacyCells is not null
-                && command.SpatialInstanceIds is not null)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
-                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds,
-                    command.ReplacementBlockId,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2363,14 +2365,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryMirrorBlocks(
-                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds!,
-                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
-                    command.PlaneOffset,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMirror(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2739,18 +2739,14 @@ public sealed class TcpGameServer(
         BlockStructure candidate;
         try
         {
-            byte[] expectedHash = Convert.FromHexString(expectedSha256);
-            byte[] actualHash = SHA256.HashData(payload);
-            bool hashMatches = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
-            CryptographicOperations.ZeroMemory(expectedHash);
-            CryptographicOperations.ZeroMemory(actualHash);
-            if (!hashMatches)
-                throw new InvalidDataException("Контрольная сумма чертежа не совпала.");
-
-            document = ShipBlueprintService.Deserialize(payload);
-            candidate = await Task.Run(
-                () => ShipBlueprintService.Restore(document, content.Blocks),
+            BlueprintImportValidationResult validated = await Task.Run(
+                () => BlueprintImportValidationService.ValidateAndRestore(
+                    payload,
+                    expectedSha256,
+                    content.Blocks),
                 cancellationToken);
+            document = validated.Document;
+            candidate = validated.Structure;
         }
         catch (Exception exception) when (
             exception is InvalidDataException
@@ -2783,7 +2779,7 @@ public sealed class TcpGameServer(
                 rejection = "Верфь изменилась во время передачи. Обновите предпросмотр.";
             else
             {
-                sender.SetBlueprintImportPreview(new ClientConnection.PendingBlueprintImport(
+                sender.SetBlueprintImportPreview(new BlueprintImportSessionState.PendingBlueprintImport(
                     token,
                     expectedRevision,
                     candidate,
@@ -2842,7 +2838,7 @@ public sealed class TcpGameServer(
             else if (!sender.TryGetBlueprintImportPreview(
                 command.Token,
                 command.ExpectedRevision,
-                out ClientConnection.PendingBlueprintImport? preview,
+                out BlueprintImportSessionState.PendingBlueprintImport? preview,
                 out message))
             {
                 // Expired or stale previews are invalidated by the session.
@@ -3126,82 +3122,6 @@ public sealed class TcpGameServer(
         return accepted;
     }
 
-    private bool TryExecuteBatchCommand(
-        BlockStructure world,
-        ClientBlockBatchCommand command,
-        out string message)
-    {
-        message = "Неизвестный тип пакетной команды.";
-        if (!command.IsValid || command.Edits is null)
-        {
-            message = "Некорректная пакетная команда редактора.";
-            return false;
-        }
-
-        BlockEdit[] edits = command.Edits;
-        bool remove = edits[0].BlockId == 0;
-        var positions = new List<(int X, int Y, int Z)>(edits.Length);
-        var unique = new HashSet<(int X, int Y, int Z)>();
-
-        foreach (BlockEdit edit in edits)
-        {
-            var position = (edit.X, edit.Y, edit.Z);
-            if (!world.Grid.IsInside(edit.X, edit.Y, edit.Z) || !unique.Add(position))
-            {
-                message = "Пакет содержит координаты вне сетки или повторяющиеся ячейки.";
-                return false;
-            }
-
-            var current = world.Grid.GetBlock(edit.X, edit.Y, edit.Z);
-            if (remove)
-            {
-                if (current.IsAir || world.Registry.Find(current.Id)?.IsCore == true)
-                {
-                    message = "Удаление отклонено: одна из ячеек пуста или содержит ядро корабля.";
-                    return false;
-                }
-            }
-            else
-            {
-                var definition = world.Registry.Find(edit.BlockId);
-                if (!current.IsAir || definition is null || !definition.Buildable)
-                {
-                    message = "Вставка отклонена: ячейка занята или тип блока недоступен для стройки.";
-                    return false;
-                }
-            }
-
-            positions.Add(position);
-        }
-
-        if (remove)
-        {
-            int removed = world.RemoveBlocks(positions, notifyDestroyed: false);
-            if (removed != edits.Length)
-            {
-                message = "Удаление отклонено: состояние песочницы изменилось.";
-                return false;
-            }
-
-            BlockConnectivitySystem.DestroyDisconnected(world);
-            message = $"Удалено блоков: {removed}.";
-            return true;
-        }
-
-        BlockConnectivitySystem.DestroyDisconnected(world);
-        var placements = edits
-            .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-            .ToArray();
-
-        if (!world.TryPlaceBlocks(placements))
-        {
-            message = "Вставка отклонена: группа должна помещаться в пустые ячейки и соединяться с ядром.";
-            return false;
-        }
-
-        message = $"Вставлено блоков: {placements.Length}.";
-        return true;
-    }
 
     private bool TryExecuteCommand(
         ClientConnection sender,

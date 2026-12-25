@@ -443,8 +443,14 @@ Starforge — многопользовательская космическая 
 - [x] Вынести операции обычного и mixed перемещения/поворота legacy + OBB-блоков в `BuilderTransformCommandService`. `TcpGameServer` сохраняет Builder-mode gate, undo/save, revision и сетевые ответы; сервис получает только `BlockStructure` и DTO — PR #221 (CI: 30/30 групп, 648/648 проверок, demo-client и Game/Server Linux/Windows publish прошли; новые тесты включены в существующую группу «Редактор строительства»).
 - [x] Вынести обычное размещение freeform OBB-блоков и resize одного spatial instance в `BuilderSpatialEditCommandService`. `TcpGameServer` сохраняет Builder-mode gate, undo/save, revision и сетевые ответы; mixed legacy/OBB placement остаётся отдельной транзакцией — PR #222 (CI: 30/30 групп, 652/652 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
 - [x] Вынести удаление freeform OBB и смешанной группы legacy + OBB в `BuilderSpatialEditCommandService`. Сервис сохраняет атомарность проверки/удаления и очищает отсоединённые части; `TcpGameServer` оставляет Builder-mode, undo/save, revision и replication — PR #223 (CI: 30/30 групп, 656/656 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
-- [x] Вынести mixed placement legacy + OBB в `BuilderSpatialEditCommandService`; DTO validation делегируется сервису, общая транзакция и rollback остаются в `BlockStructure.TryPlaceMixedBlocks` — PR #224 (CI pending).
-- [ ] Продолжить извлечение batch builder edits и blueprint operations из `TcpGameServer`, не перенося сетевые ответы и revision в world services.
+- [x] Вынести mixed placement legacy + OBB в `BuilderSpatialEditCommandService`; DTO validation делегируется сервису, общая транзакция и rollback остаются в `BlockStructure.TryPlaceMixedBlocks` — PR #224 (CI: 30/30 групп, 659/659 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести массовую legacy grid вставку/удаление в `BuilderBatchEditCommandService`; `TcpGameServer` сохраняет undo transaction, Builder save, revision и сетевой ответ — PR #225 (CI: 30/30 групп, 664/664 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести replace-types и mirror-команды mixed legacy/OBB в `BuilderSpatialEditCommandService`. Сами `TryReplaceBlockTypes` и `TryMirrorBlocks` сохраняют внутренние undo transactions в Engine — PR #226 (CI: 30/30 групп, 668/668 проверок; demo-client и Game/Server Linux/Windows publish проходят после подтверждения полного CI).
+- [x] Выделить `BlueprintImportValidationService`: checksum SHA-256 с constant-time compare, deserialize/validate и восстановление candidate структуры. Upload limits, chunk sequencing, expiry, cancellation, preview tokens и commit/save rollback остаются в `TcpGameServer`/`ClientConnection` — PR #227 (CI: 30/30 групп, 671/671 проверка, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Вынести per-connection upload/chunk/preview state machine в `BlueprintImportSessionState`; `ClientConnection` остаётся фасадом сессии, global semaphore и сетевой транспорт не затронуты — PR #228 (CI: 30/30 групп, 676/676 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI: 30/30 групп, 679/679 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Добавить проверки конкурентных `SaveAsync` и отказа `SaveNewAsync` при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (30/30 логических групп, 683/683 проверки, Build и Release publish успешны).
+- [x] Закрыть аудит `ShipBlueprintFileStore`: проверка root-каталога до/после создания и при чтении/удалении; отказ от directory symlink/reparse point без доступа к внешним файлам; pre-cancel операции завершаются до сериализации и файловых изменений. Regression-тесты прошли: 30/30 логических групп; .NET, demo-client Linux/Windows и Game/Server publish успешны — PR #234.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
@@ -470,6 +476,7 @@ Starforge — многопользовательская космическая 
 - [x] Серверно-авторитетный ремонт корабля на Outpost: 1 iron_ore за 10 восстановленных HP, ограниченное восстановление legacy/OBB блоков, репликация корабля и остатка хранилища — PR #209 (CI passed).
 - [x] Unit/integration тесты ремонта, включая списание руды и отказ в приватной Builder — PR #209 (CI passed).
 - [x] End-to-end integration test: два игрока добывают/доставляют руду, ремонтируют корабль и отключаются; старый TcpGameServer выполняет финальный AES-GCM snapshot, новый экземпляр загружает те же файлы — PR #210 (in-process server-instance restart).
+- [x] Восстановление sector snapshot после изменения content hash: строгими остаются SectorId/coordinates/type/seed; новый content hash принимается только после предварительной проверки всех entity PrototypeId и block references. Отсутствующий прототип отклоняется до создания ECS-сущностей; следующий autosave записывает актуальный hash. Добавлены тесты совместимой миграции и отказа несовместимого прототипа.
 - [x] Проверка после reload: тот же PlayerId и EntityId корабля, восстановленная прочность hull и 49 iron_ore в станционном хранилище — PR #210 (30/30 групп, 621/621 checks; все Release publish jobs Linux/Windows passed).
 
 Полную экономику, рынок, цены, несколько ресурсов и торговые маршруты не реализовывать в этом этапе. PR #207–#212 прошли CI, 30/30 групп тестов и все соответствующие Game/Server публикации Linux/Windows. PR #213 добавляет PersistentEntityId и snapshot v12; CI прошёл: 30/30 групп, 627/627 проверок, demo-client и Game/Server publish для Linux/Windows. Ручная multiplayer/Vulkan-проверка и отдельный dedicated-server OS-процесс на внешнем хосте по-прежнему не выполнены. Ресурсный цикл не объявлять готовым до ручной multiplayer/Vulkan-проверки и проверки отдельного dedicated-server OS-процесса на внешнем хосте.
@@ -601,15 +608,18 @@ Starforge — многопользовательская космическая 
 - Одновременная продольная и боковая тяга нормализуется, поэтому диагональное движение не получает дополнительную мощность.
 - Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v27 (PR #109 добавил allocator 6DOF и активные исполнительные модули). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
 
-**Реализовано в PR #43 (первый проход):**
+**Историческая реализация PR #43 (первый проход, заменена текущей схемой):**
 - `Mouse Steering` включён по умолчанию: движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос; W/S и A/D сохраняют тягу и боковое перемещение.
 - ПКМ временно передаёт мышь свободному обзору камеры; после отпускания камера мягко возвращается к курсу корабля, не перескакивая мгновенно.
 - Камера следует за поворотом корабля с экспоненциальным сглаживанием; чувствительность возврата настраивается через `FreeCamera.FollowResponsiveness`.
 - `Keyboard Steering` сохраняет J/L и стрелки для вращения, а мышь независимо управляет камерой.
 - F2 переключает схемы; режим остаётся клиентской настройкой, обе схемы отправляют один и тот же `ShipControlState`.
-- Захват курсора сверяется с фактическим состоянием GLFW; raw mouse motion включается, если платформа его поддерживает.
+- Текущая схема полёта: GLFW `CURSOR_DISABLED` прячет и фиксирует указатель в центре окна; raw mouse motion используется, если платформа его поддерживает.
+- Yaw/pitch камеры обновляются непосредственно от относительного mouse delta без FollowOrientation smoothing. Центральное перекрестие всегда совпадает с `Camera.Forward`; `ShipAimController` каждый кадр получает направление камеры, а корпус плавно доворачивается через PD-контур и серверную физику.
+- Позиция камеры продолжает плавно сопровождать корабль, а её screen-up — плавно следовать нормали корпуса; эти сглаживания не влияют на yaw/pitch и положение центрального прицела.
+- ПКМ не переключает камеру и остаётся зарезервированной под стрельбу. В верфи остаётся обычный системный курсор и орбитальное управление по ПКМ.
 
-**Следующая проверка:** ручная проверка движения мыши и мягкого возврата камеры после ПКМ в графическом клиенте, особенно под XWayland/Bazzite. Захват курсора в полёте остаётся включённым, чтобы указатель не уходил за окно.
+**Следующая проверка:** ручная проверка FPS-style mouselook, постоянного центрального перекрестия и плавного доворота корпуса в графическом клиенте, особенно под Wayland/Bazzite; отдельно проверить обычный курсор в меню входа, после перехода в верфь, при открытии UI и Developer Console.
 
 
 ---

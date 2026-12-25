@@ -85,26 +85,44 @@ public sealed class ShipInputTests
         input.OnCursorPos(135, 104);
 
         Assert.True(input.IsRightMouseDown);
-        Assert.Equal((15f, 4f), input.ConsumeOrbitDelta());
+        Assert.Equal((35f, 4f), input.ConsumeOrbitDelta());
         Assert.Equal((0f, 0f), input.ConsumeLookDelta());
     }
 
     [Fact]
-    public void InputState_ReleasingRightMouseStartsFreshShipAimDelta()
+    public void InputState_LookDeltaIsAvailableWithoutRightMouseAndDoesNotSwitchOnRightClick()
     {
         var input = new InputState();
         input.OnCursorPos(100, 100);
-        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+
         input.OnCursorPos(120, 100);
-        _ = input.ConsumeOrbitDelta();
+        Assert.False(input.IsRightMouseDown);
+        Assert.Equal((20f, 0f), input.ConsumeLookDelta());
+
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+        input.OnCursorPos(135, 104);
+        Assert.True(input.IsRightMouseDown);
+        Assert.Equal((15f, 4f), input.ConsumeLookDelta());
 
         input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Release);
-        input.OnCursorPos(200, 200);
-        input.OnCursorPos(205, 202);
-
+        input.OnCursorPos(141, 107);
         Assert.False(input.IsRightMouseDown);
-        Assert.Equal((5f, 2f), input.ConsumeLookDelta());
+        Assert.Equal((6f, 3f), input.ConsumeLookDelta());
     }
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public void CursorModePolicy_UsesNormalCursorForBuilderOrAnyMouseUi(
+        bool isBuilderMode,
+        bool uiWantsMouse,
+        bool expectedNormalCursor)
+    {
+        Assert.Equal(
+            expectedNormalCursor,
+            CursorModePolicy.ShouldUseNormalCursor(isBuilderMode, uiWantsMouse));
+    }
+
     [Fact]
     public void InputState_PlayerAimCursorIgnoresSystemCursorWarp()
     {
@@ -116,10 +134,13 @@ public sealed class ShipInputTests
         input.OnCursorPos(640d, 360d);
         Assert.Equal((320f, 240f), input.GetAimCursorPosition(1280f, 720f));
         Assert.False(input.ConsumeCursorPositionChanged());
+        Assert.Equal((0f, 0f), input.ConsumeLookDelta());
 
+        // The first real movement after the synthetic center warp must use the new baseline.
         input.OnCursorPos(650d, 370d);
         Assert.Equal((650f, 370f), input.GetAimCursorPosition(1280f, 720f));
         Assert.True(input.ConsumeCursorPositionChanged());
+        Assert.Equal((10f, 10f), input.ConsumeLookDelta());
     }
 
 }
