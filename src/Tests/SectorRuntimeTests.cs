@@ -452,6 +452,7 @@ public sealed class SectorRuntimeTests
             var runtimes = new SectorRuntimeManager(galaxy, content, store);
             SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
             SectorRuntime mining = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            Assert.False(mining.IsActive);
             runtimes.AttachPlayer(home);
 
             var coordinator = new SectorAutosaveCoordinator(runtimes, new object());
