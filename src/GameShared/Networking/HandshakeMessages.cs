@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 40;
+    public const int Version = 41;
 }
 
 public static class NetworkMessageTypes
@@ -50,6 +50,7 @@ public static class NetworkMessageTypes
     public const string MineAsteroid = "mineAsteroid";
     public const string ShipCargoSnapshot = "shipCargoSnapshot";
     public const string TransferCargoToStation = "transferCargoToStation";
+    public const string RepairShipAtStation = "repairShipAtStation";
     public const string StationStorageSnapshot = "stationStorageSnapshot";
     public const string BlueprintImportBegin = "blueprintImportBegin";
     public const string BlueprintImportChunk = "blueprintImportChunk";
@@ -128,6 +129,14 @@ public sealed record ClientAsteroidMiningCommand(string Type, long RequestId, lo
 public sealed record ClientStationCargoTransferCommand(string Type, long RequestId, long StationEntityId)
 {
     public bool IsValid => Type == NetworkMessageTypes.TransferCargoToStation
+        && RequestId > 0
+        && StationEntityId > 0;
+}
+
+/// <summary>Запросить ремонт текущего корабля на станции; масштаб ремонта и стоимость определяет сервер.</summary>
+public sealed record ClientStationShipRepairCommand(string Type, long RequestId, long StationEntityId)
+{
+    public bool IsValid => Type == NetworkMessageTypes.RepairShipAtStation
         && RequestId > 0
         && StationEntityId > 0;
 }
