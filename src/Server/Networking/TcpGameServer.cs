@@ -2585,34 +2585,12 @@ public sealed class TcpGameServer(
         string message = "Смешанная вставка доступна только в строительном пространстве.";
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid
-                && command.LegacyEdits is not null
-                && command.SpatialPlacements is not null)
+            if (sender.IsBuilderMode)
             {
-                var spatialPlacements = new SpatialBlockPlacement[command.SpatialPlacements.Length];
-                bool validPlacements = true;
-                for (int i = 0; i < command.SpatialPlacements.Length; i++)
-                {
-                    if (command.SpatialPlacements[i].TryToPlacement(
-                        sender.BuilderWorld.Registry, out spatialPlacements[i]))
-                        continue;
-                    validPlacements = false;
-                    break;
-                }
-
-                if (validPlacements)
-                {
-                    var legacyPlacements = command.LegacyEdits
-                        .Select(edit => (edit.X, edit.Y, edit.Z, edit.BlockId))
-                        .ToArray();
-                    accepted = sender.BuilderWorld.TryPlaceMixedBlocks(
-                        legacyPlacements,
-                        spatialPlacements);
-                }
-
-                message = accepted
-                    ? $"Смешанно размещено блоков: {command.LegacyEdits.Length + command.SpatialPlacements.Length}."
-                    : "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.";
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMixedPlace(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
 
             if (accepted)

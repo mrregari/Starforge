@@ -270,4 +270,99 @@ public sealed class BuilderSpatialEditCommandServiceTests
     }
 
 
+    private static SpatialBlockPlacementData CreatePlacementData(BlockStructure world, Vector3 center)
+    {
+        var placement = new SpatialBlockPlacement(
+            world.Registry.Get("hull").Id,
+            new BlockInstanceGeometry(center, BlockDimensions.Unit, Quaternion.Identity));
+        return SpatialBlockPlacementData.From(placement);
+    }
+
+    [Fact]
+    public void ExecuteMixedPlace_AppliesLegacyAndSpatialBlocksAsOneConnectedGroup()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        var command = new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 30,
+            LegacyEdits: [new BlockEdit(
+                legacyCell.X,
+                legacyCell.Y,
+                legacyCell.Z,
+                world.Registry.Get("hull").Id)],
+            SpatialPlacements: [CreatePlacementData(world, new Vector3(0f, 1f, 0f))]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMixedPlace(world, command);
+
+        Assert.True(result.Accepted, result.Message);
+        Assert.Equal("Смешанно размещено блоков: 2.", result.Message);
+        Assert.Equal(world.Registry.Get("hull").Id, world.Grid.GetBlock(
+            legacyCell.X, legacyCell.Y, legacyCell.Z).Id);
+        SpatialBlock spatial = Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id
+            && Vector3.DistanceSquared(block.Geometry.Center, new Vector3(0f, 1f, 0f)) < 1e-6f);
+        SpatialBlock core = Assert.Single(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("core").Id);
+        Assert.True(spatial.Geometry.TouchesFace(core.Geometry));
+        Assert.False(world.IsDestroyed);
+    }
+
+    [Fact]
+    public void ExecuteMixedPlace_RejectsOverlapWithoutLeavingHalfTheGroup()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        Vector3 overlappingCenter = world.CellToLocal(
+            legacyCell.X, legacyCell.Y, legacyCell.Z);
+        var command = new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 31,
+            LegacyEdits: [new BlockEdit(
+                legacyCell.X,
+                legacyCell.Y,
+                legacyCell.Z,
+                world.Registry.Get("hull").Id)],
+            SpatialPlacements: [CreatePlacementData(world, overlappingCenter)]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMixedPlace(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(
+            "Смешанная вставка отклонена: проверь размеры, коллизии и связность всей группы.",
+            result.Message);
+        Assert.True(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.DoesNotContain(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id);
+        Assert.False(world.IsDestroyed);
+    }
+
+    [Fact]
+    public void ExecuteMixedPlace_RejectsMalformedCommandWithoutChangingStructure()
+    {
+        BlockStructure world = CreateStructure();
+        var legacyCell = new BlockCell(world.Core.X + 1, world.Core.Y, world.Core.Z);
+        var command = new ClientMixedBlockPlaceCommand(
+            NetworkMessageTypes.PlaceMixedBlocks,
+            RequestId: 0,
+            LegacyEdits: [new BlockEdit(
+                legacyCell.X,
+                legacyCell.Y,
+                legacyCell.Z,
+                world.Registry.Get("hull").Id)],
+            SpatialPlacements: [CreatePlacementData(world, new Vector3(0f, 1f, 0f))]);
+
+        BuilderSpatialEditCommandResult result =
+            BuilderSpatialEditCommandService.ExecuteMixedPlace(world, command);
+
+        Assert.False(result.Accepted);
+        Assert.Equal("Некорректная команда смешанной вставки.", result.Message);
+        Assert.True(world.Grid.GetBlock(legacyCell.X, legacyCell.Y, legacyCell.Z).IsAir);
+        Assert.DoesNotContain(world.EnumerateSpatialBlocks(), block =>
+            block.Block.Id == world.Registry.Get("hull").Id);
+    }
+
+
 }
