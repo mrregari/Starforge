@@ -48,10 +48,11 @@ public sealed class BlockStructureRepairTests
     {
         BlockStructure structure = CreateStructure();
 
+        Vector3 targetCenter = structure.CellToLocal(0, 0, 0);
         Assert.Equal(DamageOutcome.Damaged, structure.DamageBlockFromRayScalar(
-            new Vector3(-2f, -0.4f, -0.4f),
+            targetCenter - Vector3.UnitX * 2f,
             Vector3.UnitX,
-            reach: 10f,
+            reach: 4f,
             amount: 25f,
             out BlockRaycastHit hit));
         Assert.Equal((0, 0, 0), (hit.X, hit.Y, hit.Z));
