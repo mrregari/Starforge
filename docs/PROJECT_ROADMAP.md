@@ -446,7 +446,8 @@ Starforge — многопользовательская космическая 
 - [x] Вынести mixed placement legacy + OBB в `BuilderSpatialEditCommandService`; DTO validation делегируется сервису, общая транзакция и rollback остаются в `BlockStructure.TryPlaceMixedBlocks` — PR #224 (CI: 30/30 групп, 659/659 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
 - [x] Вынести массовую legacy grid вставку/удаление в `BuilderBatchEditCommandService`; `TcpGameServer` сохраняет undo transaction, Builder save, revision и сетевой ответ — PR #225 (CI: 30/30 групп, 664/664 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
 - [x] Вынести replace block types и mirror для смешанных legacy + OBB выделений в `BuilderSelectionEditCommandService`; транзакции и rollback остаются в `BlockStructure` — PR #226 (CI pending).
-- [ ] Продолжить извлечение и упрощение blueprint import begin/chunk/commit/cancel handlers, сохраняя upload limits, SHA-256, revision fence и rollback при ошибке persistence.
+- [x] Вынести SHA-256 verification, JSON deserialization и candidate structure restore в `BlueprintImportPreparationService`; upload slots/chunks/session preview/revision fence/commit persistence rollback остаются в TCP/session layer — PR #232 (CI pending).
+- [ ] Продолжить декомпозицию blueprint import begin/chunk/commit/cancel orchestration, сохраняя session ownership, size limits, expiry и persistence rollback.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 

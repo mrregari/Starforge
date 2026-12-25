@@ -124,7 +124,8 @@
       "classes": [
         "BuilderRoomPersistenceTests",
         "ShipBlueprintServiceTests",
-        "ShipBlueprintFileStoreTests"
+        "ShipBlueprintFileStoreTests",
+        "BlueprintImportPreparationServiceTests"
       ]
     },
     {
