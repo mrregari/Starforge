@@ -160,6 +160,8 @@ public sealed class ShipBuilderScene
     private BlockRotationAxis _spatialMirrorAxis = BlockRotationAxis.X;
     private Vector3 _spatialMirrorPlaneNormal = Vector3.UnitX;
     private float _spatialMirrorPlaneCoordinate;
+    private Vector3 _clipboardMirrorPlaneNormal = Vector3.UnitX;
+    private float _clipboardMirrorPlaneOffset;
     private SpatialBlockSnapMode _spatialPlacementSnapMode = SpatialBlockSnapMode.Local;
     private float _spatialPlacementGridSize = 0.25f;
     private bool _spatialPlacementGridVisible = true;
@@ -590,6 +592,76 @@ public sealed class ShipBuilderScene
         _blueprintOperation = DeleteBlueprintAsync(id, clearSelection, clearPreview);
     }
 
+    /// <summary>Переименовывает существующий локальный чертёж, не меняя его идентификатор.</summary>
+    public void RenameBlueprint(Guid id, string name)
+    {
+        if (BlueprintOperationPending)
+        {
+            _blueprintStatus = "Дождитесь завершения предыдущей операции.";
+            return;
+        }
+
+        if (!_blueprintEntries.Any(entry => entry.Id == id && entry.IsValid))
+        {
+            _blueprintStatus = "Выбранный чертёж недоступен для переименования.";
+            return;
+        }
+
+        _blueprintStatus = "Переименование чертежа...";
+        _blueprintOperation = RenameBlueprintAsync(id, name);
+    }
+
+    /// <summary>Импортирует внешний portable blueprint в локальную библиотеку без изменения текущего корабля.</summary>
+    public void ImportBlueprintFromFile(string sourcePath)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Импорт доступен только в личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending || _blueprintPreviewPending || _blueprintImportCommittedRevision.HasValue)
+        {
+            _blueprintStatus = "Дождитесь завершения текущей операции с чертежом.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            _blueprintStatus = "Укажите полный путь к файлу .sfblueprint.";
+            return;
+        }
+
+        _blueprintStatus = "Импорт portable-чертежа...";
+        _blueprintOperation = ImportBlueprintAsync(sourcePath);
+    }
+
+    /// <summary>Экспортирует выбранную запись библиотеки во внешний .sfblueprint файл.</summary>
+    public void ExportBlueprintToFile(Guid id, string destinationPath)
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            _blueprintStatus = "Экспорт доступен только в личной верфи.";
+            return;
+        }
+        if (BlueprintOperationPending || _blueprintPreviewPending || _blueprintImportCommittedRevision.HasValue)
+        {
+            _blueprintStatus = "Дождитесь завершения текущей операции с чертежом.";
+            return;
+        }
+        if (!_blueprintEntries.Any(entry => entry.Id == id && entry.IsValid))
+        {
+            _blueprintStatus = "Выбранный чертёж недоступен для экспорта.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            _blueprintStatus = "Укажите полный путь для файла .sfblueprint.";
+            return;
+        }
+
+        _blueprintStatus = "Экспорт portable-чертежа...";
+        _blueprintOperation = ExportBlueprintAsync(id, destinationPath);
+    }
+
     /// <summary>
     /// Применяет просмотренную конструкцию только в автономной верфи.
     /// Сетевой импорт требует отдельной server-authoritative транзакции.
@@ -828,6 +900,35 @@ public sealed class ShipBuilderScene
             deleted ? "Чертёж удалён." : "Файл чертежа уже отсутствует.");
     }
 
+    private async Task<BlueprintOperationResult> RenameBlueprintAsync(Guid id, string name)
+    {
+        bool renamed = await _blueprintStore.RenameAsync(id, name);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, renamed ? id : null, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            renamed ? "Чертёж переименован." : "Файл чертежа уже отсутствует.");
+    }
+
+    private async Task<BlueprintOperationResult> ImportBlueprintAsync(string sourcePath)
+    {
+        Guid importedId = await _blueprintStore.ImportAsync(sourcePath, _registry);
+        IReadOnlyList<ShipBlueprintFileEntry> entries = await _blueprintStore.ListCompatibleAsync(_registry);
+        return new BlueprintOperationResult(
+            entries, importedId, ReplaceSelection: true,
+            null, null, ReplacePreview: false,
+            $"Чертёж импортирован в библиотеку с новым ID {importedId:N}.");
+    }
+
+    private async Task<BlueprintOperationResult> ExportBlueprintAsync(Guid id, string destinationPath)
+    {
+        await _blueprintStore.ExportAsync(id, destinationPath);
+        return new BlueprintOperationResult(
+            null, id, ReplaceSelection: false,
+            null, null, ReplacePreview: false,
+            $"Чертёж экспортирован: {Path.GetFullPath(destinationPath)}");
+    }
+
     private void CompleteBlueprintOperationIfReady()
     {
         PollNetworkBlueprintUpload();
@@ -871,7 +972,9 @@ public sealed class ShipBuilderScene
                 or UnauthorizedAccessException
                 or InvalidDataException
                 or ArgumentException
-                or InvalidOperationException)
+                or InvalidOperationException
+                or NotSupportedException
+                or System.Security.SecurityException)
         {
             _blueprintPreviewPending = false;
             _blueprintStatus = $"Ошибка библиотеки чертежей: {exception.Message}";
@@ -898,6 +1001,8 @@ public sealed class ShipBuilderScene
     public Vector3 SpatialMirrorPlaneNormal => _spatialMirrorPlaneNormal;
     public float SpatialMirrorPlaneCoordinate => _spatialMirrorPlaneCoordinate;
     public float SpatialMirrorPlaneOffset => _spatialMirrorPlaneCoordinate;
+    public Vector3 ClipboardMirrorPlaneNormal => _clipboardMirrorPlaneNormal;
+    public float ClipboardMirrorPlaneOffset => _clipboardMirrorPlaneOffset;
     public Vector3 SpatialPlacementDimensions => _spatialPlacementDimensions;
     public SpatialBlockSnapMode SpatialPlacementSnapMode => _spatialPlacementSnapMode;
     public float SpatialPlacementGridSize => _spatialPlacementGridSize;
@@ -1149,6 +1254,46 @@ public sealed class ShipBuilderScene
             return false;
 
         _spatialMirrorPlaneCoordinate = Math.Clamp(value, -1_000_000f, 1_000_000f);
+        return true;
+    }
+
+    /// <summary>Выбирает ось нормали зеркала относительно корня clipboard.</summary>
+    public void SetClipboardMirrorAxis(BlockRotationAxis axis)
+    {
+        if (!Enum.IsDefined(axis))
+            return;
+
+        _clipboardMirrorPlaneNormal = axis switch
+        {
+            BlockRotationAxis.X => Vector3.UnitX,
+            BlockRotationAxis.Y => Vector3.UnitY,
+            BlockRotationAxis.Z => Vector3.UnitZ,
+            _ => Vector3.UnitX
+        };
+    }
+
+    /// <summary>Задаёт произвольную нормаль зеркала в координатах корня clipboard.</summary>
+    public bool TrySetClipboardMirrorPlaneNormal(Vector3 normal)
+    {
+        float lengthSquared = normal.LengthSquared();
+        if (!float.IsFinite(normal.X)
+            || !float.IsFinite(normal.Y)
+            || !float.IsFinite(normal.Z)
+            || !float.IsFinite(lengthSquared)
+            || lengthSquared < 1e-12f)
+            return false;
+
+        _clipboardMirrorPlaneNormal = Vector3.Normalize(normal);
+        return true;
+    }
+
+    /// <summary>Задаёт signed offset зеркала clipboard в метрах от его корня.</summary>
+    public bool TrySetClipboardMirrorPlaneOffset(float value)
+    {
+        if (!float.IsFinite(value))
+            return false;
+
+        _clipboardMirrorPlaneOffset = Math.Clamp(value, -1_000_000f, 1_000_000f);
         return true;
     }
 
@@ -5045,6 +5190,69 @@ public sealed class ShipBuilderScene
                 anchorZ + block.Z,
                 block.BlockId))
             .ToArray();
+    }
+
+    /// <summary>
+    /// Отражает данные clipboard относительно его локального начала координат.
+    /// У spatial clipboard это система корневого OBB; у legacy/mixed clipboard — корневая grid-система.
+    /// Legacy-элементы повышаются до spatial, если отражение нельзя точно сохранить в целочисленной сетке.
+    /// </summary>
+    public bool MirrorClipboard()
+    {
+        if (Mode != ClientGameMode.Builder)
+        {
+            Console.WriteLine("Зеркалирование clipboard доступно только в личной верфи.");
+            return false;
+        }
+
+        if (_clipboard is not { Length: > 0 } && _spatialClipboard is not { Length: > 0 })
+        {
+            Console.WriteLine("Буфер обмена пуст.");
+            return false;
+        }
+
+        BlockClipboardLegacyEntry[] legacyEntries = _clipboard?
+            .Select(block => new BlockClipboardLegacyEntry(
+                block.X, block.Y, block.Z, block.BlockId))
+            .ToArray() ?? [];
+        BlockClipboardSpatialEntry[] spatialEntries = _spatialClipboard?
+            .Select(block => new BlockClipboardSpatialEntry(
+                block.BlockId,
+                block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation,
+                block.ShapeOverride))
+            .ToArray() ?? [];
+
+        if (!BlockClipboardMirrorBuilder.TryMirror(
+            _registry,
+            legacyEntries,
+            spatialEntries,
+            _clipboardMirrorPlaneNormal,
+            _clipboardMirrorPlaneOffset,
+            out BlockClipboardLegacyEntry[] mirroredLegacy,
+            out BlockClipboardSpatialEntry[] mirroredSpatial,
+            out string message))
+        {
+            Console.WriteLine(message);
+            return false;
+        }
+
+        _clipboard = mirroredLegacy.Length == 0
+            ? null
+            : mirroredLegacy.Select(block => new ClipboardBlock(
+                block.X, block.Y, block.Z, block.BlockId)).ToArray();
+        _spatialClipboard = mirroredSpatial.Length == 0
+            ? null
+            : mirroredSpatial.Select(block => new SpatialClipboardBlock(
+                block.BlockId,
+                block.RelativeCenter,
+                block.Dimensions,
+                block.RelativeOrientation,
+                block.ShapeOverride)).ToArray();
+
+        Console.WriteLine(message);
+        return true;
     }
 
     private void PasteSelection()

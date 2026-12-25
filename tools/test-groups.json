@@ -103,6 +103,7 @@
         "BlockSelectionFilterTests",
         "BlockStructureReplacementTests",
         "BlockStructureMirrorTests",
+        "BlockClipboardMirrorBuilderTests",
         "BuilderSpatialEditCommandServiceTests"
       ]
     },
