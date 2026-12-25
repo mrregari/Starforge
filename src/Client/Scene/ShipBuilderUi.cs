@@ -27,6 +27,7 @@ public static class ShipBuilderUi
     private static readonly byte[] BlueprintExportPathLabel = "EXPORT FILE PATH\0"u8.ToArray();
     private static readonly byte[] BlueprintExportPathHint = "Полный путь для экспорта .sfblueprint\0"u8.ToArray();
     private static Guid? BlueprintDeleteConfirmationId;
+    private static Guid? BlueprintRenameId;
     private static int BlueprintListPage;
     private const int BlueprintListPageSize = 5;
 
@@ -305,6 +306,35 @@ public static class ShipBuilderUi
                     scene.MirrorSelectedBlocks();
             }
 
+            if (scene.HasClipboard)
+            {
+                ImGui.Separator();
+                ImGui.Text("CLIPBOARD MIRROR (BUFFER LOCAL)"u8);
+                if (ImGui.Button("NORMAL X##builder-clipboard-mirror-x"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.X);
+                if (ImGui.Button("NORMAL Y##builder-clipboard-mirror-y"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.Y);
+                if (ImGui.Button("NORMAL Z##builder-clipboard-mirror-z"u8))
+                    scene.SetClipboardMirrorAxis(BlockRotationAxis.Z);
+                Vector3 clipboardNormal = scene.ClipboardMirrorPlaneNormal;
+                float clipboardNormalX = clipboardNormal.X;
+                float clipboardNormalY = clipboardNormal.Y;
+                float clipboardNormalZ = clipboardNormal.Z;
+                bool clipboardNormalChanged = false;
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL X##builder-clipboard-normal-x"u8, ref clipboardNormalX);
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL Y##builder-clipboard-normal-y"u8, ref clipboardNormalY);
+                clipboardNormalChanged |= ImGui.InputFloat("NORMAL Z##builder-clipboard-normal-z"u8, ref clipboardNormalZ);
+                if (clipboardNormalChanged)
+                    scene.TrySetClipboardMirrorPlaneNormal(new Vector3(
+                        clipboardNormalX, clipboardNormalY, clipboardNormalZ));
+                float clipboardOffset = scene.ClipboardMirrorPlaneOffset;
+                if (ImGui.InputFloat("PLANE OFFSET (m)##builder-clipboard-mirror"u8, ref clipboardOffset))
+                    scene.TrySetClipboardMirrorPlaneOffset(clipboardOffset);
+                if (ImGui.Button("MIRROR CLIPBOARD ABOUT ROOT##builder-clipboard-mirror"u8))
+                    scene.MirrorClipboard();
+                ImGui.Text("Grid entries become spatial when reflection changes grid alignment, shape, or rotation."u8);
+            }
+
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
@@ -408,6 +438,22 @@ public static class ShipBuilderUi
 
             DrawBlueprintNameInput();
             bool busy = scene.BlueprintOperationPending || scene.BlueprintPreviewPending;
+            if (BlueprintRenameId is Guid renameId)
+            {
+                if (!scene.BlueprintEntries.Any(entry => entry.Id == renameId))
+                    BlueprintRenameId = null;
+                else if (!busy)
+                {
+                    if (ImGui.Button("CONFIRM RENAME##blueprint-rename-confirm"u8))
+                    {
+                        scene.RenameBlueprint(renameId, BlueprintName.ToString());
+                        BlueprintRenameId = null;
+                    }
+                    ImGui.SameLine();
+                    if (ImGui.Button("CANCEL RENAME##blueprint-rename-cancel"u8))
+                        BlueprintRenameId = null;
+                }
+            }
             if (!busy && ImGui.Button("SAVE CURRENT SHIP##blueprint-save"u8))
                 scene.SaveCurrentBlueprint(BlueprintName.ToString());
             ImGui.SameLine();
@@ -459,6 +505,19 @@ public static class ShipBuilderUi
                     else if (!busy && ImGui.Button($"PREVIEW##blueprint-preview-{entry.Id:N}"))
                     {
                         scene.PreviewBlueprint(entry.Id);
+                    }
+
+                    if (!busy && entry.IsValid)
+                    {
+                        ImGui.SameLine();
+                        if (ImGui.Button($"RENAME##blueprint-rename-{entry.Id:N}"))
+                        {
+                            BlueprintRenameId = entry.Id;
+                            byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(entry.Name);
+                            Array.Clear(BlueprintName.Buffer);
+                            Array.Copy(nameBytes, BlueprintName.Buffer, Math.Min(nameBytes.Length, BlueprintName.Buffer.Length - 1));
+                            BlueprintName.EvaluateLength();
+                        }
                     }
 
                     if (entry.IsValid && !busy)
