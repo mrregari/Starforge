@@ -1457,15 +1457,13 @@ public sealed class TcpGameServer(
                     targetRuntime = _sectorRuntimes.RegisterLoadedCandidate(loadedTargetRuntime);
 
                     if (ReferenceEquals(sourceRuntime, targetRuntime)
-                        || !sourceRuntime.Entities.TryTransferTo(targetRuntime.Entities, ship.Id))
+                        || !SectorEntityLifecycleService.TryTransfer(sourceRuntime, targetRuntime, ship.Id))
                     {
                         rejection = "Не удалось перенести корабль в ECS-контекст целевого сектора.";
                     }
                     else
                     {
                         transferredShip = ship;
-                        sourceRuntime.Sectors.RemoveEntity(ship.Id);
-                        targetRuntime.Sectors.Register(ship, targetSector.Id);
                         _sectorRuntimes.MovePlayer(sourceRuntime, targetRuntime);
                         sender.Runtime = targetRuntime;
 
@@ -1502,11 +1500,8 @@ public sealed class TcpGameServer(
                             }
                             catch (Exception exception)
                             {
-                                if (!targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, ship.Id))
+                                if (!SectorEntityLifecycleService.TryTransfer(targetRuntime, sourceRuntime, ship.Id))
                                     throw new InvalidOperationException("Не удалось откатить переход после ошибки создания секторного snapshot.", exception);
-
-                                targetRuntime.Sectors.RemoveEntity(ship.Id);
-                                sourceRuntime.Sectors.Register(ship, sourceRuntime.Id);
                                 _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
                                 sender.Runtime = sourceRuntime;
                                 rejection = "Гиперпрыжок отменён: целевое состояние нельзя безопасно сохранить.";
@@ -1551,13 +1546,11 @@ public sealed class TcpGameServer(
                 lock (_simulationLock)
                 {
                     if (sourceRuntime is null || targetRuntime is null || transferredShip is null
-                        || !targetRuntime.Entities.TryTransferTo(sourceRuntime.Entities, transferredShip.Id))
+                        || !SectorEntityLifecycleService.TryTransfer(targetRuntime, sourceRuntime, transferredShip.Id))
                     {
                         throw new InvalidOperationException("Не удалось откатить переход после ошибки сохранения целевого сектора.", exception);
                     }
 
-                    targetRuntime.Sectors.RemoveEntity(transferredShip.Id);
-                    sourceRuntime.Sectors.Register(transferredShip, sourceRuntime.Id);
                     _sectorRuntimes.MovePlayer(targetRuntime, sourceRuntime);
                     sender.Runtime = sourceRuntime;
                 }
