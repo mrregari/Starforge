@@ -12,6 +12,12 @@ namespace Starforge.Server.Networking;
 internal sealed class BlueprintImportSessionState
 {
     private readonly object _gate = new();
+    private readonly TimeProvider _timeProvider;
+
+    internal BlueprintImportSessionState(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
     private MemoryStream? _uploadBuffer;
     private long _uploadRequestId;
     private long _uploadExpectedRevision;
@@ -56,7 +62,7 @@ internal sealed class BlueprintImportSessionState
         {
             if (_uploadBuffer is null
                 || requestId != _uploadRequestId
-                || DateTimeOffset.UtcNow <= _uploadExpiresAtUtc)
+                || _timeProvider.GetUtcNow() <= _uploadExpiresAtUtc)
             {
                 return false;
             }
@@ -80,7 +86,7 @@ internal sealed class BlueprintImportSessionState
                 return false;
 
             if (_preview is { } existingPreview
-                && DateTimeOffset.UtcNow > existingPreview.ExpiresAtUtc)
+                && _timeProvider.GetUtcNow() > existingPreview.ExpiresAtUtc)
             {
                 _preview = null;
             }
@@ -110,7 +116,7 @@ internal sealed class BlueprintImportSessionState
             _uploadChunkCount = command.ChunkCount;
             _uploadSha256 = command.Sha256;
             _uploadNextChunkIndex = 0;
-            _uploadExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(45);
+            _uploadExpiresAtUtc = _timeProvider.GetUtcNow().AddSeconds(45);
             error = string.Empty;
             return true;
         }
@@ -142,7 +148,7 @@ internal sealed class BlueprintImportSessionState
                 return false;
             }
 
-            if (DateTimeOffset.UtcNow > _uploadExpiresAtUtc)
+            if (_timeProvider.GetUtcNow() > _uploadExpiresAtUtc)
             {
                 ClearUploadUnderLock();
                 error = "Передача чертежа просрочена. Начните предпросмотр заново.";
@@ -213,7 +219,7 @@ internal sealed class BlueprintImportSessionState
             if (preview is null || token == Guid.Empty || preview.Token != token)
                 return false;
 
-            if (DateTimeOffset.UtcNow > preview.ExpiresAtUtc)
+            if (_timeProvider.GetUtcNow() > preview.ExpiresAtUtc)
             {
                 _preview = null;
                 preview = null;
