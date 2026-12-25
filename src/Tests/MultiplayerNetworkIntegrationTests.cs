@@ -387,7 +387,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         await using TestPeer owner = await TestPeer.ConnectAsync(server);
 
         _ = await miner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
-        ServerMessage minerEntities = await miner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await miner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
         _ = await owner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
         ServerMessage ownerEntities = await owner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
         long ownerShipId = ownerEntities.ControlledEntityId;
@@ -515,6 +515,27 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(remainingStorage.StationStorage!.IsValid);
         Assert.Equal(49, Assert.Single(remainingStorage.StationStorage.Resources).Amount);
+    }
+
+    [Fact]
+    public async Task StationRepair_IsRejectedInPrivateBuilderRoom()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await peer.SendAsync(new ClientStationShipRepairCommand(
+            NetworkMessageTypes.RepairShipAtStation,
+            RequestId: 9610,
+            StationEntityId: 1));
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9610,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("строительной комнате", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
