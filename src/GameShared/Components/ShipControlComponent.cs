@@ -1,6 +1,7 @@
 namespace GameShared.Components;
 
 /// <summary>Последний авторитетно принятый сервером ввод управления кораблём.</summary>
+[ComponentLifecycle(ComponentLifecyclePolicy.Prototype | Persisted)]
 public sealed class ShipControlComponent : Engine.Entities.IComponent
 {
     public ShipControlState Input { get; private set; }
