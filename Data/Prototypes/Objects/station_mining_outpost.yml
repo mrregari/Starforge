@@ -1,0 +1,11 @@
+id: station_mining_outpost
+name: Mining Outpost
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: stationStorage
+    properties:
+      capacity: "100000"

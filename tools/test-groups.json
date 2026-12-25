@@ -103,13 +103,15 @@
         "BlockSelectionFilterTests",
         "BlockStructureReplacementTests",
         "BlockStructureMirrorTests",
-        "BlockClipboardMirrorBuilderTests"
+        "BlockClipboardMirrorBuilderTests",
+        "BuilderSpatialEditCommandServiceTests"
       ]
     },
     {
       "name": "Редактор строительства",
       "classes": [
-        "BuilderEditorTests"
+        "BuilderEditorTests",
+        "BuilderTransformCommandServiceTests"
       ]
     },
     {
@@ -123,7 +125,8 @@
       "classes": [
         "BuilderRoomPersistenceTests",
         "ShipBlueprintServiceTests",
-        "ShipBlueprintFileStoreTests"
+        "ShipBlueprintFileStoreTests",
+        "BlueprintImportSessionStateTests"
       ]
     },
     {
@@ -136,7 +139,8 @@
     {
       "name": "Структура и разрушение блоков",
       "classes": [
-        "BlockStructureFractureTests"
+        "BlockStructureFractureTests",
+        "BlockStructureRepairTests"
       ]
     },
     {

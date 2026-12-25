@@ -23,6 +23,7 @@ public static class GameComponentFactories
         registry.Register("physics", CreatePhysics);
         registry.Register("dynamicCollider", CreateDynamicCollider);
         registry.Register("shipControl", CreateShipControl);
+        registry.Register("stationStorage", CreateStationStorage);
         configure?.Invoke(registry);
         return registry;
     }
@@ -122,6 +123,15 @@ public static class GameComponentFactories
         Vector3 angularVelocity = reader.ReadVector3("angularVelocity", Vector3.Zero);
         reader.ThrowIfUnknown();
         return new PhysicsComponent(mass, linearVelocity, angularVelocity);
+    }
+
+    private static StationStorageComponent CreateStationStorage(
+        IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("stationStorage", properties);
+        int capacity = reader.Int32("capacity", StationStorageComponent.DefaultCapacity);
+        reader.ThrowIfUnknown();
+        return new StationStorageComponent(capacity);
     }
 
     private static ShipControlComponent CreateShipControl(IReadOnlyDictionary<string, string> properties)

@@ -175,6 +175,28 @@ public static class SectorSnapshotBinaryCodec
                             }
                         }
                     }
+
+                    if (snapshot.Version >= SectorSnapshotService.EleventhVersion)
+                    {
+                        writer.Write(entity.StationStorage is not null);
+                        if (entity.StationStorage is { } stationStorage)
+                        {
+                            writer.Write(stationStorage.Capacity);
+                            writer.Write(stationStorage.Resources.Length);
+                            foreach (CargoResourceSnapshot resource in stationStorage.Resources)
+                            {
+                                WriteString(writer, resource.ResourceId);
+                                writer.Write(resource.Amount);
+                            }
+                        }
+                    }
+
+                    if (snapshot.Version >= SectorSnapshotService.TwelfthVersion)
+                    {
+                        Guid persistentEntityId = entity.PersistentEntityId
+                            ?? throw new InvalidDataException("Сущность не содержит PersistentEntityId.");
+                        writer.Write(persistentEntityId.ToByteArray());
+                    }
                 }
             }
 
@@ -213,7 +235,9 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.SeventhVersion
                     && version != SectorSnapshotService.EighthVersion
                     && version != SectorSnapshotService.NinthVersion
-                    && version != SectorSnapshotService.CurrentVersion)
+                    && version != SectorSnapshotService.TenthVersion
+                    && version != SectorSnapshotService.EleventhVersion
+                    && version != SectorSnapshotService.TwelfthVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
                 }
@@ -358,6 +382,8 @@ public static class SectorSnapshotBinaryCodec
 
                     AsteroidSnapshot? asteroid = null;
                     CargoSnapshot? cargo = null;
+                    StationStorageSnapshot? stationStorage = null;
+                    Guid? persistentEntityId = null;
                     if (version >= SectorSnapshotService.EighthVersion)
                     {
                         if (ReadBoolean(reader))
@@ -386,9 +412,30 @@ public static class SectorSnapshotBinaryCodec
                         }
                     }
 
+                    if (version >= SectorSnapshotService.EleventhVersion && ReadBoolean(reader))
+                    {
+                        int capacity = reader.ReadInt32();
+                        int resourceCount = reader.ReadInt32();
+                        if (resourceCount < 0 || resourceCount > StationStorageComponent.MaximumResourceKinds)
+                            throw new InvalidDataException("Количество типов ресурсов в станционном хранилище недопустимо.");
+
+                        var resources = new CargoResourceSnapshot[resourceCount];
+                        for (int resourceIndex = 0; resourceIndex < resourceCount; resourceIndex++)
+                        {
+                            resources[resourceIndex] = new CargoResourceSnapshot(
+                                ReadString(reader),
+                                reader.ReadInt32());
+                        }
+
+                        stationStorage = new StationStorageSnapshot(capacity, resources);
+                    }
+
+                    if (version >= SectorSnapshotService.TwelfthVersion)
+                        persistentEntityId = new Guid(ReadExact(reader, 16));
+
                     entities[i] = new SectorEntitySnapshot(
                         id, prototypeId, entityName, transform, physics, control, structure,
-                        shipId, ownerPlayerId, asteroid, cargo);
+                        shipId, ownerPlayerId, asteroid, cargo, stationStorage, persistentEntityId);
                 }
 
                 if (buffer.Position != buffer.Length)
