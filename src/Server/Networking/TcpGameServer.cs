@@ -49,7 +49,6 @@ public sealed class TcpGameServer(
     private const float WeaponRange = 100f;
     private const float WeaponDamage = 10f;
     private const string WeaponPrototype = "block_weapon";
-    private const string MiningLaserPrototype = "block_mining_laser";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -1799,8 +1798,15 @@ public sealed class TcpGameServer(
         long stationEntityId;
         lock (_simulationLock)
         {
-            accepted = TryExecuteStationCargoTransfer(
-                sender, command, out message, out stationEntityId);
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteCargoTransfer(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
+            stationEntityId = result.StationEntityId;
             cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
         }
 
@@ -1821,89 +1827,6 @@ public sealed class TcpGameServer(
             BroadcastStationStorageSnapshot(sender.Runtime, stationEntityId);
     }
 
-    private bool TryExecuteStationCargoTransfer(
-        ClientConnection sender,
-        ClientStationCargoTransferCommand command,
-        out string message,
-        out long stationEntityId)
-    {
-        const float dockingRange = 24f;
-        stationEntityId = 0;
-
-        if (sender.IsBuilderMode)
-        {
-            message = "Доставка ресурсов отключена в приватной строительной комнате.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-            || ship is null
-            || !IsOwnedBy(ship, sender.PlayerId)
-            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
-            || shipTransform is null
-            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
-            || shipStructure is null
-            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
-        {
-            message = "Доставка отклонена: активный корабль не найден или не принадлежит игроку.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(command.StationEntityId, out Entity? station)
-            || station is null
-            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
-            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
-            || storage is null
-            || !station.TryGetComponent<TransformComponent>(out TransformComponent? stationTransform)
-            || stationTransform is null
-            || !sender.Runtime.Sectors.TryGetSector(station.Id, out SectorId stationSector)
-            || stationSector != shipSector)
-        {
-            message = "Станция не найдена в текущем секторе или не поддерживает приём ресурсов.";
-            return false;
-        }
-
-        if (!IsFinite(shipTransform.Position)
-            || !IsFinite(stationTransform.Position)
-            || Vector3.DistanceSquared(shipTransform.Position, stationTransform.Position) > dockingRange * dockingRange)
-        {
-            message = $"Станция вне дальности доставки ({dockingRange:0} м).";
-            return false;
-        }
-
-        if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo)
-            || cargo is null
-            || cargo.UsedCapacity <= 0)
-        {
-            message = "Доставка невозможна: грузовой отсек пуст.";
-            return false;
-        }
-
-        int delivered = 0;
-        foreach (KeyValuePair<string, int> resource in cargo.Resources.ToArray())
-        {
-            int accepted = storage.AddResource(resource.Key, resource.Value);
-            if (accepted <= 0)
-                continue;
-
-            int removed = cargo.RemoveResource(resource.Key, accepted);
-            if (removed != accepted)
-                throw new InvalidOperationException("Содержимое трюма изменилось во время атомарной доставки ресурсов.");
-
-            delivered = checked(delivered + accepted);
-        }
-
-        if (delivered <= 0)
-        {
-            message = $"Хранилище станции заполнено ({storage.UsedCapacity}/{storage.Capacity}); ресурсы остались в трюме.";
-            return false;
-        }
-
-        stationEntityId = station.Id;
-        message = $"Доставлено {delivered} ед. ресурсов на станцию. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}. " +
-            $"Хранилище: {storage.UsedCapacity}/{storage.Capacity}.";
-        return true;
-    }
 
     private async Task ProcessStationShipRepairAsync(
         ClientConnection sender,
@@ -1916,12 +1839,16 @@ public sealed class TcpGameServer(
         long repairedShipId;
         lock (_simulationLock)
         {
-            accepted = TryExecuteStationShipRepair(
-                sender,
-                command,
-                out message,
-                out stationEntityId,
-                out repairedShipId);
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteShipRepair(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
+            stationEntityId = result.StationEntityId;
+            repairedShipId = result.RepairedShipId;
 
             if (accepted)
             {
@@ -1951,91 +1878,6 @@ public sealed class TcpGameServer(
             Revision: sender.Revision), cancellationToken);
     }
 
-    private bool TryExecuteStationShipRepair(
-        ClientConnection sender,
-        ClientStationShipRepairCommand command,
-        out string message,
-        out long stationEntityId,
-        out long repairedShipId)
-    {
-        const float dockingRange = 24f;
-        const int HealthPerIronOre = 10;
-        stationEntityId = 0;
-        repairedShipId = 0;
-
-        if (sender.IsBuilderMode)
-        {
-            message = "Ремонт отключён в приватной строительной комнате.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-            || ship is null
-            || !IsOwnedBy(ship, sender.PlayerId)
-            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
-            || shipTransform is null
-            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
-            || shipStructure is null
-            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
-        {
-            message = "Ремонт отклонён: активный корабль не найден или не принадлежит игроку.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(command.StationEntityId, out Entity? station)
-            || station is null
-            || !string.Equals(station.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)
-            || !station.TryGetComponent<StationStorageComponent>(out StationStorageComponent? storage)
-            || storage is null
-            || !station.TryGetComponent<TransformComponent>(out TransformComponent? stationTransform)
-            || stationTransform is null
-            || !sender.Runtime.Sectors.TryGetSector(station.Id, out SectorId stationSector)
-            || stationSector != shipSector)
-        {
-            message = "Станция не найдена в текущем секторе или не поддерживает ремонт.";
-            return false;
-        }
-
-        if (!IsFinite(shipTransform.Position)
-            || !IsFinite(stationTransform.Position)
-            || Vector3.DistanceSquared(shipTransform.Position, stationTransform.Position) > dockingRange * dockingRange)
-        {
-            message = $"Станция вне дальности ремонта ({dockingRange:0} м).";
-            return false;
-        }
-
-        if (!storage.Resources.TryGetValue(AsteroidComponent.DefaultResourceId, out int availableOre)
-            || availableOre <= 0)
-        {
-            message = "В хранилище станции нет iron_ore для ремонта.";
-            return false;
-        }
-
-        // Клиент не передаёт объём восстановления или стоимость. Одна единица руды
-        // позволяет восстановить до десяти единиц обычной прочности.
-        int healthBudget = (int)Math.Min(int.MaxValue, (long)availableOre * HealthPerIronOre);
-        ScalarBlockRepairResult repairResult = shipStructure.Structure.RepairScalarDamage(healthBudget);
-        if (repairResult.RestoredHealth <= 0)
-        {
-            message = repairResult.SkippedAdaptiveBlocks > 0
-                ? $"Обычные блоки не повреждены. Пропущено adaptive voxel-блоков: {repairResult.SkippedAdaptiveBlocks}; их ремонт пока не поддерживается."
-                : "Корабль уже исправен.";
-            return false;
-        }
-
-        int oreCost = (int)(((long)repairResult.RestoredHealth + HealthPerIronOre - 1) / HealthPerIronOre);
-        int removedOre = storage.RemoveResource(AsteroidComponent.DefaultResourceId, oreCost);
-        if (removedOre != oreCost)
-            throw new InvalidOperationException("Содержимое станционного хранилища изменилось во время атомарного ремонта.");
-
-        stationEntityId = station.Id;
-        repairedShipId = ship.Id;
-        message = $"Ремонт завершён: восстановлено {repairResult.RestoredHealth} ед. прочности в {repairResult.RepairedBlocks} блоках. " +
-            $"Стоимость: {oreCost} iron_ore. Остаток хранилища: {storage.Resources.GetValueOrDefault(AsteroidComponent.DefaultResourceId)}/{storage.Capacity}.";
-        if (repairResult.SkippedAdaptiveBlocks > 0)
-            message += $" Adaptive voxel-блоков пропущено: {repairResult.SkippedAdaptiveBlocks}.";
-        return true;
-    }
 
     private void BroadcastSectorChat(ClientConnection sender, ClientChatMessage command)
     {
@@ -2411,7 +2253,14 @@ public sealed class TcpGameServer(
         ServerMessage? cargoSnapshot;
         lock (_simulationLock)
         {
-            accepted = TryExecuteAsteroidMiningCommand(sender, command, out message);
+            SectorResourceCommandResult result = SectorResourceCommandService.ExecuteMining(
+                sender.Runtime,
+                sender.PlayerId,
+                sender.ControlledEntityId,
+                sender.IsBuilderMode,
+                command);
+            accepted = result.Accepted;
+            message = result.Message;
             cargoSnapshot = accepted ? CreateShipCargoSnapshot(sender) : null;
         }
 
@@ -2430,101 +2279,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(cargoSnapshot, cancellationToken);
     }
 
-    private bool TryExecuteAsteroidMiningCommand(
-        ClientConnection sender,
-        ClientAsteroidMiningCommand command,
-        out string message)
-    {
-        const float miningRange = 24f;
-        const int unitsPerCommand = 25;
-
-        if (sender.IsBuilderMode)
-        {
-            message = "Добыча отключена в приватной строительной комнате.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(sender.ControlledEntityId, out Entity? ship)
-            || ship is null
-            || !IsOwnedBy(ship, sender.PlayerId)
-            || !ship.TryGetComponent<TransformComponent>(out TransformComponent? shipTransform)
-            || shipTransform is null
-            || !ship.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
-            || shipStructure is null
-            || !sender.Runtime.Sectors.TryGetSector(ship.Id, out SectorId shipSector))
-        {
-            message = "Добыча отклонена: активный корабль не найден или не принадлежит игроку.";
-            return false;
-        }
-
-        // Добыча требует отдельный модуль: боевое оружие не должно подменять промышленное оборудование.
-        if (!HasModule(shipStructure.Structure, MiningLaserPrototype))
-        {
-            message = "Добыча отклонена: на корабле нет добывающего лазерного модуля block_mining_laser.";
-            return false;
-        }
-
-        if (!sender.Entities.TryGet(command.AsteroidEntityId, out Entity? asteroidEntity)
-            || asteroidEntity is null
-            || !asteroidEntity.TryGetComponent<AsteroidComponent>(out AsteroidComponent? asteroid)
-            || asteroid is null
-            || !asteroidEntity.TryGetComponent<TransformComponent>(out TransformComponent? asteroidTransform)
-            || asteroidTransform is null
-            || !sender.Runtime.Sectors.TryGetSector(asteroidEntity.Id, out SectorId asteroidSector)
-            || asteroidSector != shipSector)
-        {
-            message = "Добыча отклонена: астероид не найден в текущем секторе или уже удалён.";
-            return false;
-        }
-
-        if (!IsFinite(shipTransform.Position)
-            || !IsFinite(asteroidTransform.Position)
-            || Vector3.DistanceSquared(shipTransform.Position, asteroidTransform.Position) > miningRange * miningRange)
-        {
-            message = $"Астероид вне дальности добычи ({miningRange:0} м).";
-            return false;
-        }
-
-        if (asteroid.RemainingReserve <= 0)
-        {
-            SectorEntityLifecycleService.Despawn(sender.Runtime, asteroidEntity.Id);
-            message = "Астероид истощён и удалён.";
-            return false;
-        }
-
-        if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo) || cargo is null)
-        {
-            cargo = new ShipCargoComponent();
-            ship.SetComponent(cargo);
-        }
-
-        int requestedUnits = Math.Min(unitsPerCommand, cargo.FreeCapacity);
-        if (requestedUnits <= 0)
-        {
-            message = $"Грузовой отсек заполнен ({cargo.UsedCapacity}/{cargo.Capacity}).";
-            return false;
-        }
-
-        int extracted = asteroid.Extract(requestedUnits);
-        int acceptedUnits = cargo.AddResource(asteroid.ResourceId, extracted);
-        if (acceptedUnits != extracted)
-            throw new InvalidOperationException("Грузовой отсек изменился во время атомарной добычи.");
-
-        bool depleted = asteroid.RemainingReserve == 0;
-        if (depleted)
-        {
-            SectorEntityLifecycleService.Despawn(sender.Runtime, asteroidEntity.Id);
-        }
-
-        string resourceName = asteroid.ResourceId switch
-        {
-            "iron_ore" => "железной руды",
-            _ => asteroid.ResourceId
-        };
-        message = $"Добыто {acceptedUnits} ед. {resourceName}. Трюм: {cargo.UsedCapacity}/{cargo.Capacity}."
-            + (depleted ? " Астероид полностью истощён и удалён." : $" Остаток астероида: {asteroid.RemainingReserve}/{asteroid.MaximumReserve}.");
-        return acceptedUnits > 0;
-    }
 
     private async Task ProcessBatchCommandAsync(
         ClientConnection sender,
