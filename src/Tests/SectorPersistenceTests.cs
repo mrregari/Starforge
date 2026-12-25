@@ -1018,6 +1018,20 @@ public sealed class SectorPersistenceTests
         Assert.Empty(legacyDestination.Entities.Query<ShipCargoComponent>());
     }
 
+    [Fact]
+    public void StationStorageComponent_EnforcesCapacityAndRejectsInvalidResourceIds()
+    {
+        var storage = new StationStorageComponent(3);
+
+        Assert.Equal(2, storage.AddResource("iron_ore", 2));
+        Assert.Equal(1, storage.AddResource("copper_ore", 2));
+        Assert.Equal(3, storage.UsedCapacity);
+        Assert.Equal(0, storage.FreeCapacity);
+        Assert.Equal(0, storage.AddResource("ice", 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => storage.AddResource("iron_ore", 0));
+        Assert.Throws<ArgumentException>(() => storage.AddResource("invalid resource", 1));
+    }
+
     private static (SectorRuntime Runtime, GameContent Content, GalaxyRegistry Galaxy) CreateRuntimeWithShip()
     {
         GameContent content = ContentLoader.Load();
