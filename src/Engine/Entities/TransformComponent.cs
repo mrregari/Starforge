@@ -4,6 +4,7 @@ using Engine.Scene;
 namespace Engine.Entities;
 
 /// <summary>Компонент положения, поворота и масштаба. Использует существующий Transform движка.</summary>
+[ComponentLifecycle(ComponentLifecyclePolicy.Prototype | Replicated | Persisted)]
 public sealed class TransformComponent : IComponent
 {
     public Transform Transform { get; } = new();
