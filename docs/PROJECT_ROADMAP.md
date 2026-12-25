@@ -444,8 +444,9 @@ Starforge — многопользовательская космическая 
 - [x] Вынести обычное размещение freeform OBB-блоков и resize одного spatial instance в `BuilderSpatialEditCommandService`. `TcpGameServer` сохраняет Builder-mode gate, undo/save, revision и сетевые ответы; mixed legacy/OBB placement остаётся отдельной транзакцией — PR #222 (CI: 30/30 групп, 652/652 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
 - [x] Вынести удаление freeform OBB и смешанной группы legacy + OBB в `BuilderSpatialEditCommandService`. Сервис сохраняет атомарность проверки/удаления и очищает отсоединённые части; `TcpGameServer` оставляет Builder-mode, undo/save, revision и replication — PR #223 (CI: 30/30 групп, 656/656 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
 - [x] Вынести mixed placement legacy + OBB в `BuilderSpatialEditCommandService`; DTO validation делегируется сервису, общая транзакция и rollback остаются в `BlockStructure.TryPlaceMixedBlocks` — PR #224 (CI: 30/30 групп, 659/659 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
-- [x] Вынести массовую legacy grid вставку/удаление в `BuilderBatchEditCommandService`; `TcpGameServer` сохраняет undo transaction, Builder save, revision и сетевой ответ — PR #225 (CI pending).
-- [ ] Продолжить декомпозицию замены типов, зеркалирования и blueprint operations в `TcpGameServer`, сохраняя существующие engine transactions.
+- [x] Вынести массовую legacy grid вставку/удаление в `BuilderBatchEditCommandService`; `TcpGameServer` сохраняет undo transaction, Builder save, revision и сетевой ответ — PR #225 (CI: 30/30 групп, 664/664 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести replace block types и mirror для смешанных legacy + OBB выделений в `BuilderSelectionEditCommandService`; транзакции и rollback остаются в `BlockStructure` — PR #226 (CI pending).
+- [ ] Продолжить извлечение и упрощение blueprint import begin/chunk/commit/cancel handlers, сохраняя upload limits, SHA-256, revision fence и rollback при ошибке persistence.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
