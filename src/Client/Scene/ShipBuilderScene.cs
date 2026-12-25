@@ -112,6 +112,7 @@ public sealed class ShipBuilderScene
     private ShipCargoState? _shipCargoState;
     private StationStorageState? _stationStorageState;
     private readonly HashSet<long> _pendingStationTransferRequests = [];
+    private readonly HashSet<long> _pendingStationRepairRequests = [];
     private SectorId? _controlledSectorId;
     private readonly Dictionary<long, EntityTransformInterpolator> _networkEntities = [];
     private readonly Dictionary<long, RemoteShipState> _remoteShipStates = [];
@@ -1739,6 +1740,7 @@ public sealed class ShipBuilderScene
         bool fireKeyPressed = input.ConsumeFire();
         bool mineKeyPressed = input.ConsumeMineAsteroid();
         bool transferCargoKeyPressed = input.ConsumeTransferCargoToStation();
+        bool repairShipKeyPressed = input.ConsumeRepairShipAtStation();
         if (Mode == ClientGameMode.Gameplay
             && !uiWantsMouse
             && !uiWantsKeyboard
@@ -1759,6 +1761,12 @@ public sealed class ShipBuilderScene
         {
             TransferCargoToStationAtAim();
         }
+
+        if (repairShipKeyPressed && Mode == ClientGameMode.Gameplay
+            && !uiWantsMouse && !uiWantsKeyboard)
+        {
+            RepairShipAtStationAtAim();
+        }
     }
 
     private void ApplyNetworkMessages()
@@ -1774,6 +1782,7 @@ public sealed class ShipBuilderScene
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
                 _pendingStationTransferRequests.Clear();
+                _pendingStationRepairRequests.Clear();
                 _shipCargoState = null;
                 _stationStorageState = null;
                 ClearBlueprintNetworkState(notifyServer: false);
@@ -1889,7 +1898,9 @@ public sealed class ShipBuilderScene
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 if (_pendingStationTransferRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 5f);
-                else if (message.RequestId == 0
+                if (_pendingStationRepairRequests.Remove(message.RequestId))
+                    SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 6f);
+                if (message.RequestId == 0
                     && message.Message.Contains("Ваш корабль уничтожен", StringComparison.Ordinal))
                     SetCombatFeedback(
                         "КОРАБЛЬ УНИЧТОЖЕН — НАЖМИТЕ B, ЧТОБЫ ВЕРНУТЬСЯ В ЛИЧНУЮ ВЕРФЬ",
@@ -5830,31 +5841,16 @@ public sealed class ShipBuilderScene
         }
     }
 
-    private void TransferCargoToStationAtAim()
+    private bool TryFindOutpostAtAim(out long stationEntityId)
     {
-        if (_networkClient is null)
-        {
-            SetCombatFeedback("ДОСТАВКА РЕСУРСОВ ДОСТУПНА В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
-            return;
-        }
-
-        if (CargoUsedCapacity <= 0)
-        {
-            SetCombatFeedback("ТРЮМ ПУСТ — СНАЧАЛА ДОБУДЬТЕ РЕСУРСЫ", accepted: false, durationSeconds: 3f);
-            return;
-        }
-
+        stationEntityId = 0;
         Vector3 direction = _interactionRayDirection;
         float directionLengthSquared = direction.LengthSquared();
         if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-8f)
-        {
-            SetCombatFeedback("НЕКОРРЕКТНОЕ НАПРАВЛЕНИЕ ПРИЦЕЛА", accepted: false, durationSeconds: 3f);
-            return;
-        }
+            return false;
 
         direction = Vector3.Normalize(direction);
         const float maximumAimDistance = 80f;
-        long targetId = 0;
         float bestProjection = float.PositiveInfinity;
         foreach (EntityTransformInterpolator entity in _networkEntities.Values)
         {
@@ -5876,11 +5872,28 @@ public sealed class ShipBuilderScene
             if (Vector3.DistanceSquared(closestPoint, state.Position.ToVector3()) > hitRadius * hitRadius)
                 continue;
 
-            targetId = state.EntityId;
+            stationEntityId = state.EntityId;
             bestProjection = projection;
         }
 
-        if (targetId == 0)
+        return stationEntityId > 0;
+    }
+
+    private void TransferCargoToStationAtAim()
+    {
+        if (_networkClient is null)
+        {
+            SetCombatFeedback("ДОСТАВКА РЕСУРСОВ ДОСТУПНА В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (CargoUsedCapacity <= 0)
+        {
+            SetCombatFeedback("ТРЮМ ПУСТ — СНАЧАЛА ДОБУДЬТЕ РЕСУРСЫ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (!TryFindOutpostAtAim(out long targetId))
         {
             SetCombatFeedback("СТАНЦИЯ НЕ ПОПАЛА В ПРИЦЕЛ — НАВЕДИТЕСЬ НА OUTPOST И НАЖМИТЕ G",
                 accepted: false, durationSeconds: 3f);
@@ -5896,6 +5909,34 @@ public sealed class ShipBuilderScene
         else
         {
             SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС ДОСТАВКИ",
+                accepted: false, durationSeconds: 3f);
+        }
+    }
+
+    private void RepairShipAtStationAtAim()
+    {
+        if (_networkClient is null)
+        {
+            SetCombatFeedback("РЕМОНТ ДОСТУПЕН В СЕТЕВОМ ИГРОВОМ МИРЕ", accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (!TryFindOutpostAtAim(out long stationId))
+        {
+            SetCombatFeedback("СТАНЦИЯ НЕ ПОПАЛА В ПРИЦЕЛ — НАВЕДИТЕСЬ НА OUTPOST И НАЖМИТЕ H",
+                accepted: false, durationSeconds: 3f);
+            return;
+        }
+
+        if (_networkClient.SendRepairShipAtStation(stationId, out long requestId))
+        {
+            _pendingStationRepairRequests.Add(requestId);
+            SetCombatFeedback("ЗАПРОС РЕМОНТА ОТПРАВЛЕН — ОЖИДАНИЕ СЕРВЕРА",
+                accepted: true, durationSeconds: 2f);
+        }
+        else
+        {
+            SetCombatFeedback("НЕ УДАЛОСЬ ОТПРАВИТЬ ЗАПРОС РЕМОНТА",
                 accepted: false, durationSeconds: 3f);
         }
     }
