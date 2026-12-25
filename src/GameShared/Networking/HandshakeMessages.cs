@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 39;
+    public const int Version = 40;
 }
 
 public static class NetworkMessageTypes
@@ -49,6 +49,8 @@ public static class NetworkMessageTypes
     public const string ChatMessage = "chatMessage";
     public const string MineAsteroid = "mineAsteroid";
     public const string ShipCargoSnapshot = "shipCargoSnapshot";
+    public const string TransferCargoToStation = "transferCargoToStation";
+    public const string StationStorageSnapshot = "stationStorageSnapshot";
     public const string BlueprintImportBegin = "blueprintImportBegin";
     public const string BlueprintImportChunk = "blueprintImportChunk";
     public const string BlueprintImportCommit = "blueprintImportCommit";
@@ -120,6 +122,14 @@ public sealed record ClientAsteroidMiningCommand(string Type, long RequestId, lo
     public bool IsValid => Type == NetworkMessageTypes.MineAsteroid
         && RequestId > 0
         && AsteroidEntityId > 0;
+}
+
+/// <summary>Запрос передачи всего помещённого в трюм груза на указанную станцию; объём задаёт сервер.</summary>
+public sealed record ClientStationCargoTransferCommand(string Type, long RequestId, long StationEntityId)
+{
+    public bool IsValid => Type == NetworkMessageTypes.TransferCargoToStation
+        && RequestId > 0
+        && StationEntityId > 0;
 }
 
 /// <summary>Запрос текста секторного чата. Имя отправителя назначает только сервер.</summary>
@@ -672,6 +682,19 @@ public sealed record ShipCargoState(long EntityId, int Capacity, CargoResourceSt
         && Resources.Sum(resource => (long)resource.Amount) <= Capacity;
 }
 
+/// <summary>Полное серверное состояние публичного ресурсного хранилища станции.</summary>
+public sealed record StationStorageState(long EntityId, int Capacity, CargoResourceState[] Resources)
+{
+    public bool IsValid =>
+        EntityId > 0
+        && Capacity is > 0 and <= StationStorageComponent.MaximumCapacity
+        && Resources is { Length: <= StationStorageComponent.MaximumResourceKinds }
+        && Resources.All(resource =>
+            AsteroidComponent.IsValidResourceId(resource.ResourceId) && resource.Amount > 0)
+        && Resources.Select(resource => resource.ResourceId).Distinct(StringComparer.Ordinal).Count() == Resources.Length
+        && Resources.Sum(resource => (long)resource.Amount) <= Capacity;
+}
+
 /// <summary>Сообщение сервера. Снимки имеют возрастающий Revision, чтобы клиент игнорировал устаревшие данные.</summary>
 public sealed record ServerMessage(
     string Type,
@@ -703,4 +726,5 @@ public sealed record ServerMessage(
     float BlueprintMass = 0f,
     float BlueprintBoundsX = 0f,
     float BlueprintBoundsY = 0f,
-    float BlueprintBoundsZ = 0f);
+    float BlueprintBoundsZ = 0f,
+    StationStorageState? StationStorage = null);
