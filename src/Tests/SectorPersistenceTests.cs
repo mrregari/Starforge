@@ -9,6 +9,7 @@ using GameShared.Components;
 using GameShared.Content;
 using GameShared.World;
 using Starforge.Server.World;
+using Starforge.Server.Debugging;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -52,8 +53,13 @@ public sealed class SectorPersistenceTests
         ship.GetComponent<ShipControlComponent>().SetInput(new ShipControlState(0.75f, -0.25f, 0.5f, 0.1f, Strafe: 0.35f));
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
+        Guid expectedPersistentEntityId = ship.GetComponent<PersistentEntityIdComponent>().Value;
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
+        Guid capturedPersistentEntityId = Assert.Single(captured.Entities).PersistentEntityId
+            ?? throw new InvalidDataException("Captured entity has no persistent ID.");
+        Assert.NotEqual(Guid.Empty, expectedPersistentEntityId);
+        Assert.Equal(expectedPersistentEntityId, capturedPersistentEntityId);
         Assert.Equal(SectorSnapshotService.CurrentVersion, captured.Version);
         SpatialBlockSnapshot capturedSpatial = Assert.Single(
             Assert.Single(captured.Entities).Structure!.SpatialBlocks!);
@@ -62,7 +68,7 @@ public sealed class SectorPersistenceTests
         Assert.Equal(BlockShapeKind.BeveledBox, capturedSpatial.ShapeOverride);
         Assert.Equal(new Vector3Snapshot(1f, 2f, 0.25f), capturedSpatial.Size);
 
-        // Зеркальный handedness — отдельное значение enum, оно должно пережить binary snapshot v11.
+        // Зеркальный handedness — отдельное значение enum, оно должно пережить актуальный binary snapshot v12.
         SpatialBlockSnapshot mirroredSpatial = capturedSpatial with
         {
             Health = 1,
@@ -117,6 +123,9 @@ public sealed class SectorPersistenceTests
             Assert.Equal(captured.ContentHash, loaded.ContentHash);
             Assert.Equal(expectedShipId, Assert.Single(loaded.Entities).ShipId);
             Assert.Equal(expectedOwnerPlayerId, Assert.Single(loaded.Entities).OwnerPlayerId);
+            Assert.Equal(expectedPersistentEntityId,
+                Assert.Single(loaded.Entities).PersistentEntityId
+                    ?? throw new InvalidDataException("Loaded entity has no persistent ID."));
             SpatialBlockSnapshot loadedSpatial = Assert.Single(
                 Assert.Single(loaded.Entities).Structure!.SpatialBlocks!);
             Assert.Equal(expectedSpatialId, loadedSpatial.InstanceId);
@@ -132,6 +141,7 @@ public sealed class SectorPersistenceTests
             Entity restored = Assert.Single(destination.Entities.All);
             Assert.Equal(ship.Id, restored.Id);
             Assert.Equal(ship.PrototypeId, restored.PrototypeId);
+            Assert.Equal(expectedPersistentEntityId, restored.GetComponent<PersistentEntityIdComponent>().Value);
             ShipOwnershipComponent restoredOwnership = restored.GetComponent<ShipOwnershipComponent>();
             Assert.Equal(expectedShipId, restoredOwnership.ShipId);
             Assert.Equal(expectedOwnerPlayerId, restoredOwnership.OwnerPlayerId);
@@ -471,6 +481,69 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
+    public void Validate_RequiresUniquePersistentEntityIdsInVersionTwelve()
+    {
+        var (runtime, _, _) = CreateRuntimeWithShip();
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
+        SectorEntitySnapshot entity = Assert.Single(snapshot.Entities);
+
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Validate(snapshot with
+            {
+                Entities = [entity with { PersistentEntityId = null }]
+            }));
+
+        SectorEntitySnapshot duplicateIdentity = entity with
+        {
+            Id = entity.Id + 100,
+            Name = $"{entity.Name} duplicate"
+        };
+        Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Validate(snapshot with
+            {
+                Entities = [entity, duplicateIdentity]
+            }));
+    }
+
+    [Fact]
+    public void LegacySectorSnapshots_MigratePersistentEntityIdsDeterministically()
+    {
+        var (source, content, galaxy) = CreateRuntimeWithShip();
+        SectorSnapshot current = SectorSnapshotService.Capture(source);
+        SectorSnapshot legacy = current with
+        {
+            Version = SectorSnapshotService.EleventhVersion,
+            Entities = current.Entities
+                .Select(entity => entity with { PersistentEntityId = null })
+                .ToArray()
+        };
+
+        SectorSnapshot decodedLegacy = SectorSnapshotBinaryCodec.Deserialize(
+            SectorSnapshotBinaryCodec.Serialize(legacy));
+        Assert.Null(Assert.Single(decodedLegacy.Entities).PersistentEntityId);
+
+        var firstManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime firstRuntime = firstManager.GetOrCreate(decodedLegacy.SectorId);
+        SectorSnapshotService.Restore(decodedLegacy, firstRuntime, content);
+        Entity firstRestored = Assert.Single(firstRuntime.Entities.All);
+        Guid firstPersistentId = firstRestored.GetComponent<PersistentEntityIdComponent>().Value;
+
+        var secondManager = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime secondRuntime = secondManager.GetOrCreate(decodedLegacy.SectorId);
+        SectorSnapshotService.Restore(decodedLegacy, secondRuntime, content);
+        Entity secondRestored = Assert.Single(secondRuntime.Entities.All);
+        Guid secondPersistentId = secondRestored.GetComponent<PersistentEntityIdComponent>().Value;
+
+        Assert.NotEqual(Guid.Empty, firstPersistentId);
+        Assert.Equal(firstPersistentId, secondPersistentId);
+        Assert.Equal(firstRestored.Id, secondRestored.Id);
+        Assert.NotEqual(
+            Assert.Single(current.Entities).PersistentEntityId
+                ?? throw new InvalidDataException("Current entity has no persistent ID."),
+            firstPersistentId);
+    }
+
+    [Fact]
     public void Capture_RejectsComponentsWithoutPersistenceCodec()
     {
         var (runtime, _, _) = CreateRuntimeWithShip();
@@ -481,14 +554,69 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void Restore_RejectsIncompatibleContentHashBeforeCreatingEntities()
+    public void Restore_MigratesContentHashWhenAllStoredPrototypesRemainAvailable()
     {
         var (source, content, galaxy) = CreateRuntimeWithShip();
-        SectorSnapshot snapshot = SectorSnapshotService.Capture(source) with { ContentHash = "different-content" };
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(source) with { ContentHash = "previous-content-hash" };
+        var updatedContent = new GameContent(
+            content.Prototypes,
+            content.Blocks,
+            GameComponentFactories.CreateDefault(),
+            "updated-content-hash");
+        var destinationManager = new SectorRuntimeManager(galaxy, updatedContent);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+
+        bool migrated = SectorSnapshotService.Restore(snapshot, destination, updatedContent);
+
+        Assert.True(migrated);
+        Entity restored = Assert.Single(destination.Entities.All);
+        Assert.Equal(snapshot.Entities[0].Id, restored.Id);
+        Assert.Equal(snapshot.Entities[0].PrototypeId, restored.PrototypeId);
+    }
+
+    [Fact]
+    public void Restore_RejectsMissingPrototypeDuringContentMigrationBeforeCreatingEntities()
+    {
+        var (source, content, galaxy) = CreateRuntimeWithShip();
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(source);
+        Entity secondShip = source.Entities.Spawn("ship_scout");
+        SectorEntityLifecycleService.RegisterExisting(source, secondShip);
+        snapshot = SectorSnapshotService.Capture(source) with
+        {
+            ContentHash = "previous-content-hash",
+            Entities =
+            [
+                SectorSnapshotService.Capture(source).Entities[0],
+                SectorSnapshotService.Capture(source).Entities[1] with { PrototypeId = "removed_ship_prototype" }
+            ]
+        };
+        var updatedContent = new GameContent(
+            content.Prototypes,
+            content.Blocks,
+            GameComponentFactories.CreateDefault(),
+            "updated-content-hash");
+        var destinationManager = new SectorRuntimeManager(galaxy, updatedContent);
+        SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
+
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Restore(snapshot, destination, updatedContent));
+
+        Assert.Contains("removed_ship_prototype", exception.Message, StringComparison.Ordinal);
+        Assert.Empty(destination.Entities.All);
+    }
+
+    [Fact]
+    public void Restore_StillRejectsSnapshotsFromDifferentSectorSeed()
+    {
+        var (source, content, galaxy) = CreateRuntimeWithShip();
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(source) with { Seed = 9999 };
         var destinationManager = new SectorRuntimeManager(galaxy, content);
         SectorRuntime destination = destinationManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
 
-        Assert.Throws<InvalidDataException>(() => SectorSnapshotService.Restore(snapshot, destination, content));
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
+            SectorSnapshotService.Restore(snapshot, destination, content));
+
+        Assert.Contains("Seed:", exception.Message, StringComparison.Ordinal);
         Assert.Empty(destination.Entities.All);
     }
 
@@ -500,9 +628,11 @@ public sealed class SectorPersistenceTests
         ship.GetComponent<ShipControlComponent>().SetInput(
             new ShipControlState(0.5f, 0f, 0f, 0f, Strafe: 1f));
 
-        SectorSnapshot legacy = SectorSnapshotService.Capture(runtime) with
+        SectorSnapshot current = SectorSnapshotService.Capture(runtime);
+        SectorSnapshot legacy = current with
         {
-            Version = SectorSnapshotService.LegacyVersion
+            Version = SectorSnapshotService.LegacyVersion,
+            Entities = current.Entities.Select(entity => entity with { PersistentEntityId = null }).ToArray()
         };
 
         byte[] payload = SectorSnapshotBinaryCodec.Serialize(legacy);
@@ -532,7 +662,8 @@ public sealed class SectorPersistenceTests
         var duplicate = new SectorEntitySnapshot(
             1, "ship_scout", "Scout",
             new TransformSnapshot(default, new QuaternionSnapshot(0, 0, 0, 1), new Vector3Snapshot(1, 1, 1)),
-            null, null);
+            null, null,
+            PersistentEntityId: Guid.NewGuid());
         Assert.Throws<InvalidDataException>(() =>
             SectorSnapshotService.Validate(valid with { Entities = [duplicate, duplicate] }));
     }
@@ -546,6 +677,7 @@ public sealed class SectorPersistenceTests
         SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Entity ship = source.Entities.Spawn("ship_scout");
         ship.SetComponent(new ShipStructureComponent(new BlockStructure("Scout", 21, 13, 31, content.Blocks)));
+        source.Sectors.Register(ship, source.Id);
 
         SectorSnapshot captured = SectorSnapshotService.Capture(source);
         SectorEntitySnapshot entity = Assert.Single(captured.Entities);
@@ -577,6 +709,7 @@ public sealed class SectorPersistenceTests
         var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
         Assert.True(structure.PlaceBlockAt(structure.Core.X + 1, structure.Core.Y, structure.Core.Z, "block_hull"));
         ship.SetComponent(new ShipStructureComponent(structure));
+        runtime.Sectors.Register(ship, runtime.Id);
 
         SectorSnapshot current = SectorSnapshotService.Capture(runtime);
         SectorEntitySnapshot currentEntity = Assert.Single(current.Entities);
@@ -606,7 +739,8 @@ public sealed class SectorPersistenceTests
             Version = SectorSnapshotService.ThirdVersion,
             Entities = [currentEntity with
             {
-                Structure = currentStructure with { Blocks = legacyBlocks }
+                Structure = currentStructure with { Blocks = legacyBlocks },
+                PersistentEntityId = null
             }]
         };
         SectorSnapshot decodedV3 = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(legacyV3));
@@ -635,7 +769,8 @@ public sealed class SectorPersistenceTests
             Version = SectorSnapshotService.FourthVersion,
             Entities = [entity with
             {
-                Structure = shipStructure with { SpatialBlocks = null }
+                Structure = shipStructure with { SpatialBlocks = null },
+                PersistentEntityId = null
             }]
         };
 
@@ -754,9 +889,11 @@ public sealed class SectorPersistenceTests
         ship.SetComponent(new SectorComponent(source.Id));
         source.Sectors.Register(ship, source.Id);
 
-        SectorSnapshot legacySnapshot = SectorSnapshotService.Capture(source) with
+        SectorSnapshot currentSnapshot = SectorSnapshotService.Capture(source);
+        SectorSnapshot legacySnapshot = currentSnapshot with
         {
-            Version = SectorSnapshotService.SixthVersion
+            Version = SectorSnapshotService.SixthVersion,
+            Entities = currentSnapshot.Entities.Select(entity => entity with { PersistentEntityId = null }).ToArray()
         };
         Assert.Single(legacySnapshot.Entities);
 
@@ -871,6 +1008,7 @@ public sealed class SectorPersistenceTests
         Assert.True(structure.SetBlockParameter(x, y, z, "enabled", ParameterValue.Boolean(true)));
         Assert.True(structure.SetBlockParameter(x, y, z, "offset", ParameterValue.Vector(new Vector3(1, 2, 3))));
         ship.SetComponent(new ShipStructureComponent(structure));
+        runtime.Sectors.Register(ship, runtime.Id);
 
         SectorSnapshot snapshot = SectorSnapshotService.Capture(runtime);
         SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(SectorSnapshotBinaryCodec.Serialize(snapshot));
@@ -924,7 +1062,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV11_RoundTripsAsteroidCargoAndStationStorageAndMigratesOlderVersions()
+    public void SectorSnapshotV12_RoundTripsPersistentIdentityAndResourceStateAndMigratesOlderVersions()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);
@@ -984,7 +1122,7 @@ public sealed class SectorPersistenceTests
         {
             Version = SectorSnapshotService.TenthVersion,
             Entities = captured.Entities
-                .Select(entity => entity with { StationStorage = null })
+                .Select(entity => entity with { StationStorage = null, PersistentEntityId = null })
                 .ToArray()
         };
         SectorSnapshot decodedV10 = SectorSnapshotBinaryCodec.Deserialize(
@@ -1003,7 +1141,13 @@ public sealed class SectorPersistenceTests
         {
             Version = SectorSnapshotService.SeventhVersion,
             Entities = captured.Entities
-                .Select(entity => entity with { Asteroid = null, Cargo = null, StationStorage = null })
+                .Select(entity => entity with
+                {
+                    Asteroid = null,
+                    Cargo = null,
+                    StationStorage = null,
+                    PersistentEntityId = null
+                })
                 .ToArray()
         };
         SectorSnapshot decodedV7 = SectorSnapshotBinaryCodec.Deserialize(
@@ -1050,5 +1194,89 @@ public sealed class SectorPersistenceTests
     private static string GetSnapshotPath(string directory, SectorId sectorId) =>
         Path.Combine(directory, $"sector-{sectorId.Value:N}.sfsave");
 
+    [Engine.Entities.ComponentStatePolicyAttribute(
+        Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Persisted)]
     private sealed class UnsupportedTestComponent : IComponent { }
+    [Fact]
+    public void ComponentStatePolicies_AllProductionComponentsDeclareValidContracts()
+    {
+        ComponentStatePolicyContract.ValidateAssembly(typeof(Entity).Assembly);
+        ComponentStatePolicyContract.ValidateAssembly(typeof(AsteroidComponent).Assembly);
+        ComponentStatePolicyContract.ValidateAssembly(typeof(DeveloperSpawnedEntityComponent).Assembly);
+    }
+
+    [Fact]
+    public void ComponentStatePolicies_DescribeCurrentPrototypeRuntimePersistenceAndReplicationBoundaries()
+    {
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData
+                | ComponentStatePolicy.RuntimeState
+                | ComponentStatePolicy.Replicated
+                | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<TransformComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData,
+            ComponentStatePolicyContract.GetRequiredPolicy<ShipBlockComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<AsteroidComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState,
+            ComponentStatePolicyContract.GetRequiredPolicy<DynamicColliderComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<ShipControlComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<ShipStructureComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<ShipCargoComponent>());
+        Assert.Equal(
+            ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated | ComponentStatePolicy.Persisted,
+            ComponentStatePolicyContract.GetRequiredPolicy<StationStorageComponent>());
+    }
+
+    [Fact]
+    public void ComponentStatePolicies_RejectMissingAndInvalidDeclarations()
+    {
+        Assert.Throws<InvalidOperationException>(
+            () => ComponentStatePolicyContract.GetRequiredPolicy(typeof(UnclassifiedTestComponent)));
+        Assert.Throws<InvalidOperationException>(
+            () => ComponentStatePolicyContract.GetRequiredPolicy(typeof(ReplicatedWithoutRuntimeTestComponent)));
+    }
+
+    [Fact]
+    public void SectorSnapshot_IgnoresDeclaredRuntimeOnlyComponentsButRejectsUnsupportedPersistedComponents()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+
+        Entity runtimeOnly = home.Entities.Spawn("ship_scout");
+        runtimeOnly.AddComponent(new RuntimeOnlyTestComponent());
+        home.Sectors.Register(runtimeOnly, home.Id);
+        SectorSnapshot snapshot = SectorSnapshotService.Capture(home);
+        Assert.Contains(snapshot.Entities, saved => saved.Id == runtimeOnly.Id);
+
+        Entity unsupportedPersistent = home.Entities.Spawn("ship_scout");
+        unsupportedPersistent.AddComponent(new UnsupportedPersistedTestComponent());
+        home.Sectors.Register(unsupportedPersistent, home.Id);
+        Assert.Throws<NotSupportedException>(() => SectorSnapshotService.Capture(home));
+    }
+
+    [Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState)]
+    private sealed class RuntimeOnlyTestComponent : IComponent { }
+
+    [Engine.Entities.ComponentStatePolicyAttribute(
+        Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Persisted)]
+    private sealed class UnsupportedPersistedTestComponent : IComponent { }
+
+    private sealed class UnclassifiedTestComponent : IComponent { }
+
+    [Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.Replicated)]
+    private sealed class ReplicatedWithoutRuntimeTestComponent : IComponent { }
+
+
 }

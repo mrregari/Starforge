@@ -548,7 +548,7 @@ public static class ShipBuilderUi
             ImGui.Text("SHIP CONTROL ACTIVE"u8);
             ImGui.Separator();
             ImGui.Text("MOUSE  AIM SHIP DIRECTION"u8);
-            ImGui.Text("RMB  FREE LOOK AROUND SHIP"u8);
+            ImGui.Text("RMB  RESERVED FOR FUTURE FIRE"u8);
             ImGui.Text("W / S  FORWARD / REVERSE"u8);
             ImGui.Text("A / D  LEFT / RIGHT"u8);
             ImGui.Text("X / Z  ROLL LEFT / RIGHT"u8);

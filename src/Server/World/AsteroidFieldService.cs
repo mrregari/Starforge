@@ -16,6 +16,7 @@ public static class AsteroidFieldService
     private const float MinimumRadius = 85f;
     private const float RadiusRange = 135f;
     private const float MinimumSeparation = 24f;
+    public const int MaximumPlacementAttemptsPerAsteroid = 64;
 
     public static int Initialize(SectorRuntime runtime)
     {
@@ -40,34 +41,33 @@ public static class AsteroidFieldService
             Vector3 position = FindPosition(ref random, positions);
             positions.Add(position);
 
-            Entity asteroid = runtime.Entities.Spawn("asteroid_small");
-            asteroid.Name = $"Астероид {index + 1:00}";
-            asteroid.SetComponent(new AsteroidComponent(
-                AsteroidComponent.DefaultResourceId,
-                AsteroidComponent.DefaultMaximumReserve,
-                AsteroidComponent.DefaultMaximumReserve));
+            SectorEntityLifecycleService.Spawn(runtime, "asteroid_small", asteroid =>
+            {
+                asteroid.Name = $"Астероид {index + 1:00}";
+                asteroid.SetComponent(new AsteroidComponent(
+                    AsteroidComponent.DefaultResourceId,
+                    AsteroidComponent.DefaultMaximumReserve,
+                    AsteroidComponent.DefaultMaximumReserve));
 
-            TransformComponent transform = asteroid.GetComponent<TransformComponent>();
-            transform.Position = position;
-            transform.Rotation = Quaternion.CreateFromYawPitchRoll(
-                random.NextFloat() * MathF.Tau,
-                random.NextFloat() * MathF.Tau,
-                random.NextFloat() * MathF.Tau);
-            float scale = 0.8f + random.NextFloat() * 0.7f;
-            transform.Scale = new Vector3(scale);
+                TransformComponent transform = asteroid.GetComponent<TransformComponent>();
+                transform.Position = position;
+                transform.Rotation = Quaternion.CreateFromYawPitchRoll(
+                    random.NextFloat() * MathF.Tau,
+                    random.NextFloat() * MathF.Tau,
+                    random.NextFloat() * MathF.Tau);
+                float scale = 0.8f + random.NextFloat() * 0.7f;
+                transform.Scale = new Vector3(scale);
 
-            PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
-            physics.LinearVelocity = new Vector3(
-                (random.NextFloat() - 0.5f) * 0.18f,
-                (random.NextFloat() - 0.5f) * 0.18f,
-                (random.NextFloat() - 0.5f) * 0.18f);
-            physics.AngularVelocity = new Vector3(
-                (random.NextFloat() - 0.5f) * 0.08f,
-                (random.NextFloat() - 0.5f) * 0.08f,
-                (random.NextFloat() - 0.5f) * 0.08f);
-
-            asteroid.SetComponent(new SectorComponent(runtime.Id));
-            runtime.Sectors.Register(asteroid, runtime.Id);
+                PhysicsComponent physics = asteroid.GetComponent<PhysicsComponent>();
+                physics.LinearVelocity = new Vector3(
+                    (random.NextFloat() - 0.5f) * 0.18f,
+                    (random.NextFloat() - 0.5f) * 0.18f,
+                    (random.NextFloat() - 0.5f) * 0.18f);
+                physics.AngularVelocity = new Vector3(
+                    (random.NextFloat() - 0.5f) * 0.08f,
+                    (random.NextFloat() - 0.5f) * 0.08f,
+                    (random.NextFloat() - 0.5f) * 0.08f);
+            });
             spawned++;
         }
 
@@ -90,7 +90,7 @@ public static class AsteroidFieldService
 
     private static Vector3 FindPosition(ref DeterministicRandom random, IReadOnlyList<Vector3> existing)
     {
-        for (int attempt = 0; attempt < 64; attempt++)
+        for (int attempt = 0; attempt < MaximumPlacementAttemptsPerAsteroid; attempt++)
         {
             float z = random.NextFloat() * 2f - 1f;
             float angle = random.NextFloat() * MathF.Tau;
