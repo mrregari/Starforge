@@ -381,7 +381,7 @@ public static class SectorSnapshotService
                         new KeyValuePair<string, int>(resource.ResourceId, resource.Amount))));
             }
 
-            SectorEntityLifecycleService.RegisterRestored(runtime, entity);
+            SectorEntityLifecycleService.RegisterExisting(runtime, entity);
         }
     }
 
