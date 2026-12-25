@@ -210,9 +210,6 @@ public sealed class SectorRuntimeManager
                 AsteroidFieldService.Initialize(runtime);
             }
 
-            // Станция — постоянная точка доставки. Проверка выполняется и после restore,
-            // чтобы runtime из старого snapshot без станции мог безопасно получить её.
-            MiningOutpostService.EnsureInitialized(runtime);
             return runtime;
         }
         finally
