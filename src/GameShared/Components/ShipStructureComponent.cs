@@ -8,6 +8,7 @@ using GameShared.Systems;
 namespace GameShared.Components;
 
 /// <summary>Авторитетная блочная конструкция корабля, принадлежащая ECS-сущности.</summary>
+[ComponentLifecycle(ComponentLifecyclePolicy.Replicated | ComponentLifecyclePolicy.Persisted)]
 public sealed class ShipStructureComponent(BlockStructure structure) : IComponent
 {
     private long _cachedGeometryRevision = long.MinValue;
