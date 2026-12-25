@@ -1,5 +1,6 @@
 using Engine.Entities;
 using GameShared.Components;
+using GameShared.World;
 
 namespace Starforge.Server.World;
 
