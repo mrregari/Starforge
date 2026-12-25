@@ -1006,7 +1006,7 @@ public sealed class SectorPersistenceTests
     }
 
     [Fact]
-    public void SectorSnapshotV11_RoundTripsAsteroidCargoAndStationStorageAndMigratesOlderVersions()
+    public void SectorSnapshotV12_RoundTripsPersistentIdentityAndResourceStateAndMigratesOlderVersions()
     {
         (SectorRuntime source, GameContent content, GalaxyRegistry galaxy) = CreateRuntimeWithShip();
         Entity ship = Assert.Single(source.Entities.All);
