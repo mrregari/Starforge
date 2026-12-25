@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Reflection;
 using System.Text.Json;
 using Engine.Entities;
 using Engine.Prototypes;
@@ -13,6 +14,73 @@ namespace Starforge.Tests;
 
 public sealed class EntityRuntimeTests
 {
+    [Fact]
+    public void ComponentLifecyclePolicies_AreExplicitForEveryProductionComponent()
+    {
+        Assembly[] assemblies =
+        [
+            typeof(Entity).Assembly,
+            typeof(AsteroidComponent).Assembly,
+            typeof(DeveloperSpawnedEntityComponent).Assembly
+        ];
+
+        Type[] componentTypes = assemblies
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type =>
+                type.IsClass
+                && !type.IsAbstract
+                && typeof(IComponent).IsAssignableFrom(type))
+            .Distinct()
+            .ToArray();
+
+        Assert.NotEmpty(componentTypes);
+        foreach (Type componentType in componentTypes)
+        {
+            ComponentLifecycleAttribute? lifecycle =
+                Attribute.GetCustomAttribute(componentType, typeof(ComponentLifecycleAttribute))
+                    as ComponentLifecycleAttribute;
+            Assert.True(
+                lifecycle is not null,
+                $"Компонент {componentType.FullName} должен объявлять ComponentLifecycleAttribute.");
+            Assert.NotEqual(ComponentLifecyclePolicy.None, lifecycle!.Policy);
+        }
+
+        AssertPolicy<TransformComponent>(
+            ComponentLifecyclePolicy.Prototype
+            | ComponentLifecyclePolicy.Replicated
+            | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<ShipBlockComponent>(ComponentLifecyclePolicy.Prototype);
+        AssertPolicy<ShipActuatorComponent>(ComponentLifecyclePolicy.Prototype);
+        AssertPolicy<DynamicColliderComponent>(ComponentLifecyclePolicy.Prototype);
+        AssertPolicy<PhysicsComponent>(
+            ComponentLifecyclePolicy.Prototype | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<ShipControlComponent>(
+            ComponentLifecyclePolicy.Prototype | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<ShipStructureComponent>(
+            ComponentLifecyclePolicy.Replicated | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<ShipOwnershipComponent>(ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<PersistentEntityIdComponent>(ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<AsteroidComponent>(ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<ShipCargoComponent>(
+            ComponentLifecyclePolicy.Replicated | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<StationStorageComponent>(
+            ComponentLifecyclePolicy.Prototype
+            | ComponentLifecyclePolicy.Replicated
+            | ComponentLifecyclePolicy.Persisted);
+        AssertPolicy<SectorComponent>(ComponentLifecyclePolicy.Derived);
+        AssertPolicy<DeveloperSpawnedEntityComponent>(ComponentLifecyclePolicy.Transient);
+    }
+
+    private static void AssertPolicy<TComponent>(ComponentLifecyclePolicy expected)
+        where TComponent : class, IComponent
+    {
+        ComponentLifecycleAttribute? lifecycle =
+            Attribute.GetCustomAttribute(typeof(TComponent), typeof(ComponentLifecycleAttribute))
+                as ComponentLifecycleAttribute;
+        Assert.NotNull(lifecycle);
+        Assert.Equal(expected, lifecycle.Policy);
+    }
+
     [Fact]
     public void ShipControlSystem_FreezesDestroyedShipAndClearsInput()
     {
