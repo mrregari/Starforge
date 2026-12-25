@@ -350,6 +350,77 @@ public sealed class ShipBlueprintFileStore
         }
     }
 
+    /// <summary>Экспортирует чертёж в выбранный пользователем файл вне локальной библиотеки.</summary>
+    public async Task ExportAsync(
+        Guid id,
+        string destinationPath,
+        bool overwrite = false,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateId(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        string destination = Path.GetFullPath(destinationPath);
+        if (!string.Equals(Path.GetExtension(destination), FileExtension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Файл экспорта должен иметь расширение {FileExtension}.");
+        EnsureOutsideLibrary(destination);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ShipBlueprintDocument? document = await LoadAsync(id, cancellationToken);
+        if (document is null)
+            throw new FileNotFoundException("Выбранный чертёж не найден в локальной библиотеке.");
+
+        string? directory = Path.GetDirectoryName(destination);
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            throw new DirectoryNotFoundException("Каталог экспорта не существует.");
+
+        if (File.Exists(destination))
+        {
+            RejectReparsePoint(destination);
+            if (!overwrite)
+                throw new IOException("Файл экспорта уже существует; явное разрешение перезаписи не задано.");
+        }
+
+        await WriteAtomicallyAsync(
+            destination,
+            ShipBlueprintService.Serialize(document),
+            overwrite,
+            cancellationToken);
+    }
+
+    /// <summary>Импортирует внешний файл, проверяет его структуру и совместимость и создаёт новую запись библиотеки.</summary>
+    public async Task<Guid> ImportAsync(
+        string sourcePath,
+        BlockRegistry registry,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentNullException.ThrowIfNull(registry);
+        string source = Path.GetFullPath(sourcePath);
+        if (!string.Equals(Path.GetExtension(source), FileExtension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Файл импорта должен иметь расширение {FileExtension}.");
+
+        cancellationToken.ThrowIfCancellationRequested();
+        RejectReparsePoint(source);
+        byte[] contents = await ReadBoundedFileAsync(source, cancellationToken);
+        ShipBlueprintDocument document = ShipBlueprintService.Deserialize(contents);
+        ShipBlueprintService.Validate(document, registry);
+        return await SaveNewAsync(document, cancellationToken);
+    }
+
+    private void EnsureOutsideLibrary(string path)
+    {
+        string relative = Path.GetRelativePath(_rootDirectory, path);
+        bool isInsideLibrary = !Path.IsPathRooted(relative)
+            && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+
+        if (isInsideLibrary)
+        {
+            throw new InvalidDataException("Экспорт должен находиться вне каталога внутренней библиотеки чертежей.");
+        }
+    }
+
     private async Task WriteAtomicallyAsync(
         string destination,
         byte[] contents,

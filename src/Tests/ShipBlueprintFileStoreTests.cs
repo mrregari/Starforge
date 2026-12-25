@@ -1,4 +1,7 @@
 using Engine.Structures;
+using Engine.Prototypes;
+using Engine.World;
+using GameShared.Content;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -20,6 +23,35 @@ public sealed class ShipBlueprintFileStoreTests
                     1.5f, 1f, 1f,
                     0f, 0f, 0f, 1f)
             ]);
+    }
+
+    private static BlockRegistry CreateRegistry(bool includeHull = true)
+    {
+        var prototypes = new PrototypeManager();
+        prototypes.LoadYaml("""
+            id: core
+            name: Core
+            components:
+              - type: shipBlock
+                properties:
+                  mass: "10"
+                  maxHealth: "100"
+                  isCore: "true"
+                  canResize: "false"
+            """);
+        if (includeHull)
+        {
+            prototypes.LoadYaml("""
+                id: hull
+                name: Hull
+                components:
+                  - type: shipBlock
+                    properties:
+                      mass: "2"
+                      maxHealth: "100"
+                """);
+        }
+        return BlockRegistry.Build(prototypes, GameComponentFactories.CreateDefault());
     }
 
     private static string CreateTemporaryDirectory() =>
@@ -326,4 +358,91 @@ public sealed class ShipBlueprintFileStoreTests
                 Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ExportAndImport_RoundTripPortableBlueprintBetweenLibraries()
+    {
+        string workspace = CreateTemporaryDirectory();
+        string sourceLibrary = Path.Combine(workspace, "source");
+        string targetLibrary = Path.Combine(workspace, "target");
+        string exportPath = Path.Combine(workspace, "Scout" + ShipBlueprintFileStore.FileExtension);
+        try
+        {
+            var sourceStore = new ShipBlueprintFileStore(sourceLibrary);
+            var targetStore = new ShipBlueprintFileStore(targetLibrary);
+            ShipBlueprintDocument original = CreateDocument("Portable Scout");
+            Guid originalId = await sourceStore.SaveNewAsync(original);
+
+            await sourceStore.ExportAsync(originalId, exportPath);
+            Guid importedId = await targetStore.ImportAsync(exportPath, CreateRegistry());
+
+            Assert.NotEqual(originalId, importedId);
+            ShipBlueprintDocument? imported = await targetStore.LoadAsync(importedId);
+            Assert.NotNull(imported);
+            Assert.Equal(original.Name, imported.Name);
+            Assert.Equal(original.CorePrototypeId, imported.CorePrototypeId);
+            Assert.Equal(original.Blocks, imported.Blocks);
+            Assert.Single(await targetStore.ListAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExportAsync_RequiresExplicitOverwriteAndRejectsInternalLibraryPath()
+    {
+        string workspace = CreateTemporaryDirectory();
+        string root = Path.Combine(workspace, "library");
+        string exportPath = Path.Combine(workspace, "Scout" + ShipBlueprintFileStore.FileExtension);
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            Guid id = await store.SaveNewAsync(CreateDocument());
+            await store.ExportAsync(id, exportPath);
+
+            await Assert.ThrowsAsync<IOException>(() => store.ExportAsync(id, exportPath));
+            await store.ExportAsync(id, exportPath, overwrite: true);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                store.ExportAsync(id, Path.Combine(root, "external" + ShipBlueprintFileStore.FileExtension), overwrite: true));
+        }
+        finally
+        {
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportAsync_RejectsIncompatibleAndOversizedExternalFiles()
+    {
+        string workspace = CreateTemporaryDirectory();
+        string incompatiblePath = Path.Combine(workspace, "incompatible" + ShipBlueprintFileStore.FileExtension);
+        string oversizedPath = Path.Combine(workspace, "oversized" + ShipBlueprintFileStore.FileExtension);
+        try
+        {
+            Directory.CreateDirectory(workspace);
+            await File.WriteAllBytesAsync(
+                incompatiblePath,
+                ShipBlueprintService.Serialize(CreateDocument()) );
+            await File.WriteAllBytesAsync(
+                oversizedPath,
+                new byte[ShipBlueprintService.MaximumDocumentBytes + 1]);
+
+            var store = new ShipBlueprintFileStore(Path.Combine(workspace, "library"));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                store.ImportAsync(incompatiblePath, CreateRegistry(includeHull: false)));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                store.ImportAsync(oversizedPath, CreateRegistry()));
+            Assert.Empty(await store.ListAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(workspace))
+                Directory.Delete(workspace, recursive: true);
+        }
+    }
+
 }
