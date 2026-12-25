@@ -100,10 +100,13 @@ public sealed class SectorManagerTests
         Entity ship = CreateSectorShip(entities, localPosition, Home);
         var sectors = new SectorManager();
         sectors.Register(ship, Home);
+        Guid persistentId = ship.GetComponent<PersistentEntityIdComponent>().Value;
+        Assert.NotEqual(Guid.Empty, persistentId);
 
         bool moved = sectors.TryMoveToSector(ship, Distant);
 
         Assert.True(moved);
+        Assert.Equal(persistentId, ship.GetComponent<PersistentEntityIdComponent>().Value);
         Assert.DoesNotContain(ship.Id, sectors.GetEntityIds(Home));
         Assert.Contains(ship.Id, sectors.GetEntityIds(Distant));
         Assert.True(sectors.TryGetSector(ship.Id, out SectorId current));
@@ -123,6 +126,25 @@ public sealed class SectorManagerTests
         Entity registered = CreateSectorShip(entities, Vector3.Zero, Home);
         sectors.Register(registered, Home);
         Assert.False(sectors.TryMoveToSector(registered, default));
+    }
+
+    [Fact]
+    public void SectorManager_RejectsDuplicatePersistentIdsWithinARuntime()
+    {
+        EntityManager entities = CreateEntityManager();
+        Entity first = CreateSectorShip(entities, Vector3.Zero, Home);
+        Entity duplicate = CreateSectorShip(entities, Vector3.One, Home);
+        var sectors = new SectorManager();
+
+        sectors.Register(first, Home);
+        Guid persistentId = first.GetComponent<PersistentEntityIdComponent>().Value;
+        duplicate.SetComponent(new PersistentEntityIdComponent(persistentId));
+
+        Assert.Throws<InvalidOperationException>(() => sectors.Register(duplicate, Home));
+        Assert.True(sectors.TryGetSector(first.Id, out SectorId firstSector));
+        Assert.Equal(Home, firstSector);
+        Assert.False(sectors.TryGetSector(duplicate.Id, out _));
+        Assert.Equal(1, sectors.TrackedEntityCount);
     }
 
     [Fact]
