@@ -231,7 +231,7 @@ public sealed class SectorRuntimeTests
 
         Assert.Equal(entityCountBefore + 1, home.Entities.Count);
         Assert.Equal(trackedCountBefore + 1, home.Sectors.TrackedEntityCount);
-        Assert.Equal(1, home.Entities.Query<AsteroidComponent>().Count());
+        _ = Assert.Single(home.Entities.Query<AsteroidComponent>());
     }
 
     [Fact]
