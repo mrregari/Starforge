@@ -2405,7 +2405,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteMoveCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderTransformCommandResult result =
+                        BuilderTransformCommandService.ExecuteMove(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2437,17 +2443,10 @@ public sealed class TcpGameServer(
                 && command.LegacySources is not null
                 && command.SpatialInstanceIds is not null)
             {
-                var legacySources = command.LegacySources
-                    .Select(cell => (cell.X, cell.Y, cell.Z))
-                    .ToArray();
-                var offset = new Vector3(command.DeltaX, command.DeltaY, command.DeltaZ);
-                accepted = sender.BuilderWorld.TryMoveMixedBlocks(
-                    legacySources,
-                    command.SpatialInstanceIds,
-                    offset);
-                message = accepted
-                    ? $"Смешанно перемещено блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
-                    : "Смешанное перемещение отклонено: проверь границы, коллизии и связность всей конструкции.";
+                BuilderTransformCommandResult result =
+                    BuilderTransformCommandService.ExecuteMixedMove(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
         }
 
@@ -2466,27 +2465,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteMoveCommand(
-        BlockStructure world,
-        ClientBlockMoveCommand command,
-        out string message)
-    {
-        message = "Некорректная команда переноса.";
-        if (!command.IsValid || command.Sources is null)
-            return false;
-
-        var sources = command.Sources
-            .Select(cell => (cell.X, cell.Y, cell.Z))
-            .ToArray();
-        if (!world.TryMoveBlocks(sources, command.DeltaX, command.DeltaY, command.DeltaZ))
-        {
-            message = "Перенос отклонён: исходные блоки должны существовать, цель — быть свободной, а весь корабль — оставаться связанным с ядром.";
-            return false;
-        }
-
-        message = $"Перемещено блоков: {sources.Length}.";
-        return true;
-    }
 
     private async Task ProcessRotateCommandAsync(
         ClientConnection sender,
@@ -2498,7 +2476,13 @@ public sealed class TcpGameServer(
         lock (_simulationLock)
         {
             if (sender.IsBuilderMode)
-                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() => TryExecuteRotateCommand(sender.BuilderWorld, command, out message));
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    BuilderTransformCommandResult result =
+                        BuilderTransformCommandService.ExecuteRotate(sender.BuilderWorld, command);
+                    message = result.Message;
+                    return result.Accepted;
+                });
         }
         if (accepted)
             sender.Revision++;
@@ -2528,19 +2512,10 @@ public sealed class TcpGameServer(
                 && command.LegacySources is not null
                 && command.SpatialInstanceIds is not null)
             {
-                var legacySources = command.LegacySources
-                    .Select(cell => (cell.X, cell.Y, cell.Z))
-                    .ToArray();
-                var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
-                accepted = sender.BuilderWorld.TryRotateMixedBlocks(
-                    legacySources,
-                    command.SpatialInstanceIds,
-                    pivot,
-                    command.Axis,
-                    command.QuarterTurns);
-                message = accepted
-                    ? $"Смешанно повернуто блоков: {legacySources.Length + command.SpatialInstanceIds.Length}."
-                    : "Смешанный поворот отклонён: проверь pivot, коллизии и связность всей конструкции.";
+                BuilderTransformCommandResult result =
+                    BuilderTransformCommandService.ExecuteMixedRotate(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
         }
 
@@ -2559,28 +2534,6 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
-    private static bool TryExecuteRotateCommand(
-        BlockStructure world,
-        ClientBlockRotateCommand command,
-        out string message)
-    {
-        message = "Некорректная команда поворота.";
-        if (!command.IsValid || command.Sources is null)
-            return false;
-
-        var sources = command.Sources
-            .Select(cell => (cell.X, cell.Y, cell.Z))
-            .ToArray();
-        var pivot = (command.Pivot.X, command.Pivot.Y, command.Pivot.Z);
-        if (!world.TryRotateBlocks(sources, pivot, command.Axis, command.QuarterTurns))
-        {
-            message = "Поворот отклонён: проверь границы сетки, свободное место и связность корабля с ядром.";
-            return false;
-        }
-
-        message = $"Повернуто блоков: {sources.Length} ({command.Axis}, {command.QuarterTurns * 90}°).";
-        return true;
-    }
 
     private async Task ProcessBuilderHistoryCommandAsync(
         ClientConnection sender,
