@@ -432,4 +432,76 @@ public sealed class SectorRuntimeTests
         }
     }
 
+    [Fact]
+    public async Task SectorAutosaveCoordinator_SavesSnapshotsBeforeUnloadingInactiveRuntimes()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "starforge-sector-autosave-tests",
+            Guid.NewGuid().ToString("N"));
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+
+            using var store = new FileSectorSnapshotStore(directory, key);
+            CryptographicOperations.ZeroMemory(key);
+
+            var runtimes = new SectorRuntimeManager(galaxy, content, store);
+            SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+            SectorRuntime mining = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            runtimes.AttachPlayer(home);
+
+            var coordinator = new SectorAutosaveCoordinator(runtimes, new object());
+            SectorAutosaveResult result = await coordinator.SaveAndUnloadInactiveAsync();
+
+            Assert.Equal(2, result.SavedSectorCount);
+            Assert.Equal(1, result.UnloadedRuntimeCount);
+            Assert.Equal(1, runtimes.LoadedRuntimeCount);
+            Assert.True(home.IsActive);
+            Assert.Same(home, AssertRuntime(runtimes, GalaxyRegistry.HomeSectorId));
+            Assert.False(runtimes.TryGet(GalaxyRegistry.PositiveXSectorId, out _));
+
+            SectorSnapshot? savedMiningSector = await store.LoadAsync(GalaxyRegistry.PositiveXSectorId);
+            Assert.NotNull(savedMiningSector);
+            Assert.Equal(
+                AsteroidFieldService.AsteroidsPerSector,
+                savedMiningSector.Entities.Count(entity => entity.Asteroid is not null));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SectorAutosaveCoordinator_DoesNotUnloadAnyRuntimeWhenPersistenceFails()
+    {
+        GameContent content = ContentLoader.Load();
+        GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+        var runtimes = new SectorRuntimeManager(galaxy, content);
+        SectorRuntime home = runtimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
+        SectorRuntime mining = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+
+        var coordinator = new SectorAutosaveCoordinator(runtimes, new object());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => coordinator.SaveAndUnloadInactiveAsync());
+
+        Assert.Equal(2, runtimes.LoadedRuntimeCount);
+        Assert.Same(home, AssertRuntime(runtimes, GalaxyRegistry.HomeSectorId));
+        Assert.Same(mining, AssertRuntime(runtimes, GalaxyRegistry.PositiveXSectorId));
+    }
+
+    private static SectorRuntime AssertRuntime(SectorRuntimeManager manager, SectorId sectorId)
+    {
+        Assert.True(manager.TryGet(sectorId, out SectorRuntime? runtime));
+        return runtime ?? throw new InvalidOperationException($"Sector runtime {sectorId} was not loaded.");
+    }
+
+
 }

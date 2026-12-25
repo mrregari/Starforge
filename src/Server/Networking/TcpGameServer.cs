@@ -84,6 +84,7 @@ public sealed class TcpGameServer(
     private readonly DeveloperCommandRegistry _developerCommands = new();
     private readonly AuthenticationRateLimiter _authenticationRateLimiter = new();
     private SectorRuntimeManager _sectorRuntimes = null!;
+    private SectorAutosaveCoordinator _sectorAutosaveCoordinator = null!;
     private float _entityReplicationElapsed;
     private long _simulationUpdateCount;
     private long _entityReplicationPassCount;
@@ -128,6 +129,7 @@ public sealed class TcpGameServer(
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
+        _sectorAutosaveCoordinator = new SectorAutosaveCoordinator(_sectorRuntimes, _simulationLock);
         SectorRuntime homeRuntime = _sectorRuntimes.GetOrCreate(GalaxyRegistry.HomeSectorId);
         MiningOutpostService.EnsureInitialized(homeRuntime, allowHomeSector: true);
         if (_builderRoomStore is not null)
@@ -241,23 +243,13 @@ public sealed class TcpGameServer(
 
                 try
                 {
-                    SectorSnapshot[] snapshots;
-                    SectorId[] inactiveAtCapture;
-                    lock (_simulationLock)
+                    SectorAutosaveResult result =
+                        await _sectorAutosaveCoordinator.SaveAndUnloadInactiveAsync(cancellationToken);
+                    if (result.UnloadedRuntimeCount > 0)
                     {
-                        snapshots = _sectorRuntimes.CaptureSnapshots();
-                        inactiveAtCapture = _sectorRuntimes.LoadedRuntimes
-                            .Where(runtime => !runtime.IsActive)
-                            .Select(runtime => runtime.Id)
-                            .ToArray();
-                    }
-
-                    await _sectorRuntimes.SaveSnapshotsAsync(snapshots, cancellationToken);
-                    lock (_simulationLock)
-                    {
-                        int unloaded = _sectorRuntimes.UnloadInactive(inactiveAtCapture);
-                        if (unloaded > 0)
-                            Console.WriteLine($"Автосохранение: сохранено {snapshots.Length} секторов, выгружено {unloaded} неактивных runtime.");
+                        Console.WriteLine(
+                            $"Автосохранение: сохранено {result.SavedSectorCount} секторов, " +
+                            $"выгружено {result.UnloadedRuntimeCount} неактивных runtime.");
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -266,7 +258,7 @@ public sealed class TcpGameServer(
                 }
                 catch (Exception exception)
                 {
-                    // При ошибке записи runtime остаётся в памяти и не выгружается.
+                    // При ошибке записи coordinator не выгружает runtime.
                     Console.WriteLine($"Ошибка автосохранения секторов: {exception.Message}");
                 }
             }
