@@ -21,6 +21,7 @@ public static class ShipBuilderUi
     private static readonly byte[] BlueprintNameLabel = "НАЗВАНИЕ ЧЕРТЕЖА\0"u8.ToArray();
     private static readonly byte[] BlueprintNameHint = "Например, Scout Mk. II\0"u8.ToArray();
     private static Guid? BlueprintDeleteConfirmationId;
+    private static Guid? BlueprintRenameId;
     private static int BlueprintListPage;
     private const int BlueprintListPageSize = 5;
 
@@ -431,6 +432,22 @@ public static class ShipBuilderUi
 
             DrawBlueprintNameInput();
             bool busy = scene.BlueprintOperationPending || scene.BlueprintPreviewPending;
+            if (BlueprintRenameId is Guid renameId)
+            {
+                if (!scene.BlueprintEntries.Any(entry => entry.Id == renameId))
+                    BlueprintRenameId = null;
+                else if (!busy)
+                {
+                    if (ImGui.Button("CONFIRM RENAME##blueprint-rename-confirm"u8))
+                    {
+                        scene.RenameBlueprint(renameId, BlueprintName.ToString());
+                        BlueprintRenameId = null;
+                    }
+                    ImGui.SameLine();
+                    if (ImGui.Button("CANCEL RENAME##blueprint-rename-cancel"u8))
+                        BlueprintRenameId = null;
+                }
+            }
             if (!busy && ImGui.Button("SAVE CURRENT SHIP##blueprint-save"u8))
                 scene.SaveCurrentBlueprint(BlueprintName.ToString());
             ImGui.SameLine();
@@ -472,6 +489,19 @@ public static class ShipBuilderUi
                     else if (!busy && ImGui.Button($"PREVIEW##blueprint-preview-{entry.Id:N}"))
                     {
                         scene.PreviewBlueprint(entry.Id);
+                    }
+
+                    if (!busy && entry.IsValid)
+                    {
+                        ImGui.SameLine();
+                        if (ImGui.Button($"RENAME##blueprint-rename-{entry.Id:N}"))
+                        {
+                            BlueprintRenameId = entry.Id;
+                            byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(entry.Name);
+                            Array.Clear(BlueprintName.Buffer);
+                            Array.Copy(nameBytes, BlueprintName.Buffer, Math.Min(nameBytes.Length, BlueprintName.Buffer.Length - 1));
+                            BlueprintName.EvaluateLength();
+                        }
                     }
 
                     if (!busy)

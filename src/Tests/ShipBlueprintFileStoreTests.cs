@@ -272,4 +272,58 @@ public sealed class ShipBlueprintFileStoreTests
                 Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task RenameAsync_ChangesNameWithoutChangingIdentityOrCreationTime()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            ShipBlueprintDocument original = CreateDocument("Original");
+            Guid id = await store.SaveNewAsync(original);
+            DateTimeOffset createdAt = (await store.LoadAsync(id))!.CreatedAtUtc;
+
+            Assert.True(await store.RenameAsync(id, "Renamed Scout"));
+
+            ShipBlueprintDocument? renamed = await store.LoadAsync(id);
+            Assert.NotNull(renamed);
+            Assert.Equal("Renamed Scout", renamed.Name);
+            Assert.Equal(createdAt, renamed.CreatedAtUtc);
+            Assert.Equal(original.Blocks, renamed.Blocks);
+            ShipBlueprintFileEntry entry = Assert.Single(await store.ListAsync());
+            Assert.Equal(id, entry.Id);
+            Assert.Equal("Renamed Scout", entry.Name);
+            Assert.Single(Directory.GetFiles(root, "*" + ShipBlueprintFileStore.FileExtension));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RenameAsync_RejectsInvalidNamesAndMissingFiles()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            var store = new ShipBlueprintFileStore(root);
+            Guid id = await store.SaveNewAsync(CreateDocument("Original"));
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.RenameAsync(id, "  "));
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.RenameAsync(id, new string('x', 129)));
+            Assert.False(await store.RenameAsync(Guid.NewGuid(), "Missing"));
+
+            ShipBlueprintDocument? unchanged = await store.LoadAsync(id);
+            Assert.NotNull(unchanged);
+            Assert.Equal("Original", unchanged.Name);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
 }
