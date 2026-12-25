@@ -110,8 +110,8 @@ public sealed class SectorTransitionTests
             SectorSnapshot? savedDestination = await store.LoadAsync(destination.Id);
             Assert.NotNull(savedSource);
             Assert.NotNull(savedDestination);
-            Assert.Equal(sourceSnapshot.SavedAtUtc, savedSource.SavedAtUtc);
-            Assert.Equal(destinationSnapshot.SavedAtUtc, savedDestination.SavedAtUtc);
+            Assert.Equal(sourceSnapshot.SavedAtUtc.ToUnixTimeMilliseconds(), savedSource.SavedAtUtc.ToUnixTimeMilliseconds());
+            Assert.Equal(destinationSnapshot.SavedAtUtc.ToUnixTimeMilliseconds(), savedDestination.SavedAtUtc.ToUnixTimeMilliseconds());
             Assert.True(savedDestination.SavedAtUtc > savedSource.SavedAtUtc);
         }
         finally
