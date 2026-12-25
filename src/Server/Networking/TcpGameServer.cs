@@ -2326,16 +2326,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode
-                && command.IsValid
-                && command.LegacyCells is not null
-                && command.SpatialInstanceIds is not null)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryReplaceBlockTypes(
-                    command.LegacyCells.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds,
-                    command.ReplacementBlockId,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteReplaceBlockTypes(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
@@ -2369,14 +2365,12 @@ public sealed class TcpGameServer(
         bool accepted = false;
         lock (_simulationLock)
         {
-            if (sender.IsBuilderMode && command.IsValid)
+            if (sender.IsBuilderMode)
             {
-                accepted = sender.BuilderWorld.TryMirrorBlocks(
-                    command.LegacyCells!.Select(cell => (cell.X, cell.Y, cell.Z)).ToArray(),
-                    command.SpatialInstanceIds!,
-                    new Vector3(command.PlaneNormalX, command.PlaneNormalY, command.PlaneNormalZ),
-                    command.PlaneOffset,
-                    out message);
+                BuilderSpatialEditCommandResult result =
+                    BuilderSpatialEditCommandService.ExecuteMirror(sender.BuilderWorld, command);
+                accepted = result.Accepted;
+                message = result.Message;
             }
             else if (!command.IsValid)
             {
