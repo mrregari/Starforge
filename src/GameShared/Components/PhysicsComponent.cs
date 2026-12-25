@@ -4,6 +4,7 @@ using Engine.Entities;
 namespace GameShared.Components;
 
 /// <summary>Кинематическое движение сущности: линейная и угловая скорость в мировых координатах.</summary>
+[Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.PrototypeData | Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Persisted)]
 public sealed class PhysicsComponent : IComponent
 {
     private Vector3 _linearVelocity;

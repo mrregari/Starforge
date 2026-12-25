@@ -1,13 +1,13 @@
 # План разработки Starforge
 
-**Последняя сверка реализации:** 24 декабря 2026.  
-**Актуальный master:** `fe3c0d3920ce0463d69874cd2beb5aa17fb7b76f` (24 декабря 2026). В master слиты PR #182–#197 и цепочка чертежей #201–#204. PR #194 завершил пять режимов snap и per-instance ShapeOverride; PR #195 добавил парное Mirror Placement новых блоков (protocol v36/snapshot v10); PR #196 — фильтрованное выделение по PrototypeId/convex-форме; PR #197 — атомарную массовую замену типа с сохранением состояния, Undo/Redo и приватной серверной репликацией. PR #194–#197 прошли 30/30 групп тестов и Demo Client/Game/Server Release Linux/Windows.
+**Последняя сверка реализации:** 25 декабря 2026.
+**Актуальный master:** `046250b27ccba73714969680668b51380717fb85` (24 декабря 2026). В master слиты PR #182–#198 и цепочка чертежей #201–#204. PR #198 добавил серверно-авторитетное зеркалирование выбранных mixed legacy/spatial-групп и уже слит. PR #194–#198 прошли CI; ручная Vulkan-проверка Builder остаётся обязательной.
 
-**Текущая очередь Builder:** PR #198 переносит на master серверно-авторитетное зеркалирование выбранных mixed legacy/spatial-групп через произвольную ship-local плоскость. Изменённые legacy-блоки продвигаются в spatial с сохранением InstanceId; невыделенные OBB остаются на месте; операция приватна, сохраняется и поддерживает Undo/Redo. Mirror Placement новых блоков использует ту же произвольную нормаль и offset. PR ожидает CI и merge. Далее — PR #200 (clipboard mirror); PR #199 закрыт без слияния. Требуется ручная Vulkan/ImGui-проверка.
+**Текущая очередь Builder:** PR #198 уже слит в master. PR #200 (clipboard mirror) остаётся открытым. PR #205 добавляет переименование локальных чертежей; PR #206 — безопасные portable file import/export API. #205 и #206 прошли CI и остаются открытыми; для #206 ещё требуется Builder UI с выбором файлов/каталогов. Нужна ручная Vulkan/ImGui-проверка.
 
-**Чертежи:** PR #201–#204 слиты в master. Доступны portable JSON v1 на стабильных PrototypeId, безопасная локальная GUID-библиотека, Builder UI с cyan 3D preview и двухфазный серверно-авторитетный импорт в сетевую личную верфь. Сетевой Apply требует серверного одноразового token и неизменившейся Revision; сервер сам восстанавливает структуру, сохраняет её и отправляет полный WorldSnapshot. Не сохраняются в v1 текущий урон/adaptive voxel trees/runtime-параметры/ownership и per-instance shape overrides. Rename/export, выбор пользовательского каталога и расширение формата остаются открытыми задачами. Ручная Vulkan/двухклиентская проверка ещё не выполнена.
+**Чертежи:** PR #201–#204 слиты в master. Доступны portable JSON v1 на стабильных PrototypeId, локальная GUID-библиотека, Builder UI с cyan 3D preview и двухфазный серверно-авторитетный импорт в сетевую личную верфь. Сетевой Apply требует одноразовый серверный token и неизменившуюся Revision. PR #205 добавляет rename; PR #206 — безопасный переносимый file import/export на уровне store API. Оба PR прошли CI и открыты. UI выбора внешнего файла/каталога и расширение формата чертежа остаются задачами. Ручная Vulkan/двухклиентская проверка не выполнена.
 
-**Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами и отображается в HUD. Истощение астероида сохраняется в sector snapshot v8. PR #207 добавляет станционное хранилище и snapshot v11; PR #208 добавляет Home Outpost, серверно-авторитетную доставку из трюма и синхронизацию общего состояния хранилища между игровыми клиентами. Эти PR проходят отдельную проверку и остаются открытыми. Переработка, ремонт за ресурс, другие ресурсы и respawn ещё не реализованы.
+**Астероиды и добыча:** детерминированные поля генерируются в не-домашних секторах; сервер проверяет владельца, модуль `block_mining_laser`, сектор, дальность, частоту и cargo. Добывается `iron_ore`, до 25 единиц за запрос; cargo ограничен 500 единицами. PR #207 добавляет persistent StationStorage и sector snapshot v11; #208 — Home Outpost, server-authoritative cargo transfer и репликацию хранилища; #209 — ремонт legacy/OBB-блоков за iron_ore; #210 — end-to-end test reload после штатного завершения старого TcpGameServer и запуска нового экземпляра; PR #213 повышает snapshot до v12 и добавляет persistent world entity ID (CI: 30/30 логических групп, 627/627 проверок; demo-client и все Game/Server Linux/Windows publish jobs прошли; GitHub Release пропущен, поскольку workflow запускается по тегу). PR #207–#212 прошли Build и 30 логических групп тестов; PR #212 — 624/624 проверок. Все Game/Server Release publish jobs Linux/Windows и обе demo-client публикации успешны. GitHub Release штатно пропущен (ветка не запускалась по тегу). PR #214–#220 завершили bootstrap-контент, компонентные lifecycle-контракты, persistence/reconnect/disconnect, durable commit sector transition и вынесли server-authoritative resource commands; CI и платформенные публикации для всех этих PR прошли. Отдельный OS-процесс/внешний dedicated host и ручной Vulkan smoke test пока не проверены. Переработка, другие ресурсы и respawn остаются вне минимального цикла.
 
 **Решение по персонажам:** персонажей и экипаж пока не реализуем. Игрок — аккаунт/сетевая сессия; корабль управляется напрямую. Не добавлять персонажные сущности, компоненты, сетевые сообщения или обязательные зависимости.
 
@@ -15,13 +15,15 @@
 
 **Производительность:** сервер пишет p50/p95/p99/max времени Update, over-budget ticks, managed allocations и collision counters. PR #190–#192 сокращают аллокации в hot paths, но измеримого прироста FPS/времени тика пока не доказано. Нужны реальные [perf]-логи на воспроизводимых сценариях.
 
-**Главный пробел проверки:** CI не запускает графический Vulkan-клиент. Ручные smoke/soak проверки singleplayer, нескольких независимых клиентов, dedicated server снаружи сети, reconnect, верфи и перезапуска сервера ещё не подтверждены.
+**Lifecycle сущностей:** PR #211 вводит `SectorEntityLifecycleService` для атомарного spawn/register/despawn/transfer и отката ошибок настройки/переноса. Переведены основные production-пути создания/удаления кораблей, астероидов и станции, snapshot restore, sector transfer и rollback. PR #212 проверяет, что удалённый астероид не регенерируется после сохранения, выгрузки и повторной загрузки сектора. CI #212 прошёл: 30/30 групп, 624/624 проверок, demo-client и все Game/Server публикации Linux/Windows успешны.
+
+**Главный пробел проверки:** CI не запускает графический Vulkan-клиент. Автоматический сетевой тест уже проверяет добычу → доставку → повреждение → ремонт → перезапуск серверного экземпляра и загрузку сохранений; ручные smoke/soak проверки singleplayer, нескольких реальных клиентов, отдельного dedicated-server OS-процесса на внешнем хосте, reconnect и Builder/ImGui всё ещё не подтверждены.
 
 **Источник истины:** текущие статусы и порядок работ ниже. Старые контрольные точки и очереди, если расходятся с этой сводкой, считаются историческими и не должны выполняться без сверки.
 
 Главный принцип: **сначала создаём работоспособную основу MMO, затем наращиваем игровые системы.** Не делаем заглушки ради галочки, не переписываем уже работающие подсистемы без необходимости и не усложняем движок раньше появления реальных требований.
 
-Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#193 и #201–#204 находятся в master; PR #194–#198 и #200 остаются незавершённой очередью. Исторические статусы ниже уточняются этой актуализацией от 24.12.2026.
+Документ сохраняет долгосрочное видение MMO, но текущая работа ведётся горизонтально: сначала надёжный жизненный цикл сущностей и секторов, server-authoritative правила, сохранение/репликация и проверяемые игровые циклы. Персонажи и экипаж исключены из активного плана. PR #189–#198 и #201–#204 находятся в master; PR #200 и #205–#218 остаются открытыми draft-ветками. Цепочка ресурсного цикла и lifecycle: #207 → #208 → #209 → #210 → #211 → #212; дальнейшая основа мира и серверная декомпозиция: #213 → #214 → #215 → #216 → #217 → #218 → #219 → #220. Все CI для #213–#220 на текущих проверенных SHA прошли; ни один из этих PR не слит. Исторические статусы ниже уточняются этой актуализацией от 25.12.2026.
 
 ---
 
@@ -397,7 +399,7 @@ Starforge — многопользовательская космическая 
 
 ---
 
-# 5. Текущий план работ — 24.12.2026
+# 5. Текущий план работ — 25.12.2026
 
 Порядок ниже заменяет историческую очередь A–F из ранних контрольных точек. Двигаемся горизонтально: сначала жизненный цикл и проверяемость мира, затем новые игровые циклы. Не углубляем отдельную механику, пока не закрыты её общие зависимости.
 
@@ -426,22 +428,40 @@ Starforge — многопользовательская космическая 
 
 Сейчас snapshot и команды в значительной степени ориентированы на корабль и несколько известных типов компонентов. Перед станциями, обломками и NPC нужно укрепить общий фундамент.
 
-- [ ] Описать единый lifecycle для world entities: создание из prototype, серверная валидация, присвоение SectorId, включение в runtime, удаление, сохранение/восстановление и репликация.
-- [ ] Развести постоянную идентичность сущности и локальный ECS runtime ID; определить правила stable ID при переносе между секторами и после рестарта.
-- [ ] Ввести явные политики компонентов: prototype/static data, runtime state, replicated state, persisted state. Не сохранять и не реплицировать произвольные компоненты автоматически без контракта.
-- [ ] Расширять SectorSnapshot малыми версиями с миграциями и тестами. Сейчас v8 хранит transform/physics/control, ship structure и ownership, asteroid reserve и cargo; generic arbitrary-component persistence отсутствует.
-- [ ] Добавить интеграционные сценарии spawn → save → restart → restore → replicate → despawn для корабля и астероида; затем для станции/обломка/NPC.
-- [ ] Продолжить декомпозицию TcpGameServer небольшими шагами: сначала world lifecycle/snapshot orchestration, затем replication и gameplay command routing. Не переписывать сервер целиком; сохранять границы lock ownership и проверять поведение после каждого извлечения.
+- [ ] Описать полный lifecycle world entities, включая validation policies, replicated/persisted contracts и восстановление/удаление.
+- [x] Ввести `SectorEntityLifecycleService`: единый server API для spawn + SectorId registration, register-existing, despawn и cross-sector transfer с rollback. Основные production call sites переведены; тесты проверяют failed configuration, orphan membership, missing Transform и сохранение EntityId/компонентов при transfer — PR #211 (CI passed: 30/30 groups, 623/623 checks, Linux/Windows publish).
+- [x] Развести постоянную идентичность сущности и локальный ECS runtime ID: `PersistentEntityIdComponent` выдаётся при регистрации в `SectorManager`, проверяется на уникальность в runtime и сохраняется при переносе той же Entity между секторами. Snapshot v12 хранит GUID; v1–v11 получают детерминированный SHA-256 ID из `SectorId + старый EntityId + PrototypeId`. Числовой `Entity.Id` и сетевой протокол не менялись — PR #213 (CI: 30/30 логических групп, 627/627 проверок; demo-client и Game/Server Linux/Windows publish jobs прошли).
+- [x] Ввести `ComponentStatePolicyAttribute` и проверяемые флаги `PrototypeData`, `RuntimeState`, `Replicated`, `Persisted` для всех production `IComponent`. Snapshot capture требует явный codec для каждого `Persisted`-компонента, а текущие network projection points проверяют `Replicated`; автоматической сериализации/репликации нет — PR #215 (`docs/COMPONENT_STATE_POLICY.md`; CI: 30/30 групп, 632/632 проверок, demo-client и Game/Server Linux/Windows publish прошли).
+- [x] Продолжать расширять SectorSnapshot малыми версиями с миграциями и тестами. Текущая версия v12 добавляет persistent world entity ID; v1–v11 остаются поддерживаемыми и получают детерминированную миграционную идентичность. Политики и произвольная сериализация компонентов остаются отдельной задачей.
+- [x] Добавлен сквозной сценарий spawn → save → restart → restore → replicate для ресурса станции и отремонтированного корабля — PR #210 (in-process server-instance restart; CI passed).
+- [x] Проверить despawn → save → unload → reload для астероидов и отсутствие регенерации удалённой сущности — PR #212 (30/30 групп, 624/624 checks, все публикации прошли).
+- [x] Извлечь периодический sector snapshot autosave в `SectorAutosaveCoordinator`: capture и unload выполняются под simulation lock, дисковая запись — вне lock; runtime выгружается только после успешного save и повторной проверки неактивности — PR #216 (CI: 30/30 групп, 634/634 проверок, demo-client и Game/Server Linux/Windows publish прошли).
+- [x] Выделить reconciliation сохранённых кораблей владельца в `OwnedShipReconciliationService`: проверка ShipId/OwnerPlayerId/sector membership, выбор актуальной копии по `LastSavedAtUtc`, очистка устаревших дубликатов и уничтоженного собственного корпуса. Вызов остаётся под simulation lock — PR #217 (CI: 30/30 групп, 639/639 проверок, demo-client и Game/Server Linux/Windows publish прошли).
+- [x] Выделить disconnect snapshot orchestration в `ClientDisconnectPersistenceService`: neutralize control, Builder/sector capture и detach под simulation lock; независимая запись обоих файлов вне lock; reconnect identity снимается только после завершения обеих попыток сохранения — PR #218 (CI: 30/30 групп, 640/640 проверок, demo-client и Game/Server Linux/Windows publish прошли).
+- [x] Извлечь durable commit гиперпрыжка в `SectorTransitionPersistenceCoordinator`: сначала записывается destination с более новым timestamp, затем source cleanup; неудача destination возвращает результат для rollback, неудача source cleanup сохраняет успешный переход и отдаёт warning — PR #219 (CI: 30/30 групп, 643/643 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести авторитетное выполнение добычи, доставки руды и ремонта в `SectorResourceCommandService`: единые проверки владельца/сектора/дальности/модуля, атомарное изменение cargo и station storage, расчёт стоимости ремонта; `TcpGameServer` сохраняет dispatch, simulation lock, revision и сетевую репликацию — PR #220 (CI: 30/30 групп, 643/643 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести операции обычного и mixed перемещения/поворота legacy + OBB-блоков в `BuilderTransformCommandService`. `TcpGameServer` сохраняет Builder-mode gate, undo/save, revision и сетевые ответы; сервис получает только `BlockStructure` и DTO — PR #221 (CI: 30/30 групп, 648/648 проверок, demo-client и Game/Server Linux/Windows publish прошли; новые тесты включены в существующую группу «Редактор строительства»).
+- [x] Вынести обычное размещение freeform OBB-блоков и resize одного spatial instance в `BuilderSpatialEditCommandService`. `TcpGameServer` сохраняет Builder-mode gate, undo/save, revision и сетевые ответы; mixed legacy/OBB placement остаётся отдельной транзакцией — PR #222 (CI: 30/30 групп, 652/652 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести удаление freeform OBB и смешанной группы legacy + OBB в `BuilderSpatialEditCommandService`. Сервис сохраняет атомарность проверки/удаления и очищает отсоединённые части; `TcpGameServer` оставляет Builder-mode, undo/save, revision и replication — PR #223 (CI: 30/30 групп, 656/656 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести mixed placement legacy + OBB в `BuilderSpatialEditCommandService`; DTO validation делегируется сервису, общая транзакция и rollback остаются в `BlockStructure.TryPlaceMixedBlocks` — PR #224 (CI: 30/30 групп, 659/659 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести массовую legacy grid вставку/удаление в `BuilderBatchEditCommandService`; `TcpGameServer` сохраняет undo transaction, Builder save, revision и сетевой ответ — PR #225 (CI: 30/30 групп, 664/664 проверок, demo-client и Game/Server Linux/Windows publish прошли; GitHub Release skipped для PR trigger).
+- [x] Вынести replace-types и mirror-команды mixed legacy/OBB в `BuilderSpatialEditCommandService`. Сами `TryReplaceBlockTypes` и `TryMirrorBlocks` сохраняют внутренние undo transactions в Engine — PR #226 (CI: 30/30 групп, 668/668 проверок; demo-client и Game/Server Linux/Windows publish проходят после подтверждения полного CI).
+- [x] Выделить `BlueprintImportValidationService`: checksum SHA-256 с constant-time compare, deserialize/validate и восстановление candidate структуры. Upload limits, chunk sequencing, expiry, cancellation, preview tokens и commit/save rollback остаются в `TcpGameServer`/`ClientConnection` — PR #227 (CI: 30/30 групп, 671/671 проверка, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Вынести per-connection upload/chunk/preview state machine в `BlueprintImportSessionState`; `ClientConnection` остаётся фасадом сессии, global semaphore и сетевой транспорт не затронуты — PR #228 (CI: 30/30 групп, 676/676 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Добавить управляемые часы `TimeProvider` в `BlueprintImportSessionState` и детерминированные тесты upload expiry / preview expiry без ожидания реальных таймаутов — PR #229 (CI: 30/30 групп, 679/679 проверок, demo-client и Game/Server Linux/Windows publish прошли; Release skipped для PR trigger).
+- [x] Добавить проверки конкурентных `SaveAsync` и отказа `SaveNewAsync` при достижении 4096 файлов в `ShipBlueprintFileStore`; атомарная запись и cleanup временных файлов остаются в существующем store — PR #230 (30/30 логических групп, 683/683 проверки, Build и Release publish успешны).
+- [x] Закрыть аудит `ShipBlueprintFileStore`: проверка root-каталога до/после создания и при чтении/удалении; отказ от directory symlink/reparse point без доступа к внешним файлам; pre-cancel операции завершаются до сериализации и файловых изменений. Regression-тесты прошли: 30/30 логических групп; .NET, demo-client Linux/Windows и Game/Server publish успешны — PR #234.
 
 **Не включать:** обязательную PlayerCharacter/crew entity. Account/session остаётся отдельной от world ECS.
 
 ## Этап 3 — базовые типы мира и содержание секторов
 
 - [x] GalaxyRegistry, SectorId, SectorDescriptor и отдельный SectorRuntime с собственным ECS/system runner.
-- [x] Persistence сектора, autosave, безопасная загрузка/выгрузка runtime и sector snapshot v8.
+- [x] Persistence сектора, autosave, безопасная загрузка/выгрузка runtime и sector snapshot v12 (включая station storage и persistent entity ID).
 - [x] Детерминированные asteroid fields и сохранение остатка ресурса.
-- [ ] Выделить серверный SectorContent/Spawn service с детерминированным seed, правилами Home Sector и безопасными лимитами количества объектов.
-- [ ] Добавить persistence/restore проверки для динамических объектов, чьё состояние не сводится к prototype-конфигурации.
+- [x] Ввести `SectorContentSpawnService` как единую точку bootstrap начального содержимого: детерминированное поле до 12 астероидов вне Home Sector, максимум 64 попытки размещения на астероид, максимум одна добывающая станция на сектор; Home Outpost создаётся только явным вызовом, повторная инициализация идемпотентна — PR #214 (CI: 30/30 групп, все Release/test jobs и публикации прошли).
+- [x] Добавить проверку сохранения жизненного цикла динамического объекта с состоянием поверх prototype-конфигурации: астероид despawn-нут, snapshot сохранён, runtime выгружен и загружен вновь — PR #212.
+- [ ] Расширить аналогичные сценарии на wreck/NPC.
 - [ ] Ввести базовый prototype станции как обычную world entity: transform, ownership/faction placeholder и серверные interaction points — без торговли и сложного UI.
 - [ ] Определить lifecycle wreck/salvage как отдельного типа world entity, не смешивая его с оторвавшимися группами блоков.
 
@@ -449,15 +469,17 @@ Starforge — многопользовательская космическая 
 
 - [x] Астероидный ресурс iron_ore, server-authoritative mining, mining laser и cargo HUD.
 - [x] Компонент хранилища станции с лимитом вместимости и строгой проверкой содержимого — PR #207.
-- [x] Прототип Home Outpost и persistence содержимого станции в sector snapshot v11 с миграцией старых форматов — PR #207.
+- [x] Прототип Home Outpost и persistence содержимого станции впервые добавлены в sector snapshot v11 с миграцией старых форматов — PR #207. Текущий формат обновлён до v12 в PR #213 (CI: 30/30 групп, 627/627; demo-client и Game/Server Linux/Windows publish jobs прошли).
 - [x] Взаимодействие с Outpost: сервер проверяет владение кораблём, сектор, расстояние и тип станции; клиент не задаёт объём доставки — PR #208.
 - [x] Репликация общего состояния хранилища игровым клиентам сектора и синхронизация состояния для поздно подключившегося участника — PR #208.
 - [x] Тесты snapshot round-trip/migration для station storage и сетевого цикла добыча → доставка → хранилище.
-- [ ] End-to-end проверка сохранения доставленной руды после отключения и полного перезапуска dedicated server.
-- [ ] Базовый ремонт корабля за iron_ore или списание ресурса из storage.
-- [ ] Snapshot/reconnect/restart тест полного цикла ремонта.
+- [x] Серверно-авторитетный ремонт корабля на Outpost: 1 iron_ore за 10 восстановленных HP, ограниченное восстановление legacy/OBB блоков, репликация корабля и остатка хранилища — PR #209 (CI passed).
+- [x] Unit/integration тесты ремонта, включая списание руды и отказ в приватной Builder — PR #209 (CI passed).
+- [x] End-to-end integration test: два игрока добывают/доставляют руду, ремонтируют корабль и отключаются; старый TcpGameServer выполняет финальный AES-GCM snapshot, новый экземпляр загружает те же файлы — PR #210 (in-process server-instance restart).
+- [x] Восстановление sector snapshot после изменения content hash: строгими остаются SectorId/coordinates/type/seed; новый content hash принимается только после предварительной проверки всех entity PrototypeId и block references. Отсутствующий прототип отклоняется до создания ECS-сущностей; следующий autosave записывает актуальный hash. Добавлены тесты совместимой миграции и отказа несовместимого прототипа.
+- [x] Проверка после reload: тот же PlayerId и EntityId корабля, восстановленная прочность hull и 49 iron_ore в станционном хранилище — PR #210 (30/30 групп, 621/621 checks; все Release publish jobs Linux/Windows passed).
 
-Полную экономику, рынок, цены, несколько ресурсов и торговые маршруты не реализовывать в этом этапе. PR #207 и #208 должны пройти CI и ручной multiplayer smoke test до объявления ресурсного цикла готовым.
+Полную экономику, рынок, цены, несколько ресурсов и торговые маршруты не реализовывать в этом этапе. PR #207–#212 прошли CI, 30/30 групп тестов и все соответствующие Game/Server публикации Linux/Windows. PR #213 добавляет PersistentEntityId и snapshot v12; CI прошёл: 30/30 групп, 627/627 проверок, demo-client и Game/Server publish для Linux/Windows. Ручная multiplayer/Vulkan-проверка и отдельный dedicated-server OS-процесс на внешнем хосте по-прежнему не выполнены. Ресурсный цикл не объявлять готовым до ручной multiplayer/Vulkan-проверки и проверки отдельного dedicated-server OS-процесса на внешнем хосте.
 
 ## Этап 5 — сеть и масштабирование мира
 
@@ -586,15 +608,18 @@ Starforge — многопользовательская космическая 
 - Одновременная продольная и боковая тяга нормализуется, поэтому диагональное движение не получает дополнительную мощность.
 - Управление передаётся серверу как авторитетный `ShipControlState`; текущая версия сетевого протокола — v27 (PR #109 добавил allocator 6DOF и активные исполнительные модули). Исторические обновления: PR #61 добавил v17 для OBB Move/Rotate, PR #62 — v18 для Undo/Redo, PR #73 — v20 для серверных ship-geometry deltas. Snapshot v2 сохраняет Strafe, v3 — базовую сетку блоков, v4 (PR #42) — стабильные prototype ID, adaptive voxel trees и per-block параметры; v1 загружается с нулевой боковой тягой.
 
-**Реализовано в PR #43 (первый проход):**
+**Историческая реализация PR #43 (первый проход, заменена текущей схемой):**
 - `Mouse Steering` включён по умолчанию: движение мыши вправо поворачивает нос вправо, движение вверх поднимает нос; W/S и A/D сохраняют тягу и боковое перемещение.
 - ПКМ временно передаёт мышь свободному обзору камеры; после отпускания камера мягко возвращается к курсу корабля, не перескакивая мгновенно.
 - Камера следует за поворотом корабля с экспоненциальным сглаживанием; чувствительность возврата настраивается через `FreeCamera.FollowResponsiveness`.
 - `Keyboard Steering` сохраняет J/L и стрелки для вращения, а мышь независимо управляет камерой.
 - F2 переключает схемы; режим остаётся клиентской настройкой, обе схемы отправляют один и тот же `ShipControlState`.
-- Захват курсора сверяется с фактическим состоянием GLFW; raw mouse motion включается, если платформа его поддерживает.
+- Текущая схема полёта: GLFW `CURSOR_DISABLED` прячет и фиксирует указатель в центре окна; raw mouse motion используется, если платформа его поддерживает.
+- Yaw/pitch камеры обновляются непосредственно от относительного mouse delta без FollowOrientation smoothing. Центральное перекрестие всегда совпадает с `Camera.Forward`; `ShipAimController` каждый кадр получает направление камеры, а корпус плавно доворачивается через PD-контур и серверную физику.
+- Позиция камеры продолжает плавно сопровождать корабль, а её screen-up — плавно следовать нормали корпуса; эти сглаживания не влияют на yaw/pitch и положение центрального прицела.
+- ПКМ не переключает камеру и остаётся зарезервированной под стрельбу. В верфи остаётся обычный системный курсор и орбитальное управление по ПКМ.
 
-**Следующая проверка:** ручная проверка движения мыши и мягкого возврата камеры после ПКМ в графическом клиенте, особенно под XWayland/Bazzite. Захват курсора в полёте остаётся включённым, чтобы указатель не уходил за окно.
+**Следующая проверка:** ручная проверка FPS-style mouselook, постоянного центрального перекрестия и плавного доворота корпуса в графическом клиенте, особенно под Wayland/Bazzite; отдельно проверить обычный курсор в меню входа, после перехода в верфь, при открытии UI и Developer Console.
 
 
 ---

@@ -43,11 +43,8 @@ public static class HomeSectorReturnService
         {
             // EntityId и компоненты сохраняются: переносим ту же авторитетную сущность,
             // а не создаём вторую копию корабля с новым владельцем или ShipId.
-            if (!currentRuntime.Entities.TryTransferTo(homeRuntime.Entities, ship.Id))
+            if (!SectorEntityLifecycleService.TryTransfer(currentRuntime, homeRuntime, ship.Id))
                 throw new InvalidOperationException("Не удалось перенести корабль в домашний EntityManager.");
-
-            currentRuntime.Sectors.RemoveEntity(ship.Id);
-            homeRuntime.Sectors.Register(ship, GalaxyRegistry.HomeSectorId);
         }
 
         TransformComponent transform = ship.GetComponent<TransformComponent>();

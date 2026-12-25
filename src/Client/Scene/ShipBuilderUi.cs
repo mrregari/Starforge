@@ -548,7 +548,7 @@ public static class ShipBuilderUi
             ImGui.Text("SHIP CONTROL ACTIVE"u8);
             ImGui.Separator();
             ImGui.Text("MOUSE  AIM SHIP DIRECTION"u8);
-            ImGui.Text("RMB  FREE LOOK AROUND SHIP"u8);
+            ImGui.Text("RMB  RESERVED FOR FUTURE FIRE"u8);
             ImGui.Text("W / S  FORWARD / REVERSE"u8);
             ImGui.Text("A / D  LEFT / RIGHT"u8);
             ImGui.Text("X / Z  ROLL LEFT / RIGHT"u8);
@@ -668,7 +668,7 @@ public static class ShipBuilderUi
     private static void DrawCargo(ShipBuilderScene scene, int viewportWidth)
     {
         ImGui.SetNextWindowPos(new float2(Math.Max(16, viewportWidth - 350), 16), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(320, 286), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(320, 310), ImGuiCond.FirstUseEver);
         if (ImGui.Begin("STARFORGE / CARGO"u8))
         {
             ImGui.Text("CARGO HOLD"u8);
@@ -698,6 +698,7 @@ public static class ShipBuilderUi
             ImGui.Separator();
             ImGui.Text("E  MINE ASTEROID");
             ImGui.Text("G  DELIVER CARGO TO OUTPOST");
+            ImGui.Text("H  REPAIR SHIP (1 IRON ORE / 10 HP)");
             ImGui.Separator();
             if (scene.HasStationStorageSnapshot)
             {

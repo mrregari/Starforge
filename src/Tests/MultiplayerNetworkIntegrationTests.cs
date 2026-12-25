@@ -376,6 +376,371 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task StationRepair_ConsumesStoredOreAndRestoresOwnedShipHealth()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(
+            developerKey: developerKey,
+            withWeaponModule: true,
+            withMiningModule: true);
+        await using TestPeer miner = await TestPeer.ConnectAsync(server, developerKey);
+        await using TestPeer owner = await TestPeer.ConnectAsync(server);
+
+        _ = await miner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await miner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await owner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage ownerEntities = await owner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long ownerShipId = ownerEntities.ControlledEntityId;
+
+        await miner.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        _ = await miner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage minerPublish = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(minerPublish.Accepted, minerPublish.Message);
+
+        ServerMessage minerOutpostDelta = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "station_mining_outpost") == true,
+            NetworkTimeout);
+        long outpostId = Assert.Single(
+            minerOutpostDelta.Entities!, entity => entity.PrototypeId == "station_mining_outpost").EntityId;
+
+        await owner.SendAsync(new ClientModeChange(NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+        _ = await owner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage ownerPublish = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(ownerPublish.Accepted, ownerPublish.Message);
+
+        _ = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == outpostId) == true,
+            NetworkTimeout);
+        ServerMessage ownerInitialStorage = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                && message.StationStorage?.EntityId == outpostId,
+            NetworkTimeout);
+        Assert.Empty(ownerInitialStorage.StationStorage!.Resources);
+
+        await miner.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9601,
+            Command: "spawnasteroid"));
+        ServerMessage asteroidSpawn = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9601,
+            NetworkTimeout);
+        Assert.True(asteroidSpawn.Accepted, asteroidSpawn.Message);
+
+        ServerMessage asteroidDelta = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
+            NetworkTimeout);
+        long asteroidId = Assert.Single(
+            asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
+
+        for (int extraction = 0; extraction < 2; extraction++)
+        {
+            long requestId = 9602 + extraction;
+            await miner.SendAsync(new ClientAsteroidMiningCommand(
+                NetworkMessageTypes.MineAsteroid,
+                RequestId: requestId,
+                AsteroidEntityId: asteroidId));
+            ServerMessage extractionResult = await miner.ReadUntilAsync(
+                message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == requestId,
+                NetworkTimeout);
+            Assert.True(extractionResult.Accepted, extractionResult.Message);
+        }
+
+        await miner.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9604,
+            StationEntityId: outpostId));
+        ServerMessage delivery = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9604,
+            NetworkTimeout);
+        Assert.True(delivery.Accepted, delivery.Message);
+        Assert.Contains("Доставлено 50 ед.", delivery.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage stockedStorage = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                && message.StationStorage?.EntityId == outpostId
+                && message.StationStorage.Resources.Any(resource => resource.ResourceId == "iron_ore" && resource.Amount == 50),
+            NetworkTimeout);
+        Assert.True(stockedStorage.StationStorage!.IsValid);
+
+        // Первый игрок повреждает корабль второго; ремонт выполняет именно владелец цели.
+        await miner.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9605,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0));
+        ServerMessage shot = await miner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9605,
+            NetworkTimeout);
+        Assert.True(shot.Accepted, shot.Message);
+        Assert.Contains($"корабль #{ownerShipId}", shot.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage ownerDamage = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
+            NetworkTimeout);
+        Assert.NotEmpty(ownerDamage.Blocks!);
+
+        await owner.SendAsync(new ClientStationShipRepairCommand(
+            NetworkMessageTypes.RepairShipAtStation,
+            RequestId: 9606,
+            StationEntityId: outpostId));
+        ServerMessage repair = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9606,
+            NetworkTimeout);
+        Assert.True(repair.Accepted, repair.Message);
+        Assert.Contains("восстановлено 10 ед. прочности", repair.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Стоимость: 1 iron_ore", repair.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage ownerRepair = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
+            NetworkTimeout);
+        Assert.NotEmpty(ownerRepair.Blocks!);
+
+        ServerMessage remainingStorage = await owner.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                && message.StationStorage?.EntityId == outpostId
+                && message.StationStorage.Resources.Any(resource => resource.ResourceId == "iron_ore" && resource.Amount == 49),
+            NetworkTimeout);
+        Assert.True(remainingStorage.StationStorage!.IsValid);
+        Assert.Equal(49, Assert.Single(remainingStorage.StationStorage.Resources).Amount);
+    }
+
+    [Fact]
+    public async Task ResourceLoop_PersistsStationOreAndRepairedShipAcrossFullServerRestart()
+    {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.ResourceLoopRestartTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa ownerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Guid ownerPlayerId = Guid.Empty;
+        long ownerShipEntityId = 0;
+        long outpostEntityId = 0;
+
+        try
+        {
+            await using (RunningServer server = RunningServer.Start(
+                persistenceDirectory,
+                developerKey: developerKey,
+                withWeaponModule: true,
+                withMiningModule: true))
+            {
+                {
+                    await using TestPeer miner = await TestPeer.ConnectAsync(server, developerKey);
+                    await using TestPeer owner = await TestPeer.ConnectAsync(server, ownerKey);
+                    ownerPlayerId = owner.Handshake.PlayerId;
+
+                    _ = await miner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    _ = await miner.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    _ = await owner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    ServerMessage ownerInitialEntities = await owner.ReadExpectedAsync(
+                        NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                    ownerShipEntityId = ownerInitialEntities.ControlledEntityId;
+
+                    await miner.SendAsync(new ClientModeChange(
+                        NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+                    _ = await miner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    ServerMessage minerPublish = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult,
+                        NetworkTimeout);
+                    Assert.True(minerPublish.Accepted, minerPublish.Message);
+
+                    ServerMessage outpostDelta = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.EntityDelta
+                            && message.Entities?.Any(entity => entity.PrototypeId == "station_mining_outpost") == true,
+                        NetworkTimeout);
+                    outpostEntityId = Assert.Single(
+                        outpostDelta.Entities!, entity => entity.PrototypeId == "station_mining_outpost").EntityId;
+
+                    await owner.SendAsync(new ClientModeChange(
+                        NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+                    _ = await owner.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                    ServerMessage ownerPublish = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult,
+                        NetworkTimeout);
+                    Assert.True(ownerPublish.Accepted, ownerPublish.Message);
+
+                    _ = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.EntityDelta
+                            && message.Entities?.Any(entity => entity.EntityId == outpostEntityId) == true,
+                        NetworkTimeout);
+
+                    await miner.SendAsync(new ClientDeveloperCommand(
+                        NetworkMessageTypes.DeveloperCommand,
+                        RequestId: 9701,
+                        Command: "spawnasteroid"));
+                    ServerMessage asteroidSpawn = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9701,
+                        NetworkTimeout);
+                    Assert.True(asteroidSpawn.Accepted, asteroidSpawn.Message);
+
+                    ServerMessage asteroidDelta = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.EntityDelta
+                            && message.Entities?.Any(entity => entity.PrototypeId == "asteroid_small") == true,
+                        NetworkTimeout);
+                    long asteroidEntityId = Assert.Single(
+                        asteroidDelta.Entities!, entity => entity.PrototypeId == "asteroid_small").EntityId;
+
+                    for (int extraction = 0; extraction < 2; extraction++)
+                    {
+                        long requestId = 9702 + extraction;
+                        await miner.SendAsync(new ClientAsteroidMiningCommand(
+                            NetworkMessageTypes.MineAsteroid,
+                            RequestId: requestId,
+                            AsteroidEntityId: asteroidEntityId));
+                        ServerMessage extractionResult = await miner.ReadUntilAsync(
+                            message => message.Type == NetworkMessageTypes.CommandResult
+                                && message.RequestId == requestId,
+                            NetworkTimeout);
+                        Assert.True(extractionResult.Accepted, extractionResult.Message);
+                    }
+
+                    await miner.SendAsync(new ClientStationCargoTransferCommand(
+                        NetworkMessageTypes.TransferCargoToStation,
+                        RequestId: 9704,
+                        StationEntityId: outpostEntityId));
+                    ServerMessage delivery = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9704,
+                        NetworkTimeout);
+                    Assert.True(delivery.Accepted, delivery.Message);
+                    Assert.Contains("Доставлено 50 ед.", delivery.Message, StringComparison.OrdinalIgnoreCase);
+
+                    ServerMessage stockedStorage = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                            && message.StationStorage?.EntityId == outpostEntityId
+                            && message.StationStorage.Resources.Any(resource =>
+                                resource.ResourceId == "iron_ore" && resource.Amount == 50),
+                        NetworkTimeout);
+                    Assert.True(stockedStorage.StationStorage!.IsValid);
+
+                    await miner.SendAsync(new ClientCommand(
+                        NetworkMessageTypes.DamageBlock,
+                        RequestId: 9705,
+                        OriginX: 0f,
+                        OriginY: 2f,
+                        OriginZ: 0f,
+                        DirectionX: -1f,
+                        DirectionY: 0f,
+                        DirectionZ: 0f,
+                        BlockId: 0));
+                    ServerMessage shot = await miner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9705,
+                        NetworkTimeout);
+                    Assert.True(shot.Accepted, shot.Message);
+                    Assert.Contains($"корабль #{ownerShipEntityId}", shot.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+
+                    _ = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
+                        NetworkTimeout);
+
+                    await owner.SendAsync(new ClientStationShipRepairCommand(
+                        NetworkMessageTypes.RepairShipAtStation,
+                        RequestId: 9706,
+                        StationEntityId: outpostEntityId));
+                    ServerMessage repair = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9706,
+                        NetworkTimeout);
+                    Assert.True(repair.Accepted, repair.Message);
+                    Assert.Contains("восстановлено 10 ед. прочности", repair.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("Стоимость: 1 iron_ore", repair.Message, StringComparison.OrdinalIgnoreCase);
+
+                    ServerMessage remainingStorage = await owner.ReadUntilAsync(
+                        message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                            && message.StationStorage?.EntityId == outpostEntityId
+                            && message.StationStorage.Resources.Any(resource =>
+                                resource.ResourceId == "iron_ore" && resource.Amount == 49),
+                        NetworkTimeout);
+                    Assert.True(remainingStorage.StationStorage!.IsValid);
+                    Assert.Equal(49, Assert.Single(remainingStorage.StationStorage.Resources).Amount);
+                }
+
+                await WaitForPlayerDisconnectAsync(server);
+            }
+
+            // RunningServer.DisposeAsync выполняет финальный зашифрованный snapshot всех секторов.
+            // Новый TcpGameServer ниже заново создаёт identity/account registries и загружает тот же диск.
+            await using (RunningServer restarted = RunningServer.Start(
+                persistenceDirectory,
+                developerKey: developerKey,
+                withWeaponModule: true,
+                withMiningModule: true))
+            {
+                await using TestPeer afterRestart = await TestPeer.ConnectAsync(restarted, ownerKey);
+                Assert.Equal(ownerPlayerId, afterRestart.Handshake.PlayerId);
+
+                _ = await afterRestart.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                ServerMessage initialEntities = await afterRestart.ReadExpectedAsync(
+                    NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+                Assert.Equal(ownerShipEntityId, initialEntities.ControlledEntityId);
+
+                await afterRestart.SendAsync(new ClientModeChange(
+                    NetworkMessageTypes.ChangeMode, ClientGameMode.Gameplay));
+                ServerMessage restoredWorld = await afterRestart.ReadExpectedAsync(
+                    NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+                ServerMessage publishResult = await afterRestart.ReadUntilAsync(
+                    message => message.Type == NetworkMessageTypes.CommandResult,
+                    NetworkTimeout);
+                Assert.True(publishResult.Accepted, publishResult.Message);
+
+                ushort hullId = restarted.Content.Blocks.Get("block_hull").Id;
+                BlockState restoredHull = Assert.Single(
+                    restoredWorld.Blocks!, block => block.BlockId == hullId);
+                Assert.Equal(
+                    restarted.Content.Blocks.Get("block_hull").MaxHealth,
+                    restoredHull.Health);
+
+                ServerMessage restoredStorage = await afterRestart.ReadUntilAsync(
+                    message => message.Type == NetworkMessageTypes.StationStorageSnapshot
+                        && message.StationStorage?.EntityId == outpostEntityId
+                        && message.StationStorage.Resources.Any(resource =>
+                            resource.ResourceId == "iron_ore" && resource.Amount == 49),
+                    NetworkTimeout);
+                Assert.True(restoredStorage.StationStorage!.IsValid);
+                Assert.Equal(49, Assert.Single(restoredStorage.StationStorage.Resources).Amount);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StationRepair_IsRejectedInPrivateBuilderRoom()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.ConnectAsync(server);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await peer.SendAsync(new ClientStationShipRepairCommand(
+            NetworkMessageTypes.RepairShipAtStation,
+            RequestId: 9610,
+            StationEntityId: 1));
+        ServerMessage result = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9610,
+            NetworkTimeout);
+
+        Assert.False(result.Accepted);
+        Assert.Contains("строительной комнате", result.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task AsteroidMining_IsRejectedInPrivateBuilderRoom()
     {
         await using RunningServer server = RunningServer.Start();
