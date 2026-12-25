@@ -3,7 +3,7 @@ using Engine.Entities;
 namespace GameShared.Components;
 
 /// <summary>Грузовой отсек корабля. Единица ресурса занимает одну единицу вместимости.</summary>
-[ComponentLifecycle(ComponentLifecyclePolicy.Replicated | Persisted)]
+[ComponentLifecycle(ComponentLifecyclePolicy.Replicated | ComponentLifecyclePolicy.Persisted)]
 public sealed class ShipCargoComponent : IComponent
 {
     public const int DefaultCapacity = 500;
