@@ -38,7 +38,7 @@ public static class SectorEntityLifecycleService
     }
 
     /// <summary>Регистрирует уже восстановленную ECS-сущность в индексе её runtime.</summary>
-    public static void RegisterRestored(SectorRuntime runtime, Entity entity)
+    public static void RegisterExisting(SectorRuntime runtime, Entity entity)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(entity);
