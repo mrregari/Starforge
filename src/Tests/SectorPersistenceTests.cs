@@ -1139,6 +1139,8 @@ public sealed class SectorPersistenceTests
     private static string GetSnapshotPath(string directory, SectorId sectorId) =>
         Path.Combine(directory, $"sector-{sectorId.Value:N}.sfsave");
 
+    [Engine.Entities.ComponentStatePolicyAttribute(
+        Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Persisted)]
     private sealed class UnsupportedTestComponent : IComponent { }
     [Fact]
     public void ComponentStatePolicies_AllProductionComponentsDeclareValidContracts()
