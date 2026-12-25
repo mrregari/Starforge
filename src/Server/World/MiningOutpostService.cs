@@ -12,6 +12,10 @@ public static class MiningOutpostService
     {
         ArgumentNullException.ThrowIfNull(runtime);
 
+        // Домашний сектор остаётся чистой тестовой площадкой; outposts появляются в игровых секторах добычи.
+        if (runtime.Id == GalaxyRegistry.HomeSectorId)
+            return false;
+
         if (runtime.Entities.All.Any(entity =>
             string.Equals(entity.PrototypeId, "station_mining_outpost", StringComparison.Ordinal)))
         {
