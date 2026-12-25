@@ -250,9 +250,17 @@ public sealed class SectorRuntimeTests
         Assert.False(home.Sectors.TryGetSector(disposableId, out _));
         Assert.False(SectorEntityLifecycleService.Despawn(home, disposableId));
 
-        Entity ship = SectorEntityLifecycleService.Spawn(home, "ship_scout");
-        ship.GetComponent<TransformComponent>().Position = new Vector3(12f, -3f, 7f);
+        Entity ship = home.Entities.Spawn("ship_scout");
         long shipId = ship.Id;
+
+        // Не допускаем перенос ECS-сущности, которая не принадлежит секторному interest set.
+        Assert.False(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
+        Assert.True(home.Entities.TryGet(shipId, out Entity? unregistered));
+        Assert.Same(ship, unregistered);
+        Assert.False(destination.Entities.TryGet(shipId, out _));
+
+        SectorEntityLifecycleService.RegisterExisting(home, ship);
+        ship.GetComponent<TransformComponent>().Position = new Vector3(12f, -3f, 7f);
 
         Assert.True(SectorEntityLifecycleService.TryTransfer(home, destination, shipId));
         Assert.False(home.Entities.TryGet(shipId, out _));
