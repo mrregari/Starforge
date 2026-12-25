@@ -1968,9 +1968,6 @@ public sealed class TcpGameServer(
         string message;
         long stationEntityId;
         long repairedShipId;
-        ScalarBlockRepairResult repairResult;
-        int oreCost;
-
         lock (_simulationLock)
         {
             accepted = TryExecuteStationShipRepair(
@@ -1978,18 +1975,12 @@ public sealed class TcpGameServer(
                 command,
                 out message,
                 out stationEntityId,
-                out repairedShipId,
-                out repairResult,
-                out oreCost);
+                out repairedShipId);
 
             if (accepted)
             {
                 sender.Revision++;
-                if (sender.TryQueueSend(CreateWorldDelta(sender)))
-                {
-                    // The owner receives the updated authoritative world state above.
-                }
-                else
+                if (!sender.TryQueueSend(CreateWorldDelta(sender)))
                 {
                     Console.WriteLine($"Не удалось передать владельцу обновление после ремонта корабля #{repairedShipId}.");
                     sender.Dispose();
@@ -2019,16 +2010,12 @@ public sealed class TcpGameServer(
         ClientStationShipRepairCommand command,
         out string message,
         out long stationEntityId,
-        out long repairedShipId,
-        out ScalarBlockRepairResult repairResult,
-        out int oreCost)
+        out long repairedShipId)
     {
         const float dockingRange = 24f;
         const int HealthPerIronOre = 10;
         stationEntityId = 0;
         repairedShipId = 0;
-        repairResult = default;
-        oreCost = 0;
 
         if (sender.IsBuilderMode)
         {
@@ -2081,7 +2068,7 @@ public sealed class TcpGameServer(
         // Клиент не передаёт объём восстановления или стоимость. Одна единица руды
         // позволяет восстановить до десяти единиц обычной прочности.
         int healthBudget = (int)Math.Min(int.MaxValue, (long)availableOre * HealthPerIronOre);
-        repairResult = shipStructure.Structure.RepairScalarDamage(healthBudget);
+        ScalarBlockRepairResult repairResult = shipStructure.Structure.RepairScalarDamage(healthBudget);
         if (repairResult.RestoredHealth <= 0)
         {
             message = repairResult.SkippedAdaptiveBlocks > 0
@@ -2090,7 +2077,7 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        oreCost = (int)(((long)repairResult.RestoredHealth + HealthPerIronOre - 1) / HealthPerIronOre);
+        int oreCost = (int)(((long)repairResult.RestoredHealth + HealthPerIronOre - 1) / HealthPerIronOre);
         int removedOre = storage.RemoveResource(AsteroidComponent.DefaultResourceId, oreCost);
         if (removedOre != oreCost)
             throw new InvalidOperationException("Содержимое станционного хранилища изменилось во время атомарного ремонта.");
