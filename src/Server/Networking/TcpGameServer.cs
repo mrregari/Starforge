@@ -3811,8 +3811,6 @@ public sealed class TcpGameServer(
         foreach (EntityTransformState state in states)
         {
             connection.LastSentEntityStates.Add(state.EntityId, state);
-            if (string.Equals(state.PrototypeId, "station_mining_outpost", StringComparison.Ordinal))
-                connection.KnownStationStorageEntityIds.Add(state.EntityId);
         }
 
         RemoteShipState[] remoteShips = CreateRemoteShipSnapshots(connection, sectors);
