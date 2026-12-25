@@ -1436,23 +1436,15 @@ public sealed class ShipBuilderScene
                 ? ShipControlState.Neutral
                 : input.GetShipControlState();
 
-            // Мышь свободна. Новое мировое направление фиксируется только при движении
-            // указателя; камера затем догоняет эту точку, не перетягивая цель каждый кадр.
-            bool cursorMoved = input.ConsumeCursorPositionChanged();
-            var cursorPosition = input.GetAimCursorPosition(viewportWidth, viewportHeight);
-            input.DiscardMouseDelta();
-            if (!uiWantsMouse && (enteringGameplay || cursorMoved)
-                && _gameplayCamera.TryCreateScreenRay(
-                    cursorPosition.X,
-                    cursorPosition.Y,
-                    viewportWidth,
-                    viewportHeight,
-                    out _,
-                    out Vector3 aimDirection))
-            {
-                _shipAimController.SetTargetDirection(aimDirection);
-            }
+            // FPS-style mouselook: mouse delta immediately rotates the camera.
+            // The camera forward vector is the aim target; only the ship's physical turn is smoothed.
+            var (mouseDeltaX, mouseDeltaY) = input.ConsumeLookDelta();
+            if (!uiWantsMouse)
+                _gameplayCamera.Rotate(mouseDeltaX, mouseDeltaY);
+            else
+                input.DiscardMouseDelta();
 
+            _shipAimController.SetTargetDirection(_gameplayCamera.Forward);
             (float aimPitch, float aimYaw) = _shipAimController.Update(
                 Ship.Transform.Rotation, 0f, 0f, deltaSeconds);
             shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
@@ -1498,25 +1490,15 @@ public sealed class ShipBuilderScene
             Camera.FollowTarget(Ship.Transform.Position + shipUp * 2.5f, deltaSeconds);
             Camera.FollowViewUpDirection(shipUp, deltaSeconds);
 
-            // Камера с инерцией догоняет мировое направление, зафиксированное последним движением мыши.
-            // Прицел — проекция этого направления: пока камера поворачивается, он естественно смещается к центру.
-            // Не пересчитываем мировой луч из экранной позиции каждый кадр — это создало бы обратную связь.
-            Camera.FollowOrientation(_shipAimController.TargetYaw, _shipAimController.TargetPitch, deltaSeconds);
-            HasAimCursorPosition = Camera.TryProjectDirectionToScreen(
-                _shipAimController.TargetDirection,
-                viewportWidth,
-                viewportHeight,
-                out Vector2 projectedAim);
+            // The view direction is controlled directly by the captured mouse.
+            // Keep the reticle hard-locked to the viewport center; the ship follows Camera.Forward.
+            HasAimCursorPosition = viewportWidth > 0f && viewportHeight > 0f;
             if (HasAimCursorPosition)
-                AimCursorPosition = (projectedAim.X, projectedAim.Y);
+                AimCursorPosition = (viewportWidth * 0.5f, viewportHeight * 0.5f);
 
             float zoomDelta = input.ConsumeZoomDelta();
             if (!uiWantsMouse)
                 Camera.Zoom(zoomDelta);
-            else
-                input.DiscardMouseDelta();
-
-            Camera.Zoom(input.ConsumeZoomDelta());
         }
 
         // Цифры 1-9 выбирают тип блока из списка доступных для стройки.

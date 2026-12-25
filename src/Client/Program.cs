@@ -1062,11 +1062,11 @@ static unsafe void Run(string[] args)
         bool uiWantsMouse = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse;
         bool uiWantsKeyboard = isLoginMenu || developerConsoleOpen || ImGui.GetIO().WantCaptureKeyboard;
         scene.Update(input, deltaSeconds, extent.Width, extent.Height, uiWantsMouse, uiWantsKeyboard);
-        // В полёте скрываем системную стрелку, но оставляем абсолютную позицию мыши.
-        // Экранное перекрестие рисуется отдельно и следует за указателем.
+        // Builder uses the normal pointer. During flight the cursor is disabled and locked
+        // to the viewport centre (FPS mouselook); raw relative motion is enabled below when supported.
         var desiredCursorMode = scene.Mode == ClientGameMode.Builder || developerConsoleOpen || ImGui.GetIO().WantCaptureMouse
             ? Glfw.Constants.GLFW_CURSOR_NORMAL
-            : Glfw.Constants.GLFW_CURSOR_HIDDEN;
+            : Glfw.Constants.GLFW_CURSOR_DISABLED;
 
         // Сверяемся с фактическим состоянием GLFW, а не только с локальным кешем.
         // Это повторно захватывает указатель, если оконная система сбросила режим курсора.

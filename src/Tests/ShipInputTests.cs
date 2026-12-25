@@ -90,20 +90,24 @@ public sealed class ShipInputTests
     }
 
     [Fact]
-    public void InputState_ReleasingRightMouseStartsFreshShipAimDelta()
+    public void InputState_LookDeltaIsAvailableWithoutRightMouseAndDoesNotSwitchOnRightClick()
     {
         var input = new InputState();
         input.OnCursorPos(100, 100);
-        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+
         input.OnCursorPos(120, 100);
-        _ = input.ConsumeOrbitDelta();
+        Assert.False(input.IsRightMouseDown);
+        Assert.Equal((20f, 0f), input.ConsumeLookDelta());
+
+        input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Press);
+        input.OnCursorPos(135, 104);
+        Assert.True(input.IsRightMouseDown);
+        Assert.Equal((15f, 4f), input.ConsumeLookDelta());
 
         input.OnMouseButton(GlfwMouseButton.Right, GlfwButtonAction.Release);
-        input.OnCursorPos(200, 200);
-        input.OnCursorPos(205, 202);
-
+        input.OnCursorPos(141, 107);
         Assert.False(input.IsRightMouseDown);
-        Assert.Equal((5f, 2f), input.ConsumeLookDelta());
+        Assert.Equal((6f, 3f), input.ConsumeLookDelta());
     }
     [Fact]
     public void InputState_PlayerAimCursorIgnoresSystemCursorWarp()
