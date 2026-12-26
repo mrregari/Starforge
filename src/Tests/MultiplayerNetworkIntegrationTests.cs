@@ -13,6 +13,7 @@ using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
 using Starforge.Server.Security;
+using Starforge.Client.Networking;
 using GameShared.World;
 using Starforge.Server.Networking;
 using Starforge.Server.World;
@@ -90,6 +91,30 @@ public sealed class MultiplayerNetworkIntegrationTests
             Assert.NotEqual(saveOwner, accepted.PlayerId);
             Assert.False(openServer.AccountExists("Invited Pilot"));
         }
+    }
+
+    [Fact]
+    public async Task LocalGuestClient_ConnectsThroughLoopbackAndReceivesServerIdentity()
+    {
+        Guid saveOwner = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true);
+
+        using TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "Porthole Guest");
+
+        Assert.NotEqual(Guid.Empty, guest.PlayerId);
+        Assert.NotEqual(saveOwner, guest.PlayerId);
+
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        while (server.ConnectedClientCount != 1)
+            await Task.Delay(20, timeout.Token);
+
+        Assert.Equal(1, server.ConnectedClientCount);
     }
 
     [Fact]
