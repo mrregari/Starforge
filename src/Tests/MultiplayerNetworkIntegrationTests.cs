@@ -69,6 +69,20 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task RegularServer_RejectsLocalOfflineHandshake()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            localOffline: true);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
     public async Task SectorChat_BroadcastsMessagesBetweenEightAuthenticatedPlayers()
     {
         await using RunningServer server = RunningServer.Start();
@@ -2928,7 +2942,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             ECDsa? identityKey = null,
             string? userName = null,
             string? password = null,
-            bool? registerAccount = null)
+            bool? registerAccount = null,
+            bool localOffline = false)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -2966,7 +2981,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Convert.ToBase64String(publicKey),
                     effectiveUserName,
                     effectivePassword,
-                    effectiveRegister);
+                    effectiveRegister,
+                    localOffline);
                 CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
