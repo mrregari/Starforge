@@ -32,6 +32,7 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+          persist-credentials: true
 
       - name: Delete safely merged branches
         shell: bash
@@ -91,35 +92,19 @@ jobs:
               continue
             fi
 
-            # Refresh the exact ref before deletion. If it moved after enumeration,
-            # keep it for a later run instead of deleting newly pushed work.
-            if ! git fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
-              echo "KEEP ${branch}: could not refresh branch tip"
-              ((skipped+=1))
-              continue
-            fi
-
-            current_sha="$(git rev-parse "refs/remotes/origin/${branch}^{commit}")"
-            if [[ "${current_sha}" != "${listed_sha}" ]]; then
-              echo "KEEP ${branch}: branch changed during cleanup"
-              ((skipped+=1))
-              continue
-            fi
-
-            if ! git merge-base --is-ancestor "${current_sha}" "${default_ref}"; then
-              echo "KEEP ${branch}: refreshed tip is not merged"
-              ((skipped+=1))
-              continue
-            fi
-
             ((candidates+=1))
             if [[ "${dry_run}" == "true" ]]; then
-              echo "DRY-RUN would delete ${branch} (${current_sha})"
+              echo "DRY-RUN would delete ${branch} (${listed_sha})"
               continue
             fi
 
-            gh api --method DELETE "repos/${REPOSITORY}/git/refs/heads/${branch}"
-            echo "DELETED ${branch} (${current_sha})"
+            # Atomic compare-and-delete: the remote ref is deleted only if its SHA
+            # is still exactly the one returned by the branch inventory above.
+            if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
+              echo "::error::Could not delete ${branch}; its tip may have changed or the Actions token lacks contents:write."
+              exit 1
+            fi
+            echo "DELETED ${branch} (${listed_sha})"
             ((deleted+=1))
           done <<< "${branch_rows}"
 
