@@ -77,8 +77,6 @@ public sealed class TcpGameServer(
     private readonly SemaphoreSlim _blueprintUploadSlots = new(8, 8);
     private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
-    // Stable for this host process: guests reconnect under the same normalized nickname.
-    private readonly Dictionary<string, Guid> _localGuestIdentitiesByName = new(StringComparer.OrdinalIgnoreCase);
     // Includes guests whose handshake is still loading world state, preventing concurrent overbooking.
     private readonly HashSet<Guid> _localGuestPlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
@@ -321,6 +319,31 @@ public sealed class TcpGameServer(
         catch (SocketException) when (cancellationToken.IsCancellationRequested) { }
     }
 
+    private static Guid CreateLocalGuestPlayerId(Guid saveOwnerId, string displayName)
+    {
+        if (saveOwnerId == Guid.Empty)
+            throw new ArgumentException("Гостевая личность требует владельца локального сохранения.", nameof(saveOwnerId));
+        if (string.IsNullOrWhiteSpace(displayName))
+            throw new ArgumentException("Гостевая личность требует ник.", nameof(displayName));
+
+        string normalizedName = displayName.Trim()
+            .Normalize(NormalizationForm.FormKC)
+            .ToUpperInvariant();
+        string identityMaterial = $"Starforge.LocalGuest.PlayerId.v1\\0{saveOwnerId:N}\\0{normalizedName}";
+        byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(identityMaterial));
+        try
+        {
+            Guid playerId = new(digest.AsSpan(0, 16));
+            if (playerId == Guid.Empty || playerId == saveOwnerId)
+                throw new CryptographicException("Не удалось создать отдельный PlayerId приглашённого пилота.");
+            return playerId;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(digest);
+        }
+    }
+
     private async Task HandleClientAsync(TcpClient client, long clientId, CancellationToken serverToken)
     {
         using var connectionSlot = new SemaphoreLease(_connectionSlots);
@@ -340,7 +363,6 @@ public sealed class TcpGameServer(
         Guid pendingChallengeId = Guid.Empty;
         bool playerIdentityReserved = false;
         bool localGuestIdentityReserved = false;
-        string? localGuestIdentityKey = null;
 
         try
         {
@@ -566,15 +588,13 @@ public sealed class TcpGameServer(
                         || request.DisplayName.Any(char.IsControl))
                         throw new CryptographicException("Некорректный запрос локального offline-подключения.");
 
-                    // The host keeps the stable save owner. A guest receives a server-issued identity
-                    // bound to its normalized nickname for this host process. The nickname
-                    // is not authentication; Porthole sharing remains the access boundary.
+                    // The host keeps the stable save owner. A guest ID is deterministically
+                    // scoped to this save slot and normalized nickname, so Builder/ship ownership
+                    // survives host-server restarts. The nickname is not authentication.
                     identity = new PlayerIdentity(
-                        request.LocalGuest ? Guid.NewGuid() : _localOfflinePlayerId);
-                    if (request.LocalGuest)
-                    {
-                        localGuestIdentityKey = request.DisplayName.Trim().Normalize(NormalizationForm.FormKC);
-                    }
+                        request.LocalGuest
+                            ? CreateLocalGuestPlayerId(_localOfflinePlayerId, request.DisplayName)
+                            : _localOfflinePlayerId);
                     authenticatedUserName = request.DisplayName.Trim();
                 }
                 else
@@ -694,20 +714,6 @@ public sealed class TcpGameServer(
                 }
                 else
                 {
-                    if (localGuestRequest)
-                    {
-                        string guestIdentityKey = localGuestIdentityKey
-                            ?? throw new InvalidOperationException("Не задан ключ гостевой локальной личности.");
-                        if (_localGuestIdentitiesByName.TryGetValue(guestIdentityKey, out Guid existingGuestPlayerId))
-                        {
-                            identity = new PlayerIdentity(existingGuestPlayerId);
-                        }
-                        else
-                        {
-                            _localGuestIdentitiesByName.Add(guestIdentityKey, identity.PlayerId);
-                        }
-                    }
-
                     identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
                     if (identityReserved && localGuestRequest)
                         localGuestIdentityReserved = _localGuestPlayerIds.Add(identity.PlayerId);
