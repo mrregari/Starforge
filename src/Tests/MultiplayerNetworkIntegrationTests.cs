@@ -150,6 +150,20 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task ProductionModeServer_RejectsLocalLobbyGuestHandshake()
+    {
+        await using RunningServer server = RunningServer.Start(allowLegacyAccountAuthentication: false);
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            localLobbyGuest: true);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
     public async Task ServerWithOnlineLoginDisabled_RejectsLegacyAccountAuthentication()
     {
         await using RunningServer server = RunningServer.Start(allowLegacyAccountAuthentication: false);
@@ -3063,7 +3077,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             string? userName = null,
             string? password = null,
             bool? registerAccount = null,
-            bool localOffline = false)
+            bool localOffline = false,
+            bool localLobbyGuest = false)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -3102,7 +3117,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                     effectiveUserName,
                     effectivePassword,
                     effectiveRegister,
-                    localOffline);
+                    localOffline,
+                    DisplayName: localLobbyGuest ? "Invited Pilot" : null,
+                    LocalLobbyGuest: localLobbyGuest);
                 CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
