@@ -4,6 +4,8 @@ Starforge can run a private co-op session through a TCP port-sharing tool such a
 
 This is not public matchmaking and does not implement Starforge Steam authentication. Porthole manages access to the shared port; Starforge receives an invited local-session handshake.
 
+The local alpha lobby is limited server-side to **8 simultaneous players total**: the save owner plus up to 7 invited guests. Additional guest handshakes are rejected with a clear lobby-full message; the limit also counts guests whose handshake is still being completed.
+
 Download [Porthole Standalone](https://porthole.sestudio.org/) for Linux, Windows or macOS. Everyone in the lobby must use the same edition: the Steam edition and Standalone edition cannot join one another's lobbies. The Porthole developer announced on December 17, 2026 that Standalone is the currently supported route after Steam networking relay access for the Steam edition was disabled on December 15.
 
 ## Host
