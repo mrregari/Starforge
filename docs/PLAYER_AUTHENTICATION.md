@@ -28,7 +28,7 @@ The Steam ticket validation, persistent Steam identity mapping, nickname managem
 
 ## Legacy network authentication
 
-The server still contains the previous password-account and ECDSA device-key handshake implementation for existing integration coverage. The main client launcher no longer exposes that flow, and non-local command-line client startup is disabled. It is transitional code and must not be presented as the future online identity model. It will be removed or replaced when Steam ticket validation lands.
+The previous password-account and ECDSA device-key handshake remains in the codebase only for existing integration tests. Test fixtures must explicitly enable `allowLegacyAccountAuthentication` and provide the legacy registries. The production `Server.Program` does neither: it does not create account/device registries and rejects the legacy handshake. The main client launcher also disables remote command-line startup. This code is not an available product login path and will be removed or replaced when Steam ticket validation lands.
 
 ## Local save security boundary
 
