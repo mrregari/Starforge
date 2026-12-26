@@ -52,6 +52,7 @@ public sealed class LocalServerProcess : IDisposable
         info.Environment.Remove("STARFORGE_TLS_CERT_PASSWORD");
         info.Environment["STARFORGE_DATA_DIR"] = dataDirectory;
         info.Environment["STARFORGE_BIND_ADDRESS"] = IPAddress.Loopback.ToString();
+        info.Environment["STARFORGE_PORT"] = "7777";
         info.Environment["STARFORGE_LOCAL_OFFLINE"] = "1";
         info.Environment["STARFORGE_LOCAL_PLAYER_ID"] = localPlayerId;
         info.Environment["STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"] = "1";
