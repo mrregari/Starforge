@@ -11,16 +11,6 @@ using Starforge.Server.World;
 using Starforge.Server.Diagnostics;
 using Starforge.Server.Debugging;
 
-var content = ContentLoader.Load();
-Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
-
-string? configuredDataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR");
-string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
-    ? GetDefaultDataDirectory()
-    : Path.GetFullPath(configuredDataDirectory);
-Directory.CreateDirectory(dataDirectory);
-Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
-
 bool localOfflineMode = string.Equals(
     Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
 if (!localOfflineMode)
@@ -45,6 +35,18 @@ if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_A
     throw new InvalidOperationException(
         "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
 }
+
+// Fail closed before loading content or touching data directories: a manual standalone
+// Server launch must never migrate or create any save data while remote networking is disabled.
+var content = ContentLoader.Load();
+Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
+
+string? configuredDataDirectory = Environment.GetEnvironmentVariable("STARFORGE_DATA_DIR");
+string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
+    ? GetDefaultDataDirectory()
+    : Path.GetFullPath(configuredDataDirectory);
+Directory.CreateDirectory(dataDirectory);
+Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
 // Online identity registries are intentionally not loaded by the production server.
 // The upcoming Steam integration will own the online identity mapping; local offline saves
