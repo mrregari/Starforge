@@ -52,9 +52,6 @@ jobs:
             echo "::error::Default branch ref ${default_ref} was not fetched."
             exit 1
           }
-          # The default-branch SHA is used by the ancestor check below. Deletions
-          # lease this ref too, so a force-push cannot make that check stale.
-          default_sha="$(git rev-parse "${default_ref}^{commit}")"
 
           dry_run=false
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "true" ]]; then
@@ -152,15 +149,23 @@ jobs:
               continue
             fi
 
-            # Delete atomically only while both the branch tip and the exact
-            # default-branch version used for the ancestor check remain unchanged.
-            if ! git push --atomic \
-              --force-with-lease="refs/heads/${branch}:${listed_sha}" \
-              --force-with-lease="refs/heads/${default_branch}:${default_sha}" \
-              origin \
-              ":refs/heads/${branch}" \
-              "${default_ref}:refs/heads/${default_branch}"; then
-              echo "::error::Could not atomically delete ${branch}; its tip/default branch may have changed or the Actions token lacks contents:write."
+            # Re-fetch the default branch immediately before deletion so a force-push
+            # between the inventory and the merge-base check cannot use stale ancestry.
+            if ! git fetch --quiet origin "+refs/heads/${default_branch}:${default_ref}"; then
+              echo "KEEP ${branch}: could not refresh ${default_branch} before deletion"
+              ((skipped+=1))
+              continue
+            fi
+            if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
+              echo "KEEP ${branch}: tip is no longer an ancestor of ${default_branch}"
+              ((skipped+=1))
+              continue
+            fi
+
+            # Atomic compare-and-delete: the remote branch is deleted only if its
+            # SHA is still exactly the value returned by the branch inventory.
+            if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
+              echo "::error::Could not delete ${branch}; its tip may have changed or the Actions token lacks contents:write."
               exit 1
             fi
             echo "DELETED ${branch} (${listed_sha})"
