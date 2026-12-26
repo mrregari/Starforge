@@ -185,7 +185,7 @@ public sealed class DedicatedServerProcessIntegrationTests
             catch (Exception exception) when (exception is SocketException or IOException)
             {
                 lastConnectionError = exception;
-                await Task.Delay(100, timeout.Token);
+                await Task.Delay(100);
             }
         }
 
@@ -213,7 +213,7 @@ public sealed class DedicatedServerProcessIntegrationTests
                 throw new InvalidOperationException(
                     $"Dedicated Server exited while waiting for '{expectedType}'. Exit code: {server.ExitCode}. Output:\n{string.Join(Environment.NewLine, output)}");
 
-            await Task.Delay(10, timeout.Token);
+            await Task.Delay(10);
         }
 
         throw new TimeoutException(
