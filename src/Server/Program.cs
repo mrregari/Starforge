@@ -22,8 +22,8 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-// Публичный сервер может автоматически получать и обновлять доверенный CA-сертификат через ACME.
-// Для закрытого localhost/LAN сервера без публичного DNS используется OPAQUE-пароль доступа.
+// Серверный TLS остаётся транспортной основой для будущей Steam-аутентификации.
+// Локальное offline-сохранение принимает только loopback TCP и не использует этот TLS-канал.
 AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
 using var tlsCertificateProvider = new TlsServerCertificateProvider(
     dataDirectory,
@@ -45,7 +45,7 @@ if (acmeOptions is not null)
 }
 else
 {
-    Console.WriteLine("TLS локального сервера включён. Для закрытого доступа задайте STARFORGE_SERVER_ACCESS_PASSWORD.");
+    Console.WriteLine("TLS identity подготовлена. Удалённая авторизация отключена до интеграции Steam.");
 }
 
 // Online identity registries are intentionally not loaded by the production server.
