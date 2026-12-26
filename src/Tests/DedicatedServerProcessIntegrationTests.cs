@@ -32,6 +32,7 @@ public sealed class DedicatedServerProcessIntegrationTests
         Guid saveOwner = Guid.NewGuid();
         int port = FindAvailableTcpPort();
         Process? server = null;
+        bool serverStarted = false;
         var output = new ConcurrentQueue<string>();
         Task? stdoutPump = null;
         Task? stderrPump = null;
@@ -78,7 +79,8 @@ public sealed class DedicatedServerProcessIntegrationTests
             startInfo.Environment["STARFORGE_PARENT_CONTROL"] = "1";
 
             server = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-            Assert.True(server.Start(), "Could not start the production Server process.");
+            serverStarted = server.Start();
+            Assert.True(serverStarted, "Could not start the production Server process.");
             stdoutPump = DrainAsync(server.StandardOutput, output, "stdout");
             stderrPump = DrainAsync(server.StandardError, output, "stderr");
 
@@ -117,7 +119,7 @@ public sealed class DedicatedServerProcessIntegrationTests
                 Directory.Exists(Path.Combine(dataDirectory, "sectors")),
                 "The production server did not create its sector persistence directory.");
         }
-        catch (Exception exception) when (server is not null && server.HasExited)
+        catch (Exception exception) when (serverStarted && server is not null && server.HasExited)
         {
             throw new InvalidOperationException(
                 $"Dedicated Server process exited with code {server.ExitCode}. Output:\n{string.Join(Environment.NewLine, output)}",
@@ -129,7 +131,7 @@ public sealed class DedicatedServerProcessIntegrationTests
             {
                 try
                 {
-                    if (!server.HasExited)
+                    if (serverStarted && !server.HasExited)
                     {
                         try
                         {
