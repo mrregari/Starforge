@@ -70,6 +70,7 @@ jobs:
           deleted=0
           skipped=0
           candidates=0
+          candidate_report=""
 
           while IFS=$'\t' read -r branch listed_sha protected; do
             [[ -z "${branch}" ]] && continue
@@ -94,6 +95,39 @@ jobs:
 
             # Two historical ref pairs point to the exact same unmerged commit.
             # Remove only the redundant alias; the keeper ref retains every commit.
+            # Keep canonical refs until their identical -rebased aliases are removed.
+            # This avoids deleting the keeper first when its tip is already merged into master.
+            duplicate_alias=""
+            case "${branch}" in
+              "feature/builder-bulk-replacement")
+                duplicate_alias="feature/builder-bulk-replacement-rebased"
+                ;;
+              "feature/builder-clipboard-mirror")
+                duplicate_alias="feature/builder-clipboard-mirror-rebased"
+                ;;
+              "feature/builder-group-mirror")
+                duplicate_alias="feature/builder-group-mirror-rebased"
+                ;;
+              "feature/builder-mirror-placement")
+                duplicate_alias="feature/builder-mirror-placement-rebased"
+                ;;
+              "feature/builder-selection-filters")
+                duplicate_alias="feature/builder-selection-filters-rebased"
+                ;;
+              "refactor/blueprint-upload-session")
+                duplicate_alias="refactor/blueprint-import-preparation-service"
+                ;;
+            esac
+
+            if [[ -n "${duplicate_alias}" ]]; then
+              alias_sha="$(printf '%s\n' "${branch_rows}" | awk -F '\t' -v candidate="${duplicate_alias}" '$1 == candidate { print $2; exit }')"
+              if [[ -n "${alias_sha}" && "${alias_sha}" == "${listed_sha}" ]]; then
+                echo "KEEP ${branch}: identical duplicate alias ${duplicate_alias} will be removed instead"
+                ((skipped+=1))
+                continue
+              fi
+            fi
+
             duplicate_keeper=""
             case "${branch}" in
               "feature/builder-bulk-replacement-rebased")
@@ -120,6 +154,7 @@ jobs:
               keeper_sha="$(printf '%s\n' "${branch_rows}" | awk -F '\t' -v candidate="${duplicate_keeper}" '$1 == candidate { print $2; exit }')"
               if [[ -n "${keeper_sha}" && "${keeper_sha}" == "${listed_sha}" ]]; then
                 ((candidates+=1))
+                candidate_report+="- \`${branch}\` -> keep \`${duplicate_keeper}\` (identical SHA \`${listed_sha}\`)\\n"
                 if [[ "${dry_run}" == "true" ]]; then
                   echo "DRY-RUN would delete duplicate ${branch}; identical tip retained as ${duplicate_keeper} (${listed_sha})"
                   continue
@@ -162,6 +197,7 @@ jobs:
             fi
 
             ((candidates+=1))
+            candidate_report+="- \`${branch}\` (merged in \`${default_branch}\`, SHA \`${listed_sha}\`)\\n"
             if [[ "${dry_run}" == "true" ]]; then
               echo "DRY-RUN would delete ${branch} (${listed_sha})"
               continue
@@ -202,4 +238,12 @@ jobs:
             echo "- Eligible branches: ${candidates}"
             echo "- Deleted branches: ${deleted}"
             echo "- Preserved branches: ${skipped}"
+            if [[ -n "${candidate_report}" ]]; then
+              echo
+              echo "### Candidate branch refs"
+              printf '%b' "${candidate_report}"
+            else
+              echo
+              echo "No branch refs eligible for cleanup."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
