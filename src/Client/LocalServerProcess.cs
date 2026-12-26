@@ -419,6 +419,9 @@ public sealed class LocalServerProcess : IDisposable
                 || !root.TryGetProperty("host", out JsonElement hostElement)
                 || hostElement.ValueKind != JsonValueKind.String
                 || !IsLoopbackHost(hostElement.GetString())
+                || !root.TryGetProperty("port", out JsonElement portElement)
+                || !portElement.TryGetInt32(out int port)
+                || port != 7777
                 || !root.TryGetProperty("userName", out JsonElement userNameElement)
                 || userNameElement.ValueKind != JsonValueKind.String)
             {
