@@ -126,6 +126,24 @@ IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
     ? IPAddress.Any
     : IPAddress.Parse(configuredBindAddress);
 
+bool localOfflineMode = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
+Guid localOfflinePlayerId = Guid.Empty;
+if (localOfflineMode)
+{
+    if (!IPAddress.IsLoopback(bindAddress))
+        throw new InvalidOperationException("Локальный offline-сервер обязан слушать только loopback.");
+
+    string? configuredLocalPlayerId = Environment.GetEnvironmentVariable("STARFORGE_LOCAL_PLAYER_ID");
+    if (!Guid.TryParse(configuredLocalPlayerId, out localOfflinePlayerId) || localOfflinePlayerId == Guid.Empty)
+        throw new InvalidOperationException("Для локального сохранения требуется корректный STARFORGE_LOCAL_PLAYER_ID.");
+
+    if (serverAccessPasswordService is not null)
+        throw new InvalidOperationException("Локальный offline-сервер не должен использовать пароль доступа.");
+
+    Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
+}
+
 var networkServer = new TcpGameServer(
     bindAddress,
     7777,
@@ -141,7 +159,9 @@ var networkServer = new TcpGameServer(
     developerPlayerIds: developerPlayerIds,
     serverAccessPasswordService: serverAccessPasswordService,
     allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
-        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal));
+        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
+    allowLocalOfflineConnections: localOfflineMode,
+    localOfflinePlayerId: localOfflinePlayerId);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
