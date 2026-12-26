@@ -102,63 +102,218 @@ public sealed class LocalServerProcess : IDisposable
     private static Guid? TryResolveLegacyPlayerId(string dataDirectory, string legacyProfilesDirectory)
     {
         string accountsPath = Path.Combine(dataDirectory, "players", "accounts.json");
-        if (!File.Exists(accountsPath))
+        if (File.Exists(accountsPath))
+        {
+            var info = new FileInfo(accountsPath);
+            if (info.Length is <= 0 or > 32 * 1024 * 1024)
+                throw new InvalidDataException("Старый файл учётных записей имеет недопустимый размер.");
+
+            byte[] accountBytes = File.ReadAllBytes(accountsPath);
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(accountBytes);
+                if (!document.RootElement.TryGetProperty("accounts", out JsonElement accounts)
+                    || accounts.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("Старый файл учётных записей имеет неподдерживаемый формат.");
+
+                JsonElement[] entries = accounts.EnumerateArray().ToArray();
+                if (entries.Length == 1)
+                    return ReadLegacyAccountPlayerId(entries[0]);
+
+                if (entries.Length > 1)
+                {
+                    string? lastUserName = TryLoadLegacyRememberedUserName(legacyProfilesDirectory);
+                    if (string.IsNullOrWhiteSpace(lastUserName))
+                    {
+                        throw new InvalidDataException(
+                            $"В старом локальном сохранении найдено несколько аккаунтов ({entries.Length}), но не удалось прочитать последнюю сохранённую сессию. Сохранения оставлены без изменений; восстановите каталог profiles из резервной копии.");
+                    }
+
+                    JsonElement[] matches = entries
+                        .Where(entry => entry.ValueKind == JsonValueKind.Object
+                            && entry.TryGetProperty("userName", out JsonElement value)
+                            && string.Equals(value.GetString(), lastUserName, StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                    if (matches.Length != 1)
+                        throw new InvalidDataException(
+                            "Последняя сохранённая сессия не совпадает с аккаунтами старого локального мира. Сохранения оставлены без изменений.");
+
+                    return ReadLegacyAccountPlayerId(matches[0]);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(accountBytes);
+            }
+        }
+
+        // Старые версии до Starforge-аккаунтов хранили только реестр ECDSA-ключей.
+        // Переносим PlayerId по открытому ключу выбранного legacy-профиля, не создавая новый.
+        return TryResolveLegacyDevicePlayerId(dataDirectory, legacyProfilesDirectory);
+    }
+
+    private static Guid ReadLegacyAccountPlayerId(JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object
+            || !entry.TryGetProperty("playerId", out JsonElement playerIdElement)
+            || !Guid.TryParse(playerIdElement.GetString(), out Guid playerId)
+            || playerId == Guid.Empty)
+        {
+            throw new InvalidDataException("В старом локальном аккаунте отсутствует корректный PlayerId.");
+        }
+
+        return playerId;
+    }
+
+    private static Guid? TryResolveLegacyDevicePlayerId(
+        string dataDirectory,
+        string legacyProfilesDirectory)
+    {
+        string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
+            ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
+        identityRegistryPath = Path.GetFullPath(identityRegistryPath);
+        if (!File.Exists(identityRegistryPath))
             return null;
 
-        var info = new FileInfo(accountsPath);
-        if (info.Length is <= 0 or > 32 * 1024 * 1024)
-            throw new InvalidDataException("Старый файл учётных записей имеет недопустимый размер.");
+        string? keyPath = ResolveLegacyDeviceKeyPath(legacyProfilesDirectory);
+        if (string.IsNullOrWhiteSpace(keyPath) || !File.Exists(keyPath))
+            return null;
 
-        byte[] accountBytes = File.ReadAllBytes(accountsPath);
+        using ECDsa deviceKey = PlayerKeyPairStore.LoadExisting(keyPath);
+        byte[] publicKey = deviceKey.ExportSubjectPublicKeyInfo();
+        byte[] registryBytes = [];
         try
         {
-            using JsonDocument document = JsonDocument.Parse(accountBytes);
-            if (!document.RootElement.TryGetProperty("accounts", out JsonElement accounts)
-                || accounts.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("Старый файл учётных записей имеет неподдерживаемый формат.");
+            string encodedPublicKey = Convert.ToBase64String(publicKey);
+            var info = new FileInfo(identityRegistryPath);
+            if (info.Length is <= 0 or > 16 * 1024 * 1024)
+                throw new InvalidDataException("Старый реестр ключей устройств имеет недопустимый размер.");
 
-            JsonElement[] entries = accounts.EnumerateArray().ToArray();
-            if (entries.Length == 0)
-                return null;
-
-            JsonElement selected;
-            if (entries.Length == 1)
+            registryBytes = File.ReadAllBytes(identityRegistryPath);
+            using JsonDocument document = JsonDocument.Parse(registryBytes);
+            if (!document.RootElement.TryGetProperty("identities", out JsonElement identities)
+                || identities.ValueKind != JsonValueKind.Array)
             {
-                selected = entries[0];
+                throw new InvalidDataException("Старый реестр ключей устройств имеет неподдерживаемый формат.");
             }
-            else
+
+            Guid? resolvedPlayerId = null;
+            foreach (JsonElement identity in identities.EnumerateArray())
             {
-                string? lastUserName = TryLoadLegacyRememberedUserName(legacyProfilesDirectory);
-                if (string.IsNullOrWhiteSpace(lastUserName))
+                if (identity.ValueKind != JsonValueKind.Object
+                    || !identity.TryGetProperty("publicKey", out JsonElement keyElement)
+                    || keyElement.ValueKind != JsonValueKind.String
+                    || !string.Equals(keyElement.GetString(), encodedPublicKey, StringComparison.Ordinal))
                 {
-                    throw new InvalidDataException(
-                        $"В старом локальном сохранении найдено несколько аккаунтов ({entries.Length}), но не удалось прочитать последнюю сохранённую сессию. Сохранения оставлены без изменений; восстановите каталог profiles из резервной копии.");
+                    continue;
                 }
 
-                JsonElement[] matches = entries
-                    .Where(entry => entry.ValueKind == JsonValueKind.Object
-                        && entry.TryGetProperty("userName", out JsonElement value)
-                        && string.Equals(value.GetString(), lastUserName, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                if (matches.Length != 1)
-                    throw new InvalidDataException(
-                        "Последняя сохранённая сессия не совпадает с аккаунтами старого локального мира. Сохранения оставлены без изменений.");
+                if (!identity.TryGetProperty("playerId", out JsonElement idElement)
+                    || !Guid.TryParse(idElement.GetString(), out Guid playerId)
+                    || playerId == Guid.Empty)
+                {
+                    throw new InvalidDataException("Старый реестр ключей устройств содержит некорректный PlayerId.");
+                }
 
-                selected = matches[0];
+                if (resolvedPlayerId.HasValue && resolvedPlayerId.Value != playerId)
+                    throw new InvalidDataException("Один закрытый ключ привязан к нескольким PlayerId в старом реестре.");
+
+                resolvedPlayerId = playerId;
             }
 
-            if (selected.ValueKind != JsonValueKind.Object
-                || !selected.TryGetProperty("playerId", out JsonElement playerIdElement)
-                || !Guid.TryParse(playerIdElement.GetString(), out Guid playerId)
-                || playerId == Guid.Empty)
-                throw new InvalidDataException("В старом локальном аккаунте отсутствует корректный PlayerId.");
-
-            return playerId;
+            return resolvedPlayerId;
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(accountBytes);
+            CryptographicOperations.ZeroMemory(publicKey);
+            if (registryBytes.Length > 0)
+                CryptographicOperations.ZeroMemory(registryBytes);
         }
+    }
+
+    private static string? ResolveLegacyDeviceKeyPath(string legacyProfilesDirectory)
+    {
+        string manifestPath = Path.Combine(legacyProfilesDirectory, "profiles.json");
+        string markerPath = Path.Combine(legacyProfilesDirectory, "last-session-profile");
+        Guid? selectedProfileId = null;
+
+        if (File.Exists(markerPath))
+        {
+            if (!Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid markedId)
+                || markedId == Guid.Empty)
+            {
+                throw new InvalidDataException("Старый маркер последнего профиля повреждён.");
+            }
+
+            selectedProfileId = markedId;
+        }
+
+        if (File.Exists(manifestPath))
+        {
+            var info = new FileInfo(manifestPath);
+            if (info.Length is <= 0 or > 256 * 1024)
+                throw new InvalidDataException("Старый манифест профилей имеет недопустимый размер.");
+
+            byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(manifestBytes);
+                if (!document.RootElement.TryGetProperty("profiles", out JsonElement profiles)
+                    || profiles.ValueKind != JsonValueKind.Array)
+                {
+                    throw new InvalidDataException("Старый манифест профилей имеет неподдерживаемый формат.");
+                }
+
+                Guid[] profileIds = profiles.EnumerateArray()
+                    .Where(profile => profile.ValueKind == JsonValueKind.Object
+                        && profile.TryGetProperty("id", out JsonElement id)
+                        && id.ValueKind == JsonValueKind.String
+                        && Guid.TryParse(id.GetString(), out Guid parsedId)
+                        && parsedId != Guid.Empty)
+                    .Select(profile => Guid.Parse(profile.GetProperty("id").GetString()!))
+                    .ToArray();
+
+                if (selectedProfileId.HasValue)
+                {
+                    if (!profileIds.Contains(selectedProfileId.Value))
+                        throw new InvalidDataException("Последний профиль отсутствует в старом манифесте.");
+                }
+                else if (profileIds.Length == 1)
+                {
+                    selectedProfileId = profileIds[0];
+                }
+                else if (profileIds.Length > 1)
+                {
+                    throw new InvalidDataException(
+                        "В старой установке несколько профилей, но нет маркера последнего использованного профиля. Невозможно безопасно определить владельца локального сохранения.");
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(manifestBytes);
+            }
+        }
+
+        if (selectedProfileId.HasValue)
+        {
+            string profileKeyPath = Path.Combine(
+                legacyProfilesDirectory,
+                selectedProfileId.Value.ToString("N"),
+                "player-key.pk8");
+            if (File.Exists(profileKeyPath))
+                return profileKeyPath;
+
+            throw new FileNotFoundException(
+                "Закрытый ключ выбранного старого профиля отсутствует; миграция не будет создавать новый PlayerId.",
+                profileKeyPath);
+        }
+
+        string? configuredLegacyKey = Environment.GetEnvironmentVariable(PlayerKeyPairStore.EnvironmentVariableName);
+        string legacyKeyPath = string.IsNullOrWhiteSpace(configuredLegacyKey)
+            ? Path.Combine(GetLocalDataDirectory(), "Starforge", "player-key.pk8")
+            : Path.GetFullPath(configuredLegacyKey);
+
+        return File.Exists(legacyKeyPath) ? legacyKeyPath : null;
     }
 
     private static string? TryLoadLegacyRememberedUserName(string legacyProfilesDirectory)
