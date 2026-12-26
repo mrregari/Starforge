@@ -1,19 +1,31 @@
+using System.Globalization;
+using System.Net;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 
 namespace Starforge.Client;
 
-/// <summary>Запрос продолжения локального сохранения.</summary>
-public sealed record LocalServerLaunchRequest(string PlayerName);
+/// <summary>Запрос продолжения локального сохранения или запуска общего лобби.</summary>
+public sealed record LocalServerLaunchRequest(string PlayerName, bool HostLobby);
 
-/// <summary>Стартовое меню: локальное сохранение доступно без учётной записи.</summary>
+/// <summary>Запрос подключения к локальному endpoint друга, открытому через Porthole.</summary>
+public sealed record LobbyJoinRequest(string PlayerName, string Host, int Port);
+
+/// <summary>Стартовое меню локальной игры и экспериментального кооператива через Porthole.</summary>
 public static class LoginMenuUi
 {
     private static readonly ImInputString PlayerName = new(128, "Пилот"u8);
+    private static readonly ImInputString JoinAddress = new(64, "127.0.0.1"u8);
+    private static readonly ImInputString JoinPort = new(16, "7777"u8);
     private static readonly byte[] PlayerNameLabel = "НИК ИГРОКА\0"u8.ToArray();
     private static readonly byte[] PlayerNameHint = "Введите ник пилота\0"u8.ToArray();
+    private static readonly byte[] JoinAddressLabel = "АДРЕС PORTHOLE\0"u8.ToArray();
+    private static readonly byte[] JoinAddressHint = "127.0.0.1\0"u8.ToArray();
+    private static readonly byte[] JoinPortLabel = "ЛОКАЛЬНЫЙ ПОРТ\0"u8.ToArray();
+    private static readonly byte[] JoinPortHint = "7777\0"u8.ToArray();
 
     private static LocalServerLaunchRequest? _pendingLocalServerRequest;
+    private static LobbyJoinRequest? _pendingLobbyJoinRequest;
     private static bool _isStarting;
     private static bool _initialized;
     private static string _status = "Локальное сохранение хранится на этом устройстве и загружается автоматически.";
@@ -21,8 +33,8 @@ public static class LoginMenuUi
     public static void Draw(int viewportWidth, int viewportHeight)
     {
         EnsureInitialized();
-        float width = Math.Min(700, Math.Max(500, viewportWidth - 48));
-        float height = Math.Min(520, Math.Max(420, viewportHeight - 48));
+        float width = Math.Min(760, Math.Max(540, viewportWidth - 48));
+        float height = Math.Min(760, Math.Max(600, viewportHeight - 24));
         ImGui.SetNextWindowPos(
             new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - height) * 0.5f)),
             ImGuiCond.Always);
@@ -34,47 +46,117 @@ public static class LoginMenuUi
             ImGui.Text("ЛОКАЛЬНАЯ ИГРА"u8);
             ImGui.Separator();
             ImGui.TextWrapped(
-                "Продолжить локальное сохранение. Сервер запускается только на этом компьютере; " +
-                "вход, аккаунт и пароль не требуются. Мир и строительная комната сохраняются автоматически.");
+                "Продолжить личное сохранение. Сервер работает только на этом компьютере; " +
+                "аккаунт, пароль и Steam для одиночной игры не нужны.");
             DrawInput(PlayerNameLabel, PlayerNameHint, PlayerName);
 
             if (_isStarting)
             {
-                ImGui.Text("ЗАГРУЗКА ЛОКАЛЬНОГО СОХРАНЕНИЯ..."u8);
+                ImGui.Text("ПОДКЛЮЧЕНИЕ... "u8);
             }
-            else if (ImGui.Button("ПРОДОЛЖИТЬ ЛОКАЛЬНОЕ СОХРАНЕНИЕ"u8))
+            else
             {
-                string playerName = PlayerName.ToString().Trim();
-                if (playerName.Length is < 2 or > 24 || playerName.Any(char.IsControl))
-                {
-                    _status = "Имя пилота должно содержать от 2 до 24 символов.";
-                }
-                else
-                {
-                    try
-                    {
-                        SaveNickname(playerName);
-                        _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName);
-                        _isStarting = true;
-                        _status = "Запуск локального сохранения...";
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        _status = $"Не удалось сохранить ник игрока: {exception.Message}";
-                    }
-                }
+                if (ImGui.Button("ПРОДОЛЖИТЬ ЛОКАЛЬНОЕ СОХРАНЕНИЕ"u8))
+                    QueueLocalServer(hostLobby: false);
+
+                if (ImGui.Button("СОЗДАТЬ ЛОББИ ДЛЯ ДРУЗЕЙ"u8))
+                    QueueLocalServer(hostLobby: true);
             }
 
             ImGui.Separator();
-            ImGui.Text("ПУБЛИКАЦИЯ В ОНЛАЙН"u8);
+            ImGui.Text("СОВМЕСТНАЯ ИГРА ЧЕРЕЗ PORTHOLE"u8);
             ImGui.TextWrapped(
-                "Для будущей публикации локального сохранения будет использован этот же ник. Удалённая игра будет доступна только через Steam. Пока Steamworks ticket validation не подключена, внешние серверы закрыты.");
+                "Хост запускает лобби Starforge, затем в Porthole создаёт комнату и предлагает друзьям TCP-порт 7777. " +
+                "Каждый друг должен присоединиться к комнате Porthole и одобрить порт. Интернет-порт на роутере открывать не нужно.");
+            ImGui.TextWrapped(
+                "Для подключения запусти Porthole, дождись одобренного порта и введи локальный адрес, который показывает Porthole. " +
+                "Обычно это 127.0.0.1:7777; при переназначении порта укажи новый номер.");
+            DrawInput(JoinAddressLabel, JoinAddressHint, JoinAddress);
+            DrawInput(JoinPortLabel, JoinPortHint, JoinPort);
 
+            if (_isStarting)
+            {
+                ImGui.Text("ПОДКЛЮЧЕНИЕ... "u8);
+            }
+            else if (ImGui.Button("ПОДКЛЮЧИТЬСЯ К ЛОББИ ДРУГА"u8))
+            {
+                QueueLobbyJoin();
+            }
+
+            ImGui.Separator();
+            ImGui.Text("ПУБЛИЧНЫЙ ОНЛАЙН"u8);
+            ImGui.TextWrapped(
+                "Это не публичный сервер и не Steam-аутентификация Starforge. Доступ к совместной комнате контролирует Porthole: " +
+                "одобряй подключения только от знакомых игроков. Публичный онлайн и перенос сохранений в него пока отключены.");
             ImGui.Separator();
             ImGui.TextWrapped(_status);
         }
         ImGui.End();
     }
+
+    private static void QueueLocalServer(bool hostLobby)
+    {
+        string playerName = PlayerName.ToString().Trim();
+        if (!IsValidPlayerName(playerName))
+        {
+            _status = "Имя пилота должно содержать от 2 до 24 символов.";
+            return;
+        }
+
+        try
+        {
+            SaveNickname(playerName);
+            _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName, hostLobby);
+            _pendingLobbyJoinRequest = null;
+            _isStarting = true;
+            _status = hostLobby
+                ? "Запуск локального лобби. Затем открой Porthole и предложи друзьям TCP 7777."
+                : "Запуск локального сохранения...";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _status = $"Не удалось сохранить ник игрока: {exception.Message}";
+        }
+    }
+
+    private static void QueueLobbyJoin()
+    {
+        string playerName = PlayerName.ToString().Trim();
+        string host = JoinAddress.ToString().Trim();
+        string portText = JoinPort.ToString().Trim();
+        if (!IsValidPlayerName(playerName))
+        {
+            _status = "Имя пилота должно содержать от 2 до 24 символов.";
+            return;
+        }
+        if (!IPAddress.TryParse(host, out IPAddress? address) || !IPAddress.IsLoopback(address))
+        {
+            _status = "Porthole должен предоставить локальный адрес, обычно 127.0.0.1.";
+            return;
+        }
+        if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out int port)
+            || port is < 1 or > 65535)
+        {
+            _status = "Укажи корректный локальный TCP-порт от 1 до 65535.";
+            return;
+        }
+
+        try
+        {
+            SaveNickname(playerName);
+            _pendingLobbyJoinRequest = new LobbyJoinRequest(playerName, address.ToString(), port);
+            _pendingLocalServerRequest = null;
+            _isStarting = true;
+            _status = $"Подключение к Porthole: {address}:{port}...";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _status = $"Не удалось сохранить ник игрока: {exception.Message}";
+        }
+    }
+
+    private static bool IsValidPlayerName(string playerName) =>
+        playerName.Length is >= 2 and <= 24 && !playerName.Any(char.IsControl);
 
     private static void EnsureInitialized()
     {
@@ -91,7 +173,7 @@ public static class LoginMenuUi
                 return;
 
             string saved = File.ReadAllText(nicknamePath).Trim();
-            if (saved.Length is >= 2 and <= 24 && !saved.Any(char.IsControl))
+            if (IsValidPlayerName(saved))
                 PlayerName.SetValue(saved.AsSpan());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -102,7 +184,7 @@ public static class LoginMenuUi
 
     private static void SaveNickname(string nickname)
     {
-        if (nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl))
+        if (!IsValidPlayerName(nickname))
             throw new ArgumentException("Ник должен содержать от 2 до 24 символов.", nameof(nickname));
 
         string directory = LocalServerProcess.GetLocalSaveDirectory();
@@ -155,16 +237,25 @@ public static class LoginMenuUi
         return request is not null;
     }
 
-    public static void ReportLocalGameStarted(string playerName)
+    public static bool TryTakeLobbyJoinRequest(out LobbyJoinRequest? request)
+    {
+        request = _pendingLobbyJoinRequest;
+        _pendingLobbyJoinRequest = null;
+        return request is not null;
+    }
+
+    public static void ReportLocalGameStarted(string playerName, bool hostingLobby = false)
     {
         _isStarting = false;
-        _status = $"Локальное сохранение загружено. Имя пилота: {playerName}. Автосохранение включено.";
+        _status = hostingLobby
+            ? $"Лобби Starforge запущено. В Porthole предложи друзьям TCP-порт 7777. Пилот: {playerName}."
+            : $"Соединение установлено. Имя пилота: {playerName}.";
     }
 
     public static void ReportLoginFailure(string message)
     {
         _isStarting = false;
-        _status = $"Не удалось запустить локальное сохранение: {message}";
+        _status = $"Не удалось подключиться: {message}";
     }
 
     private static unsafe void DrawInput(byte[] label, byte[] hint, ImInputString value)
