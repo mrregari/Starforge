@@ -173,8 +173,8 @@ public sealed class BuilderEditorTests
     [Fact]
     public async Task ShipBuilderScene_RejectedNetworkRemovalPreservesSelection()
     {
-        BlockRegistry registry = ContentLoader.Load().Blocks;
-        GameContent contentHashSource = ContentLoader.Load();
+        GameContent gameContent = ContentLoader.Load();
+        BlockRegistry registry = gameContent.Blocks;
         Guid playerId = Guid.NewGuid();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -201,7 +201,7 @@ public sealed class BuilderEditorTests
             var handshakeResponse = new ServerHandshakeResponse(
                 Accepted: true,
                 ProtocolVersion: NetworkProtocol.Version,
-                ContentHash: contentHashSource.Hash,
+                ContentHash: gameContent.Hash,
                 Message: "Local test",
                 PlayerId: playerId);
             await writer.WriteLineAsync(JsonSerializer.Serialize(handshakeResponse, jsonOptions));
@@ -225,7 +225,7 @@ public sealed class BuilderEditorTests
         using TcpGameClient client = await TcpGameClient.ConnectLocalOfflineAsync(
             IPAddress.Loopback.ToString(),
             port,
-            contentHashSource.Hash,
+            gameContent.Hash,
             "Removal Test");
         var scene = new ShipBuilderScene(registry, client);
         var input = new InputState();
