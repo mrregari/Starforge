@@ -117,6 +117,22 @@ public sealed class FollowCameraTests
     }
 
     [Fact]
+    public void ExplicitFlightOrientation_CompletesAFull360DegreePitchRotation()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.SetOrientation(Quaternion.Identity);
+
+        for (int step = 0; step < 4; step++)
+            camera.Rotate(0f, -628f);
+
+        Assert.True(Vector3.Distance(camera.Forward, -Vector3.UnitZ) < 0.01f,
+            $"A complete orbit should return the view to its starting direction: {camera.Forward}.");
+        Assert.True(Vector3.Distance(camera.Up, Vector3.UnitY) < 0.01f,
+            $"A complete orbit should restore the camera horizon: {camera.Up}.");
+    }
+
+    [Fact]
     public void ExplicitFlightOrientation_MouseRightTurnsViewRight()
     {
         var camera = new FreeCamera { MouseSensitivity = 0.0025f };

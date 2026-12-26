@@ -20,8 +20,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     private const float MaximumDamagePerImpact = 50f;
     private const int MaximumContactsPerStep = 6;
     private const int MaximumPenetrationCorrections = 6;
-    private const float Restitution = 0.18f;
-    private const float Friction = 0.28f;
+    private const float Restitution = 0.06f;
+    private const float Friction = 0.16f;
 
     private readonly StaticCollider[] _obstacles;
     private readonly ConvexBlockShape _shipCollisionShape;
@@ -159,6 +159,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
                 Vector3 impactPoint = GetContactPoint(transform, impact);
                 float impactClosingSpeed = ResolveImpact(
+                    transform, physics, structure, impactPoint, impact.Normal);
+                RemoveInwardContactVelocity(
                     transform, physics, structure, impactPoint, impact.Normal);
 
                 RecordImpactDamage(

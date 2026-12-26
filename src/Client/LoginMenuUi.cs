@@ -1,6 +1,7 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
+using System.Security.Cryptography;
 
 namespace Starforge.Client;
 
@@ -376,7 +377,7 @@ public static class LoginMenuUi
             saved.UserName,
             saved.AccountPassword,
             RegisterAccount: false,
-            saved.ServerAccessPassword,
+            ServerAccessPassword: saved.ServerAccessPassword,
             RememberSession: true);
 
         if (saved.StartLocalServer)

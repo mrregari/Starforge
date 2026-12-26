@@ -127,8 +127,9 @@ public sealed class RememberedLoginStore
                     ?? throw new InvalidDataException("Файл сохранённой сессии пуст.");
 
                 if (envelope.Version != FileVersion
-                    || envelope.Nonce.Length != NonceLength
-                    || envelope.Tag.Length != TagLength
+                    || envelope.Nonce is null || envelope.Nonce.Length != NonceLength
+                    || envelope.Tag is null || envelope.Tag.Length != TagLength
+                    || envelope.Ciphertext is null
                     || envelope.Ciphertext.Length is <= 0 or > MaximumFileBytes)
                     throw new InvalidDataException("Файл сохранённой сессии имеет неподдерживаемый формат.");
 
@@ -211,7 +212,8 @@ public sealed class RememberedLoginStore
             || login.AccountPassword.Any(char.IsControl))
             throw new ArgumentException("Сохранённая сессия содержит некорректные данные аккаунта.", nameof(login));
 
-        if (login.ServerAccessPassword.Length > 128
+        if (login.ServerAccessPassword is null
+            || login.ServerAccessPassword.Length > 128
             || (login.ServerAccessPassword.Length > 0
                 && (login.ServerAccessPassword.Length < 10
                     || login.ServerAccessPassword.Any(char.IsControl)))
