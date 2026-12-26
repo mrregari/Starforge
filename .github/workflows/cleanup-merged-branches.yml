@@ -123,10 +123,15 @@ jobs:
             ((deleted+=1))
           done <<< "${branch_rows}"
 
+          mode=delete
+          if [[ "${dry_run}" == "true" ]]; then
+            mode=dry-run
+          fi
+
           {
             echo "### Merged branch cleanup"
             echo "- Default branch: ${default_branch}"
-            echo "- Mode: ${dry_run:+dry-run}"
+            echo "- Mode: ${mode}"
             echo "- Eligible branches: ${candidates}"
             echo "- Deleted branches: ${deleted}"
             echo "- Preserved branches: ${skipped}"
