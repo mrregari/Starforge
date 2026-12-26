@@ -90,8 +90,20 @@ jobs:
             # Remove only the redundant alias; the keeper ref retains every commit.
             duplicate_keeper=""
             case "${branch}" in
+              "feature/builder-bulk-replacement-rebased")
+                duplicate_keeper="feature/builder-bulk-replacement"
+                ;;
               "feature/builder-clipboard-mirror-rebased")
                 duplicate_keeper="feature/builder-clipboard-mirror"
+                ;;
+              "feature/builder-group-mirror-rebased")
+                duplicate_keeper="feature/builder-group-mirror"
+                ;;
+              "feature/builder-mirror-placement-rebased")
+                duplicate_keeper="feature/builder-mirror-placement"
+                ;;
+              "feature/builder-selection-filters-rebased")
+                duplicate_keeper="feature/builder-selection-filters"
                 ;;
               "refactor/blueprint-import-preparation-service")
                 duplicate_keeper="refactor/blueprint-upload-session"
