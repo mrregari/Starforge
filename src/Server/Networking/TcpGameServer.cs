@@ -518,7 +518,7 @@ public sealed class TcpGameServer(
                 || (!localOfflineRequest && _allowLocalOfflineConnections)
                 || (!localOfflineRequest && !_allowLegacyAccountAuthentication)
                 || (!localOfflineRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
-                || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.UserName))))
+                || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.DisplayName))))
             {
                 string rejection = !protocolMatches
                     ? "Несовместимая версия сетевого протокола."
@@ -543,13 +543,14 @@ public sealed class TcpGameServer(
                         || !string.IsNullOrEmpty(request.PublicKey)
                         || !string.IsNullOrEmpty(request.Password)
                         || request.RegisterAccount
-                        || string.IsNullOrWhiteSpace(request.UserName)
-                        || request.UserName.Trim().Length is < 2 or > 24
-                        || request.UserName.Any(char.IsControl))
+                        || !string.IsNullOrEmpty(request.UserName)
+                        || string.IsNullOrWhiteSpace(request.DisplayName)
+                        || request.DisplayName.Trim().Length is < 2 or > 24
+                        || request.DisplayName.Any(char.IsControl))
                         throw new CryptographicException("Некорректный запрос локального offline-подключения.");
 
                     identity = new PlayerIdentity(_localOfflinePlayerId);
-                    authenticatedUserName = request.UserName.Trim();
+                    authenticatedUserName = request.DisplayName.Trim();
                 }
                 else
                 {
