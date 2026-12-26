@@ -118,49 +118,101 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
-    public async Task LocalGuestReconnectWithSameNickname_ReusesIdentityAfterHostRestart()
+    public async Task LocalGuestReconnectWithSameNickname_RestoresBuilderRoomAfterHostRestart()
     {
+        string persistenceDirectory = Path.Combine(
+            Path.GetTempPath(), "Starforge.LocalGuestReconnectTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(persistenceDirectory);
+
         Guid saveOwner = Guid.NewGuid();
         Guid originalGuestPlayerId;
+        ushort hullId;
 
-        await using (RunningServer firstServer = RunningServer.StartLocalOffline(
-            saveOwner,
-            allowLocalGuestConnections: true))
+        try
         {
-            using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
-                IPAddress.Loopback.ToString(),
-                firstServer.EndPoint.Port,
-                firstServer.Content.Hash,
-                "Porthole Pilot");
-            originalGuestPlayerId = firstGuest.PlayerId;
-
-            InvalidOperationException duplicate = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => TcpGameClient.ConnectLocalGuestAsync(
+            await using (RunningServer firstServer = RunningServer.StartLocalOffline(
+                saveOwner,
+                allowLocalGuestConnections: true,
+                persistenceDirectory))
+            {
+                using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
                     IPAddress.Loopback.ToString(),
                     firstServer.EndPoint.Port,
                     firstServer.Content.Hash,
-                    "porthole pilot"));
-            Assert.Contains("уже подключён", duplicate.Message.ToLowerInvariant());
+                    "Porthole Pilot");
+                originalGuestPlayerId = firstGuest.PlayerId;
+                hullId = firstServer.Content.Blocks.Get("block_hull").Id;
 
-            firstGuest.Dispose();
-            await WaitForPlayerDisconnectAsync(firstServer);
+                InvalidOperationException duplicate = await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => TcpGameClient.ConnectLocalGuestAsync(
+                        IPAddress.Loopback.ToString(),
+                        firstServer.EndPoint.Port,
+                        firstServer.Content.Hash,
+                        "porthole pilot"));
+                Assert.Contains("уже подключён", duplicate.Message.ToLowerInvariant());
+
+                _ = await ReadLocalClientMessageAsync(firstGuest, NetworkMessageTypes.WorldSnapshot);
+                _ = await ReadLocalClientMessageAsync(firstGuest, NetworkMessageTypes.EntitySnapshot);
+
+                Assert.True(firstGuest.SendBatchEdits([new BlockEdit(6, 4, 4, hullId)]));
+                ServerMessage editResult = await ReadLocalClientMessageAsync(
+                    firstGuest, NetworkMessageTypes.CommandResult);
+                Assert.True(editResult.Accepted, editResult.Message);
+                ServerMessage editDelta = await ReadLocalClientMessageAsync(
+                    firstGuest, NetworkMessageTypes.WorldDelta);
+                Assert.Contains(editDelta.Blocks!, block =>
+                    block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+
+                firstGuest.Dispose();
+                await WaitForPlayerDisconnectAsync(firstServer);
+            }
+
+            // Stable save-owner + nickname identity must locate the same persisted Builder room
+            // after the host server process (and its in-memory state) has been recreated.
+            await using (RunningServer restartedServer = RunningServer.StartLocalOffline(
+                saveOwner,
+                allowLocalGuestConnections: true,
+                persistenceDirectory))
+            {
+                using TcpGameClient reconnectedGuest = await TcpGameClient.ConnectLocalGuestAsync(
+                    IPAddress.Loopback.ToString(),
+                    restartedServer.EndPoint.Port,
+                    restartedServer.Content.Hash,
+                    "porthole pilot");
+
+                Assert.Equal(originalGuestPlayerId, reconnectedGuest.PlayerId);
+                ServerMessage restoredWorld = await ReadLocalClientMessageAsync(
+                    reconnectedGuest, NetworkMessageTypes.WorldSnapshot);
+                Assert.Equal(3, restoredWorld.Blocks!.Length);
+                Assert.Contains(restoredWorld.Blocks, block =>
+                    block.X == 6 && block.Y == 4 && block.Z == 4 && block.BlockId == hullId);
+
+                using var reconnectTimeout = new CancellationTokenSource(NetworkTimeout);
+                while (restartedServer.ConnectedClientCount != 1)
+                    await Task.Delay(20, reconnectTimeout.Token);
+                Assert.Equal(1, restartedServer.ConnectedClientCount);
+            }
         }
+        finally
+        {
+            if (Directory.Exists(persistenceDirectory))
+                Directory.Delete(persistenceDirectory, recursive: true);
+        }
+    }
 
-        // Guest ownership must remain reproducible after the host server process is restarted.
-        await using RunningServer restartedServer = RunningServer.StartLocalOffline(
-            saveOwner,
-            allowLocalGuestConnections: true);
-        using TcpGameClient reconnectedGuest = await TcpGameClient.ConnectLocalGuestAsync(
-            IPAddress.Loopback.ToString(),
-            restartedServer.EndPoint.Port,
-            restartedServer.Content.Hash,
-            "porthole pilot");
+    private static async Task<ServerMessage> ReadLocalClientMessageAsync(TcpGameClient client, string type)
+    {
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        while (true)
+        {
+            while (client.TryDequeueMessage(out ServerMessage message))
+            {
+                if (message.Type == type)
+                    return message;
+            }
 
-        Assert.Equal(originalGuestPlayerId, reconnectedGuest.PlayerId);
-        using var reconnectTimeout = new CancellationTokenSource(NetworkTimeout);
-        while (restartedServer.ConnectedClientCount != 1)
-            await Task.Delay(20, reconnectTimeout.Token);
-        Assert.Equal(1, restartedServer.ConnectedClientCount);
+            await Task.Delay(10, timeout.Token);
+        }
     }
 
     [Fact]
@@ -2994,14 +3046,17 @@ public sealed class MultiplayerNetworkIntegrationTests
                 withMiningModule,
                 allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
 
-        public static RunningServer StartLocalOffline(Guid playerId, bool allowLocalGuestConnections = false)
+        public static RunningServer StartLocalOffline(
+            Guid playerId,
+            bool allowLocalGuestConnections = false,
+            string? persistenceDirectory = null)
         {
             if (playerId == Guid.Empty)
                 throw new ArgumentException("Локальное сохранение требует постоянного PlayerId.", nameof(playerId));
 
             return new(
                 ContentLoader.Load(),
-                null,
+                persistenceDirectory,
                 false,
                 null,
                 false,
