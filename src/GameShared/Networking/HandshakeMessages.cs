@@ -229,7 +229,8 @@ public sealed record ClientHandshake(
     string UserName,
     string Password,
     bool RegisterAccount,
-    bool LocalOffline = false);
+    bool LocalOffline = false,
+    string? DisplayName = null);
 
 /// <summary>Одноразовый запрос сервера доказать владение закрытым ключом.</summary>
 public sealed record ServerAuthenticationChallenge(string Type, Guid ChallengeId, string Nonce);
