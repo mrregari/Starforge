@@ -1186,9 +1186,9 @@ static unsafe void Run(string[] args)
     }
 
     // Если окно закрыли во время подключения, освобождаем клиент, когда handshake завершится.
-    if (interactiveLoginTask is not null)
+    if (localGameTask is not null)
     {
-        _ = interactiveLoginTask.ContinueWith(
+        _ = localGameTask.ContinueWith(
             completed =>
             {
                 if (completed.Status == TaskStatus.RanToCompletion)
