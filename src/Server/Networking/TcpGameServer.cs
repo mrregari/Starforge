@@ -46,7 +46,9 @@ public sealed class TcpGameServer(
     bool allowLocalArenaCollisionToggle = false,
     bool allowLocalOfflineConnections = false,
     Guid localOfflinePlayerId = default,
-    bool allowLegacyAccountAuthentication = false) : IAsyncDisposable
+    bool allowLegacyAccountAuthentication = false,
+    bool allowLocalLobbyGuests = false,
+    byte[]? localLobbyIdentityKey = null) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -79,6 +81,8 @@ public sealed class TcpGameServer(
     private readonly bool _allowLocalOfflineConnections = allowLocalOfflineConnections;
     private readonly Guid _localOfflinePlayerId = localOfflinePlayerId;
     private readonly bool _allowLegacyAccountAuthentication = allowLegacyAccountAuthentication;
+    private readonly bool _allowLocalLobbyGuests = allowLocalLobbyGuests;
+    private readonly byte[]? _localLobbyIdentityKey = localLobbyIdentityKey?.ToArray();
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry? _identities = identityRegistry;
@@ -144,6 +148,18 @@ public sealed class TcpGameServer(
             if (serverAccessPasswordService is not null)
                 throw new InvalidOperationException("Offline-сервер не должен включать парольный или OPAQUE-вход.");
         }
+        if (_allowLocalLobbyGuests)
+        {
+            if (!_allowLocalOfflineConnections || !IPAddress.IsLoopback(address))
+                throw new InvalidOperationException("Локальное кооперативное лобби обязано работать поверх offline-сервера на loopback.");
+            if (_localLobbyIdentityKey?.Length != ServerSecretStore.KeySizeBytes)
+                throw new InvalidOperationException("Для гостевых пилотов локального лобби требуется сохранённый ключ длиной 32 байта.");
+        }
+        else if (_localLobbyIdentityKey is not null)
+        {
+            throw new InvalidOperationException("Ключ гостевых пилотов передан, но режим локального лобби не включён.");
+        }
+
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
@@ -513,12 +529,16 @@ public sealed class TcpGameServer(
             bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
 
             bool localOfflineRequest = request?.LocalOffline == true;
+            bool localLobbyGuestRequest = request?.LocalLobbyGuest == true;
+            bool localIdentityRequest = localOfflineRequest || localLobbyGuestRequest;
             if (!protocolMatches || !contentMatches
                 || (localOfflineRequest && !_allowLocalOfflineConnections)
-                || (!localOfflineRequest && _allowLocalOfflineConnections)
-                || (!localOfflineRequest && !_allowLegacyAccountAuthentication)
-                || (!localOfflineRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
-                || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.DisplayName))))
+                || (localLobbyGuestRequest && (!_allowLocalOfflineConnections || !_allowLocalLobbyGuests))
+                || (!localIdentityRequest && _allowLocalOfflineConnections)
+                || (!localIdentityRequest && !_allowLegacyAccountAuthentication)
+                || (!localIdentityRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
+                || (localIdentityRequest && string.IsNullOrWhiteSpace(request?.DisplayName))
+                || (localOfflineRequest && localLobbyGuestRequest))
             {
                 string rejection = !protocolMatches
                     ? "Несовместимая версия сетевого протокола."
@@ -536,7 +556,7 @@ public sealed class TcpGameServer(
             string authenticatedUserName = string.Empty;
             try
             {
-                if (localOfflineRequest)
+                if (localIdentityRequest)
                 {
                     if (!_allowLocalOfflineConnections || !remoteIsLoopback
                         || request is null
@@ -544,13 +564,24 @@ public sealed class TcpGameServer(
                         || !string.IsNullOrEmpty(request.Password)
                         || request.RegisterAccount
                         || !string.IsNullOrEmpty(request.UserName)
+                        || (localLobbyGuestRequest && !_allowLocalLobbyGuests)
+                        || (localOfflineRequest && localLobbyGuestRequest)
                         || string.IsNullOrWhiteSpace(request.DisplayName)
                         || request.DisplayName.Trim().Length is < 2 or > 24
                         || request.DisplayName.Any(char.IsControl))
-                        throw new CryptographicException("Некорректный запрос локального offline-подключения.");
+                        throw new CryptographicException("Некорректный запрос локального или гостевого offline-подключения.");
 
-                    identity = new PlayerIdentity(_localOfflinePlayerId);
-                    authenticatedUserName = request.DisplayName.Trim();
+                    string displayName = request.DisplayName.Trim();
+                    Guid playerId = localLobbyGuestRequest
+                        ? LocalLobbyGuestIdentity.CreatePlayerId(
+                            _localLobbyIdentityKey ?? throw new CryptographicException("Ключ гостевых пилотов отсутствует."),
+                            displayName)
+                        : _localOfflinePlayerId;
+                    if (playerId == _localOfflinePlayerId)
+                        throw new CryptographicException("Гостевая личность конфликтует с владельцем локального сохранения.");
+
+                    identity = new PlayerIdentity(playerId);
+                    authenticatedUserName = displayName;
                 }
                 else
                 {
@@ -4284,6 +4315,8 @@ public sealed class TcpGameServer(
         {
             snapshotStore?.Dispose();
             _builderRoomStore?.Dispose();
+            if (_localLobbyIdentityKey is not null)
+                CryptographicOperations.ZeroMemory(_localLobbyIdentityKey);
             _shutdown.Dispose();
         }
     }
