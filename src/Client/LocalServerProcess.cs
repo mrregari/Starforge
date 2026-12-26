@@ -154,10 +154,10 @@ public sealed class LocalServerProcessOwner : IDisposable
 
     public LocalServerProcess? Current => Volatile.Read(ref _process);
 
-    public LocalServerProcess Start()
+    public LocalServerProcess Start(bool allowInvitedPlayers = false)
     {
         Stop();
-        LocalServerProcess process = LocalServerProcess.Start();
+        LocalServerProcess process = LocalServerProcess.Start(allowInvitedPlayers);
         Volatile.Write(ref _process, process);
         return process;
     }
