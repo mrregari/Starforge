@@ -214,7 +214,7 @@ public sealed class BuilderEditorTests
             ClientSpatialBlockRemoveCommand command =
                 JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(commandLine!, jsonOptions)
                 ?? throw new InvalidDataException("Пустая команда удаления пространственных блоков.");
-            Assert.True(command.IsValid);
+            Assert.True(command.IsValid, commandLine);
             Assert.NotEmpty(command.InstanceIds!);
 
             var rejected = new ServerMessage(
