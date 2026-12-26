@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
 using System.Net.Security;
 using System.Security.Authentication;
@@ -289,6 +290,78 @@ public sealed class TcpGameClient : IDisposable
                 activeTransport.Dispose();
             else
                 tlsStream?.Dispose();
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Подключение только к loopback-серверу одиночного сохранения.
+    /// Намеренно не выполняет TLS, Steam или парольную авторизацию: этот режим
+    /// безопасен только потому, что сервер принимает его исключительно на loopback.
+    /// </summary>
+    public static async Task<TcpGameClient> ConnectLocalOfflineAsync(
+        string host,
+        int port,
+        string contentHash,
+        string playerName)
+    {
+        if (!IPAddress.TryParse(host, out IPAddress? address) || !IPAddress.IsLoopback(address))
+            throw new ArgumentException("Локальный offline-режим разрешён только для loopback IP-адреса.", nameof(host));
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+        if (string.IsNullOrWhiteSpace(playerName)
+            || playerName.Trim().Length is < 2 or > 24
+            || playerName.Any(char.IsControl))
+            throw new ArgumentException("Имя локального пилота должно содержать 2–24 символа.", nameof(playerName));
+
+        var client = new TcpClient { NoDelay = true };
+        BoundedLineReader? reader = null;
+        StreamWriter? writer = null;
+        NetworkStream? stream = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(address, port, timeout.Token);
+            stream = client.GetStream();
+            reader = new BoundedLineReader(stream);
+            writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+            {
+                AutoFlush = true
+            };
+
+            var request = new ClientHandshake(
+                NetworkProtocol.Version,
+                contentHash,
+                PublicKey: string.Empty,
+                playerName.Trim(),
+                Password: string.Empty,
+                RegisterAccount: false,
+                LocalOffline: true);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+            string? line = await reader.ReadLineAsync(131_072, timeout.Token);
+            if (string.IsNullOrWhiteSpace(line))
+                throw new IOException("Локальный сервер закрыл соединение до ответа handshake.");
+
+            ServerHandshakeResponse response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
+                ?? throw new IOException("Локальный сервер прислал некорректный ответ handshake.");
+            if (!response.Accepted)
+                throw new InvalidOperationException($"Локальный сервер отклонил подключение: {response.Message}");
+            if (response.ProtocolVersion != NetworkProtocol.Version
+                || !string.Equals(response.ContentHash, contentHash, StringComparison.Ordinal))
+                throw new InvalidOperationException("Версия протокола или игровой контент локального сервера не совпадает.");
+            if (response.PlayerId == Guid.Empty)
+                throw new IOException("Локальный сервер не назначил внутренний идентификатор сохранения.");
+
+            Console.WriteLine($"Загружено локальное сохранение: {host}:{port}, пилот={playerName.Trim()}.");
+            return new TcpGameClient(client, stream, reader, writer, response.PlayerId);
+        }
+        catch
+        {
+            writer?.Dispose();
+            reader?.Dispose();
+            stream?.Dispose();
             client.Dispose();
             throw;
         }
