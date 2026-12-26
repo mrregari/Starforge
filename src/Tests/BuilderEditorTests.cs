@@ -230,8 +230,13 @@ public sealed class BuilderEditorTests
         var scene = new ShipBuilderScene(registry, client);
         var input = new InputState();
 
+        var targetCell = (
+            scene.Ship.Core.X + 1,
+            scene.Ship.Core.Y,
+            scene.Ship.Core.Z);
         SpatialBlock target = scene.Ship.EnumerateSpatialBlocks()
-            .First(block => scene.Ship.TryGetLegacyCell(block.InstanceId, out _));
+            .First(block => scene.Ship.TryGetLegacyCell(block.InstanceId, out var cell)
+                && cell == targetCell);
         var hit = FindBuilderHit(scene, new HashSet<long> { target.InstanceId });
 
         input.OnCursorPos(hit.X, hit.Y);
