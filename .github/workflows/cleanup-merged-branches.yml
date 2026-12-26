@@ -195,7 +195,7 @@ jobs:
             fi
 
             if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
-              merged_pr_merge_sha="$(printf '%s\\n' "${merged_pr_refs}" | awk -F '\\t' \
+              merged_pr_merge_sha="$(printf '%s\n' "${merged_pr_refs}" | awk -F '\t' \
                 -v candidate="${branch}" \
                 -v candidate_sha="${listed_sha}" \
                 -v expected_base="${default_branch}" \
@@ -209,7 +209,7 @@ jobs:
               fi
 
               ((candidates+=1))
-              candidate_report+="- \\`${branch}\\` (merged PR head \\`${listed_sha}\\`; merge commit \\`${merged_pr_merge_sha}\\`)\\n"
+              candidate_report+="- \`${branch}\` (merged PR head \`${listed_sha}\`; merge commit \`${merged_pr_merge_sha}\`)\\n"
               if [[ "${dry_run}" == "true" ]]; then
                 echo "DRY-RUN would delete squash/rebase-merged branch ${branch} (PR head ${listed_sha}, merge commit ${merged_pr_merge_sha})"
                 continue
@@ -228,7 +228,7 @@ jobs:
               fi
 
               # The source branch SHA is still protected by a compare-and-delete lease.
-              if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":${"refs/heads/"}${branch}"; then
+              if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
                 echo "::error::Could not delete squash/rebase-merged branch ${branch}; its tip may have changed or the Actions token lacks contents:write."
                 exit 1
               fi
