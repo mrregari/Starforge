@@ -95,22 +95,28 @@ public sealed class DedicatedServerProcessIntegrationTests
 
             Assert.Equal(saveOwner, host.PlayerId);
 
-            var guests = new List<TcpGameClient>();
+            var guests = new TcpGameClient?[7];
             try
             {
-                for (int index = 1; index <= 7; index++)
+                // Start every guest handshake together against the separate production
+                // server process. Each task records its client immediately for safe cleanup
+                // even if another handshake fails.
+                await Task.WhenAll(Enumerable.Range(0, guests.Length).Select(async index =>
                 {
                     TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
                         IPAddress.Loopback.ToString(),
                         port,
                         content.Hash,
-                        $"Process Guest {index}");
-                    guests.Add(guest);
-                }
+                        $"Process Guest {index + 1}");
+                    guests[index] = guest;
+                }));
 
-                Assert.Equal(7, guests.Count);
-                Assert.Equal(8, guests.Select(guest => guest.PlayerId).Append(host.PlayerId).Distinct().Count());
-                Assert.All(guests, guest => Assert.NotEqual(saveOwner, guest.PlayerId));
+                TcpGameClient[] connectedGuests = guests
+                    .Select(guest => guest ?? throw new InvalidOperationException("Guest handshake did not return a client."))
+                    .ToArray();
+                Assert.Equal(7, connectedGuests.Length);
+                Assert.Equal(8, connectedGuests.Select(guest => guest.PlayerId).Append(host.PlayerId).Distinct().Count());
+                Assert.All(connectedGuests, guest => Assert.NotEqual(saveOwner, guest.PlayerId));
 
                 ServerMessage world = await ReadMessageAsync(
                     host, NetworkMessageTypes.WorldSnapshot, server, output);
@@ -125,18 +131,18 @@ public sealed class DedicatedServerProcessIntegrationTests
                 // At least one invited client must also receive the production server's
                 // private Builder/world snapshots, not only an accepted handshake.
                 ServerMessage guestWorld = await ReadMessageAsync(
-                    guests[0], NetworkMessageTypes.WorldSnapshot, server, output);
+                    connectedGuests[0], NetworkMessageTypes.WorldSnapshot, server, output);
                 Assert.NotNull(guestWorld.Blocks);
                 Assert.NotEmpty(guestWorld.Blocks!);
                 ServerMessage guestEntities = await ReadMessageAsync(
-                    guests[0], NetworkMessageTypes.EntitySnapshot, server, output);
+                    connectedGuests[0], NetworkMessageTypes.EntitySnapshot, server, output);
                 Assert.NotNull(guestEntities.Entities);
                 Assert.NotEmpty(guestEntities.Entities!);
             }
             finally
             {
-                foreach (TcpGameClient guest in guests)
-                    guest.Dispose();
+                foreach (TcpGameClient? guest in guests)
+                    guest?.Dispose();
             }
 
             // Closing the host first exercises the normal disconnect-save path.
