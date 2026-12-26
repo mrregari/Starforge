@@ -284,6 +284,7 @@ public static class LoginMenuUi
     {
         _isConnecting = false;
         _activeLoginRequest = null;
+        bool saved = false;
         try
         {
             if (request.RememberSession)
@@ -295,6 +296,7 @@ public static class LoginMenuUi
                     request.AccountPassword,
                     request.ServerAccessPassword,
                     isLocalServer));
+                saved = true;
                 _status = $"Вход в аккаунт «{request.AccountName}» выполнен. Сессия сохранена на этом устройстве.";
             }
             else
@@ -307,19 +309,11 @@ public static class LoginMenuUi
             exception is IOException or UnauthorizedAccessException or CryptographicException
                 or InvalidDataException or ArgumentException)
         {
-            _hasRememberedSession = false;
             _status = $"Вход выполнен, но не удалось сохранить сессию: {exception.Message}";
         }
-        if (!request.RememberSession)
-        {
-            _hasRememberedSession = false;
-            _rememberedSessionStartsLocalServer = false;
-        }
-        else
-        {
-            _hasRememberedSession = true;
-            _rememberedSessionStartsLocalServer = isLocalServer;
-        }
+
+        _hasRememberedSession = saved;
+        _rememberedSessionStartsLocalServer = saved && isLocalServer;
     }
 
     public static void ReportLoginFailure(string message)
