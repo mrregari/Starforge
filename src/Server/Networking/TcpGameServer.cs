@@ -35,8 +35,8 @@ public sealed class TcpGameServer(
     GameContent content,
     Func<BlockStructure> createSandbox,
     GalaxyRegistry galaxyRegistry,
-    PlayerIdentityRegistry identityRegistry,
-    PlayerAccountRegistry accountRegistry,
+    PlayerIdentityRegistry? identityRegistry,
+    PlayerAccountRegistry? accountRegistry,
     FileSectorSnapshotStore? snapshotStore = null,
     X509Certificate2? tlsCertificate = null,
     FileBuilderRoomStore? builderRoomStore = null,
@@ -81,8 +81,8 @@ public sealed class TcpGameServer(
     private readonly bool _allowLegacyAccountAuthentication = allowLegacyAccountAuthentication;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
-    private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
-    private readonly PlayerAccountRegistry _accounts = accountRegistry ?? throw new ArgumentNullException(nameof(accountRegistry));
+    private readonly PlayerIdentityRegistry? _identities = identityRegistry;
+    private readonly PlayerAccountRegistry? _accounts = accountRegistry;
     private readonly HashSet<Guid> _developerPlayerIds = developerPlayerIds is null
         ? new HashSet<Guid>()
         : new HashSet<Guid>(developerPlayerIds);
@@ -131,6 +131,8 @@ public sealed class TcpGameServer(
 
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(createSandbox);
+        if (_allowLegacyAccountAuthentication && (_identities is null || _accounts is null))
+            throw new InvalidOperationException("Legacy account authentication requires explicit identity and account registries.");
         if (_allowLocalOfflineConnections)
         {
             if (_allowLegacyAccountAuthentication)
@@ -561,7 +563,7 @@ public sealed class TcpGameServer(
                     // резервируем имя или PlayerId: открытый ключ ещё не доказал владение.
                     PlayerAccount? account = request.RegisterAccount
                         ? null
-                        : _accounts.Authenticate(request.UserName, request.Password)
+                        : _accounts!.Authenticate(request.UserName, request.Password)
                             ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
     
                     byte[] publicKey = Convert.FromBase64String(request.PublicKey);
@@ -571,13 +573,13 @@ public sealed class TcpGameServer(
                             throw new CryptographicException("Публичный ключ слишком велик.");
     
                         if (!request.RegisterAccount
-                            && _identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
+                            && _identities!.TryGetPlayerId(publicKey, out Guid boundPlayerId)
                             && boundPlayerId != account!.PlayerId)
                         {
                             throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
                         }
     
-                        PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
+                        PlayerAuthenticationChallenge challenge = _identities!.BeginChallenge(publicKey);
                         pendingChallengeId = challenge.ChallengeId;
                         var challengeMessage = new ServerAuthenticationChallenge(
                             NetworkMessageTypes.AuthenticationChallenge,
@@ -609,10 +611,10 @@ public sealed class TcpGameServer(
                             // Фабрика PlayerId вызывается только после проверки подписи, под
                             // блокировкой реестра аккаунтов. Дубликат имени не может привязать
                             // присланный ключ к старой игровой личности.
-                            account = _accounts.Register(request.UserName, request.Password, () =>
+                            account = _accounts!.Register(request.UserName, request.Password, () =>
                             {
                                 PlayerIdentity registeredIdentity =
-                                    _identities.CompleteChallenge(proof.ChallengeId, signature);
+                                    _identities!.CompleteChallenge(proof.ChallengeId, signature);
                                 pendingChallengeId = Guid.Empty;
                                 return registeredIdentity.PlayerId;
                             });
@@ -620,7 +622,7 @@ public sealed class TcpGameServer(
                         }
                         else
                         {
-                            identity = _identities.CompleteChallenge(
+                            identity = _identities!.CompleteChallenge(
                                 proof.ChallengeId,
                                 signature,
                                 account!.PlayerId);
@@ -1206,7 +1208,7 @@ public sealed class TcpGameServer(
         finally
         {
             if (pendingChallengeId != Guid.Empty)
-                _identities.CancelChallenge(pendingChallengeId);
+                _identities?.CancelChallenge(pendingChallengeId);
 
             ClientDisconnectPersistenceSnapshots? finalDisconnectSnapshots = null;
             lock (_simulationLock)
