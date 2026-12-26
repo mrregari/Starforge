@@ -96,7 +96,7 @@ byte[]? localLobbyIdentityKey = localLobbyMode
     ? secretStore.LoadOrCreateKey(
         "local-lobby-guests.key",
         legacyEnvironmentVariableName: null,
-        "локальных гостевых пилотов",
+        purpose: "локальных гостевых пилотов",
         encryptedDataExists: false)
     : null;
 
