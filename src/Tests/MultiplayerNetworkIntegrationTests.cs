@@ -2735,7 +2735,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 builderRoomStore: builderRoomStore,
                 developerPlayerIds: developerPlayerIds,
                 allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
-                localOfflinePlayerId: localOfflinePlayerId);
+                localOfflinePlayerId: localOfflinePlayerId,
+                allowLegacyAccountAuthentication: localOfflinePlayerId == Guid.Empty);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
