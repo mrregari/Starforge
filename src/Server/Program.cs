@@ -56,16 +56,14 @@ var accountRegistry = new PlayerAccountRegistry(accountRegistryPath);
 Console.WriteLine($"Реестр ключей устройств: {identityRegistryPath}");
 Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
 
-string? serverAccessPassword = Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD");
-ServerAccessPasswordService? serverAccessPasswordService =
-    string.IsNullOrEmpty(serverAccessPassword)
-        ? null
-        : ServerAccessPasswordService.CreateOrLoad(dataDirectory, serverAccessPassword);
+if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD")))
+{
+    throw new InvalidOperationException(
+        "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
+}
 
-Console.WriteLine(
-    serverAccessPasswordService is null
-        ? "Пароль доступа к серверу отключён: клиентам требуется доверенный TLS-сертификат (CA)."
-        : "Включён закрытый доступ: пароль проверяется через OPAQUE, отпечаток TLS-сертификата не требуется.");
+ServerAccessPasswordService? serverAccessPasswordService = null;
+Console.WriteLine("Парольная авторизация отключена. Онлайн-вход будет доступен только после интеграции Steam ticket validation.");
 
 IReadOnlySet<Guid> developerPlayerIds;
 try
