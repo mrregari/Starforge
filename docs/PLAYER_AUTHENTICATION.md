@@ -12,6 +12,20 @@ The main menu offers a separate **Continue local save** action. It starts the bu
 
 If local-player-id is missing, malformed or unreadable, the save must not silently switch to a new identity. Restore the file from the same save backup to avoid orphaning saved ownership data.
 
+## Invited co-op through Porthole
+
+The main menu also offers **Create lobby for friends** and **Join friend's lobby**. This is a deliberately narrow early co-op path, not public online matchmaking and not Steam authentication inside Starforge.
+
+- The host starts the same local save server with an explicit co-op-lobby flag. The server still binds only to 127.0.0.1 and TCP 7777; it does not listen on LAN or public interfaces.
+- The host creates a Porthole room, shares TCP port 7777, and approves only trusted friends. Porthole carries the remote connection back to the host's loopback listener. No router port-forwarding or firewall exception is required.
+- A guest joins the host's Porthole room, approves the offered port, and enters the local endpoint shown by Porthole in Starforge. The default is 127.0.0.1:7777; use the remapped local port if Porthole assigned another one.
+- Starforge accepts the guest-only handshake only while the host explicitly launched co-op mode. A solo local server and a normal production server reject it.
+- Guest identities are derived from a private key inside the host's save slot and the guest nickname. This keeps the same guest's ship and Builder room associated with that name across reconnects to that host save. The key is never sent to guests.
+- A nickname is not proof of identity. Anyone the host approves through Porthole can choose a nickname, so only approve people you trust. Two simultaneous guests cannot use the same nickname in one lobby.
+- The Porthole tunnel is the access boundary. Do not separately expose port 7777 through router forwarding, a public proxy or a LAN listener.
+
+This mode does not use Starforge Steamworks tickets, public player accounts or Steam identity mapping. Porthole's own transport and lobby approval are external to Starforge. Both players need a compatible Porthole edition and the same Starforge build/content.
+
 ## Online authentication: Steam only
 
 Online play is intentionally unavailable from the launcher until Steamworks authentication is implemented. Starforge will not add another username/password account system.
