@@ -4,6 +4,8 @@ Starforge can run a private co-op session through a TCP port-sharing tool such a
 
 This is not public matchmaking and does not implement Starforge Steam authentication. Porthole manages access to the shared port; Starforge receives an invited local-session handshake.
 
+Download [Porthole Standalone](https://porthole.sestudio.org/) for Linux, Windows or macOS. Everyone in the lobby must use the same edition: the Steam edition and Standalone edition cannot join one another's lobbies. The Porthole developer announced on December 17, 2026 that Standalone is the currently supported route after Steam networking relay access for the Steam edition was disabled on December 15.
+
 ## Host
 
 1. Start Starforge and enter the nickname used for the local save.
