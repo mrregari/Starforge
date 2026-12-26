@@ -17,7 +17,7 @@ The identity is a server-generated GUID bound to one ECDSA public key. A client 
 
 The challenge is single-use, expires, and is consumed even when a submitted signature is invalid. The server limits each IP to 20 authentication attempts and five failed proofs per minute, and bounds the number of pending challenges. The public-key registry is atomically replaced on disk; Unix directory/file permissions are restricted to the current user.
 
-The client supports multiple local profiles. Each profile has its own ECDSA P-256 PKCS#8 private key, stored under `LocalApplicationData/Starforge/profiles/<profile-guid>/player-key.pk8`; the profile manifest is `profiles/profiles.json`. Unix permissions are 0700 for directories and 0600 for files; Windows relies on the user profile ACL. The private key belongs only on the client and must never be uploaded or logged. The server sees only the public key and its proof of possession. Several different profiles on one device therefore register as separate PlayerIds and can connect simultaneously in separate client processes. The same profile remains limited to one concurrent connection.
+The client uses one local device identity with an ECDSA P-256 PKCS#8 private key. The key stays on the client and is never uploaded or logged; the server sees only its public key and proof of possession. The launcher exposes no profile selection or profile management. A legacy profile directory is retained internally only to preserve existing device keys and PlayerIds during migration. Unix permissions are 0700 for directories and 0600 for files; Windows relies on the user profile ACL.
 
 On first migration, the previous single `player-key.pk8` (or path configured with `STARFORGE_PLAYER_KEY_PATH`) is moved into the primary profile without changing its key, preserving the existing PlayerId. A missing key for a known profile is treated as an error; the client does not silently create a replacement identity.
 
@@ -62,9 +62,9 @@ The public-key registry is identity metadata, not a password database. Back it u
 
 ## Server account login and authorization (protocol v30)
 
-Every client launch selects two distinct things:
+Every client launch uses two distinct things:
 
-- a **local device profile**, which holds an ECDSA P-256 private key and is never sent to the server;
+- one **local device identity**, which holds an ECDSA P-256 private key and is never sent to the server;
 - a **server account**, authenticated by a username and password.
 
 The launcher sends the username/password to the child client through a one-time redirected standard-input pipe. Credentials are not placed in process arguments or environment variables. The child first performs public CA validation or, for private servers, OPAQUE mutual authentication and then protects the application stream with AES-GCM. Account credentials are never sent before this trust step and never travel over plaintext TCP.
@@ -86,4 +86,4 @@ Account registration is committed only after the client proves possession of its
 
 ## Remembered local session
 
-The launcher can remember the last successful server login on this device. On the next launch it restores the server address, account name, and passwords into the login screen; the player starts the connection with one click. For a previously used local game, that click starts the embedded server before reconnecting. The data is stored in an AES-256-GCM encrypted per-profile file. The encryption key is derived from the selected profile's existing ECDSA private key; the file uses owner-only Unix permissions and is stored alongside that profile. Credentials are never written as plaintext. This is a device-local credential convenience, not a long-lived server-issued session token: the client performs the normal TLS/OPAQUE and account/device authentication again on startup. Anyone who can read the entire local profile directory as the same OS user can also access the key and decrypt the remembered login, so device account security still matters. Unchecking the remember-session option removes the saved entry after the next successful login; the login screen also provides an explicit remove-saved-session action. Deleting a local profile removes its remembered login with the profile directory.
+The launcher automatically remembers the last successful server login on this device. On the next launch it restores the server address, account name, and passwords into the login screen; the player starts the connection with one click. For a previously used local game, that click starts the embedded server before reconnecting. The data is stored in an AES-256-GCM encrypted file tied to the single local device identity. The encryption key is derived from that identity's existing ECDSA private key; the file uses owner-only Unix permissions. Credentials are never written as plaintext. This is a device-local credential convenience, not a long-lived server-issued session token: the client performs the normal TLS/OPAQUE and account/device authentication again on startup. Anyone who can read the entire local application data directory as the same OS user can also access the key and decrypt the remembered login, so device account security still matters. The login screen provides an explicit remove-saved-session action.
