@@ -13,6 +13,8 @@ using Starforge.Server.Debugging;
 
 bool localOfflineMode = string.Equals(
     Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
+bool localLobbyMode = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_LOBBY"), "1", StringComparison.Ordinal);
 if (!localOfflineMode)
 {
     throw new InvalidOperationException(
@@ -90,6 +92,14 @@ finally
     CryptographicOperations.ZeroMemory(worldSaveKey);
 }
 
+byte[]? localLobbyIdentityKey = localLobbyMode
+    ? secretStore.LoadOrCreateKey(
+        "local-lobby-guests.key",
+        legacyEnvironmentVariableName: null,
+        "локальных гостевых пилотов",
+        encryptedDataExists: false)
+    : null;
+
 byte[] builderSaveKey = secretStore.LoadOrCreateKey(
     "builder-save.key",
     FileBuilderRoomStore.EnvironmentVariableName,
@@ -106,23 +116,36 @@ finally
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
-Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
+Console.WriteLine(localLobbyMode
+    ? $"Локальное кооперативное лобби включено: loopback TCP 7777, владелец={localOfflinePlayerId}."
+    : $"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
 
-var networkServer = new TcpGameServer(
-    bindAddress,
-    7777,
-    content,
-    () => StarterShipFactory.Create(content.Blocks),
-    GalaxyRegistry.CreateDevelopmentRegistry(),
-    identityRegistry: null,
-    accountRegistry: null,
-    snapshotStore: snapshotStore,
-    builderRoomStore: builderRoomStore,
-    developerPlayerIds: developerPlayerIds,
-    allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
-        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
-    allowLocalOfflineConnections: localOfflineMode,
-    localOfflinePlayerId: localOfflinePlayerId);
+TcpGameServer networkServer;
+try
+{
+    networkServer = new TcpGameServer(
+        bindAddress,
+        7777,
+        content,
+        () => StarterShipFactory.Create(content.Blocks),
+        GalaxyRegistry.CreateDevelopmentRegistry(),
+        identityRegistry: null,
+        accountRegistry: null,
+        snapshotStore: snapshotStore,
+        builderRoomStore: builderRoomStore,
+        developerPlayerIds: developerPlayerIds,
+        allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
+            && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
+        allowLocalOfflineConnections: localOfflineMode,
+        localOfflinePlayerId: localOfflinePlayerId,
+        allowLocalLobbyGuests: localLobbyMode,
+        localLobbyIdentityKey: localLobbyIdentityKey);
+}
+finally
+{
+    if (localLobbyIdentityKey is not null)
+        CryptographicOperations.ZeroMemory(localLobbyIdentityKey);
+}
 networkServer.Start();
 
 var loop = new FixedStepLoop();
