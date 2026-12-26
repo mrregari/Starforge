@@ -334,7 +334,7 @@ public sealed class TcpGameClient : IDisposable
                 NetworkProtocol.Version,
                 contentHash,
                 PublicKey: string.Empty,
-                playerName.Trim(),
+                UserName: playerName.Trim(),
                 Password: string.Empty,
                 RegisterAccount: false,
                 LocalOffline: true);
