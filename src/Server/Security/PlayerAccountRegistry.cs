@@ -190,8 +190,8 @@ public sealed class PlayerAccountRegistry
     private static byte[] EncodeNewPassword(string password)
     {
         ArgumentNullException.ThrowIfNull(password);
-        if (password.Length is < 10 or > 128)
-            throw new ArgumentException("Пароль должен содержать от 10 до 128 символов.", nameof(password));
+        if (password.Length is < 4 or > 128)
+            throw new ArgumentException("Пароль должен содержать от 4 до 128 символов.", nameof(password));
 
         byte[] bytes = Encoding.UTF8.GetBytes(password);
         if (bytes.Length > 256)

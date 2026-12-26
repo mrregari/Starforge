@@ -211,6 +211,22 @@ public sealed class ShipAimControllerTests
     }
 
     [Fact]
+    public void AimController_FollowsCameraRollAsIndependentShipAxis()
+    {
+        var controller = new ShipAimController();
+        controller.Reset(Quaternion.Identity);
+        Quaternion desired = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.5f);
+
+        (float pitch, float yaw, float roll) = controller.UpdateOrientation(
+            Quaternion.Identity, desired, 1f / 60f);
+
+        Assert.Equal(0f, pitch, 4);
+        Assert.Equal(0f, yaw, 4);
+        Assert.True(roll > 0f);
+        Assert.InRange(roll, 0f, 1f);
+    }
+
+    [Fact]
     public void AimControllerOutputsOnlyFiniteNormalizedCommands()
     {
         var controller = new ShipAimController();

@@ -77,7 +77,7 @@ public static class LoginMenuUi
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
             DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
-            ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт."u8);
+            ImGui.TextWrapped("Для регистрации нужен пароль от 4 до 128 символов. При обычном входе выберите существующий аккаунт."u8);
             ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат."u8);
 
             ImGui.Separator();
@@ -274,8 +274,8 @@ public static class LoginMenuUi
             throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
         if (string.IsNullOrEmpty(accountPassword))
             throw new InvalidOperationException("Введите пароль учётной записи.");
-        if (_registerAccount && (accountPassword.Length is < 10 or > 128))
-            throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
+        if (_registerAccount && (accountPassword.Length is < 4 or > 128))
+            throw new InvalidOperationException("Пароль при регистрации должен содержать от 4 до 128 символов.");
 
         return new ClientLoginRequest(
             host,

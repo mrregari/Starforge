@@ -69,7 +69,7 @@ Every client launch selects two distinct things:
 
 The launcher sends the username/password to the child client through a one-time redirected standard-input pipe. Credentials are not placed in process arguments or environment variables. The child first performs public CA validation or, for private servers, OPAQUE mutual authentication and then protects the application stream with AES-GCM. Account credentials are never sent before this trust step and never travel over plaintext TCP.
 
-New accounts require usernames of 3–24 ASCII letters/digits/period/dash/underscore and passwords of 10–128 characters. The server stores PBKDF2-HMAC-SHA256 verifiers with per-account random salts (600,000 iterations), never plaintext passwords. Authentication failures use a generic message, are rate-limited per source IP, and do not create a player session.
+New accounts require usernames of 3–24 ASCII letters/digits/period/dash/underscore and passwords of 4–128 characters. The server stores PBKDF2-HMAC-SHA256 verifiers with per-account random salts (600,000 iterations), never plaintext passwords. Authentication failures use a generic message, are rate-limited per source IP, and do not create a player session.
 
 After account authentication, the server issues the existing one-time 256-bit ECDSA challenge. The client must prove possession of its device private key. The server links that public key to the account's stable PlayerId only after valid proof. Multiple devices can be linked to the same account by signing in with the account password and proving possession of each device key. One account still permits only one active game session at a time.
 
@@ -82,3 +82,8 @@ The graphical launcher has an optional masked server-access password field. Leav
 
 
 Account registration is committed only after the client proves possession of its ECDSA device key. The server checks username availability before completing the challenge, so an unauthenticated public key cannot reserve a legacy PlayerId or block a valid account registration.
+
+
+## Remembered local session
+
+The launcher can remember the last successful server login on this device and reconnect automatically on the next launch. It stores the server address, account name, account password, and (for a private/local server) the shared server-access password in an AES-256-GCM encrypted per-profile file. The encryption key is derived from the selected profile's existing ECDSA private key; the file uses owner-only Unix permissions and is stored alongside that profile. Credentials are never written as plaintext. This is a device-local credential convenience, not a long-lived server-issued session token: the client performs the normal TLS/OPAQUE and account/device authentication again on startup. Anyone who can read the entire local profile directory as the same OS user can also access the key and decrypt the remembered login, so device account security still matters. Unchecking the remember-session option removes the saved entry; deleting a local profile removes its remembered login with the profile directory.

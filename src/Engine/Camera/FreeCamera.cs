@@ -323,7 +323,7 @@ public sealed class FreeCamera
         {
             // Mouse look rotates around the camera's own up/right axes. There is no world-horizon
             // clamp, so moving through either pole does not stop or invert the camera controls.
-            float yawDelta = Math.Clamp(mouseDeltaX, -2000f, 2000f) * MouseSensitivity;
+            float yawDelta = -Math.Clamp(mouseDeltaX, -2000f, 2000f) * MouseSensitivity;
             float pitchDelta = -Math.Clamp(mouseDeltaY, -2000f, 2000f) * MouseSensitivity;
             if (yawDelta != 0f)
             {
