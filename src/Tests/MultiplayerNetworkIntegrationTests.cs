@@ -69,6 +69,73 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task LocalLobbyGuestHandshake_UsesStableSaveScopedIdentity()
+    {
+        Guid hostPlayerId = Guid.NewGuid();
+        byte[] lobbyKey = SHA256.HashData(Encoding.UTF8.GetBytes("integration local lobby key"));
+        await using RunningServer server = RunningServer.StartLocalLobby(hostPlayerId, lobbyKey);
+
+        ServerHandshakeResponse response = await SendLocalLobbyHandshakeAsync(
+            server,
+            displayName: "Friend Pilot",
+            lobbyGuest: true);
+
+        Assert.True(response.Accepted, response.Message);
+        Assert.NotEqual(hostPlayerId, response.PlayerId);
+        Assert.Equal(
+            LocalLobbyGuestIdentity.CreatePlayerId(lobbyKey, "Friend Pilot"),
+            response.PlayerId);
+        Assert.False(server.AccountExists("Friend Pilot"));
+    }
+
+    [Fact]
+    public async Task SoloLocalServer_RejectsLobbyGuestHandshake()
+    {
+        await using RunningServer server = RunningServer.StartLocalOffline(Guid.NewGuid());
+
+        ServerHandshakeResponse response = await SendLocalLobbyHandshakeAsync(
+            server,
+            displayName: "Friend Pilot",
+            lobbyGuest: true);
+
+        Assert.False(response.Accepted);
+        Assert.Contains("Режим подключения не разрешён", response.Message);
+    }
+
+    private static async Task<ServerHandshakeResponse> SendLocalLobbyHandshakeAsync(
+        RunningServer server,
+        string displayName,
+        bool lobbyGuest)
+    {
+        using var client = new TcpClient { NoDelay = true };
+        await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
+        await using NetworkStream stream = client.GetStream();
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        var request = new ClientHandshake(
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            PublicKey: string.Empty,
+            UserName: string.Empty,
+            Password: string.Empty,
+            RegisterAccount: false,
+            LocalOffline: false,
+            DisplayName: displayName,
+            LocalLobbyGuest: lobbyGuest);
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        string? line = await reader.ReadLineAsync(timeout.Token);
+        Assert.False(string.IsNullOrWhiteSpace(line));
+        return JsonSerializer.Deserialize<ServerHandshakeResponse>(line!, JsonOptions)
+            ?? throw new InvalidDataException("Сервер не прислал ответ локального lobby-handshake.");
+    }
+
+    [Fact]
     public async Task RegularServer_RejectsLocalOfflineHandshake()
     {
         await using RunningServer server = RunningServer.Start();
@@ -2715,7 +2782,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             bool withWeaponModule,
             bool withMiningModule,
             Guid localOfflinePlayerId = default,
-            bool allowLegacyAccountAuthentication = true)
+            bool allowLegacyAccountAuthentication = true,
+            byte[]? localLobbyIdentityKey = null)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -2751,7 +2819,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                 developerPlayerIds: developerPlayerIds,
                 allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
                 localOfflinePlayerId: localOfflinePlayerId,
-                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication,
+                allowLocalLobbyGuests: localLobbyIdentityKey is not null,
+                localLobbyIdentityKey: localLobbyIdentityKey);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -2800,6 +2870,25 @@ public sealed class MultiplayerNetworkIntegrationTests
                 false,
                 localOfflinePlayerId: playerId,
                 allowLegacyAccountAuthentication: false);
+        }
+
+        public static RunningServer StartLocalLobby(Guid hostPlayerId, byte[] identityKey)
+        {
+            if (hostPlayerId == Guid.Empty)
+                throw new ArgumentException("Локальное лобби требует постоянный PlayerId владельца.", nameof(hostPlayerId));
+            if (identityKey.Length != ServerSecretStore.KeySizeBytes)
+                throw new ArgumentException("Ключ гостевых пилотов должен содержать 32 байта.", nameof(identityKey));
+
+            return new(
+                ContentLoader.Load(),
+                null,
+                false,
+                null,
+                false,
+                false,
+                localOfflinePlayerId: hostPlayerId,
+                allowLegacyAccountAuthentication: false,
+                localLobbyIdentityKey: identityKey);
         }
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
