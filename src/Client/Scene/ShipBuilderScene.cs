@@ -993,6 +993,7 @@ public sealed class ShipBuilderScene
 
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count + _selectedSpatialBlocks.Count;
+    public bool BuilderRemovalPending => _pendingRemovalRequestId != 0;
     public int SelectedSpatialBlockCount => _selectedSpatialBlocks.Count;
     public bool HasSpatialTarget => IsSpatialTargetActive;
     public bool HasClipboard => _clipboard is { Length: > 0 } || _spatialClipboard is { Length: > 0 };
