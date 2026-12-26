@@ -18,10 +18,12 @@ public static class LoginMenuUi
 
     private static LocalServerLaunchRequest? _pendingLocalServerRequest;
     private static bool _isStarting;
+    private static bool _initialized;
     private static string _status = "Локальное сохранение хранится на этом устройстве и загружается автоматически.";
 
     public static void Draw(int viewportWidth, int viewportHeight)
     {
+        EnsureInitialized();
         float width = Math.Min(700, Math.Max(500, viewportWidth - 48));
         float height = Math.Min(520, Math.Max(420, viewportHeight - 48));
         ImGui.SetNextWindowPos(
@@ -63,18 +65,61 @@ public static class LoginMenuUi
             ImGui.TextWrapped(
                 "Единственный способ онлайн-авторизации будет через Steam. Пароль Starforge и отдельные аккаунты вводить не придётся.");
             DrawInput(OnlineNicknameLabel, OnlineNicknameHint, OnlineNickname);
-            if (ImGui.Button("СЕТЕВАЯ ИГРА / STEAM"u8))
+            if (ImGui.Button("СОХРАНИТЬ НИК ДЛЯ ПУБЛИКАЦИИ"u8))
             {
                 string nickname = OnlineNickname.ToString().Trim();
-                _status = nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl)
-                    ? "Для публикации локального сохранения в онлайне сначала придумайте ник длиной 2–24 символа."
-                    : "Steam-аутентификация ещё не подключена. Онлайн-вход станет доступен после интеграции Steamworks и серверной проверки Steam ticket.";
+                if (nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl))
+                {
+                    _status = "Для публикации локального сохранения в онлайне нужен ник длиной 2–24 символа.";
+                }
+                else
+                {
+                    try
+                    {
+                        string saveDirectory = LocalServerProcess.GetLocalSaveDirectory();
+                        Directory.CreateDirectory(saveDirectory);
+                        string nicknamePath = Path.Combine(saveDirectory, "online-nickname.txt");
+                        File.WriteAllText(nicknamePath, nickname, new System.Text.UTF8Encoding(false));
+                        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                            File.SetUnixFileMode(nicknamePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+                        _status = $"Ник «{nickname}» сохранён для будущей публикации. Онлайн станет доступен после подключения Steamworks.";
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        _status = $"Не удалось сохранить ник: {exception.Message}";
+                    }
+                }
             }
 
             ImGui.Separator();
             ImGui.TextWrapped(_status);
         }
         ImGui.End();
+    }
+
+    private static void EnsureInitialized()
+    {
+        if (_initialized)
+            return;
+
+        _initialized = true;
+        try
+        {
+            string nicknamePath = Path.Combine(
+                LocalServerProcess.GetLocalSaveDirectory(),
+                "online-nickname.txt");
+            if (!File.Exists(nicknamePath))
+                return;
+
+            string saved = File.ReadAllText(nicknamePath).Trim();
+            if (saved.Length is >= 2 and <= 24 && !saved.Any(char.IsControl))
+                OnlineNickname.SetValue(saved.AsSpan());
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _status = $"Не удалось загрузить сохранённый ник: {exception.Message}";
+        }
     }
 
     public static bool TryCloseTopmostPanel() => false;
