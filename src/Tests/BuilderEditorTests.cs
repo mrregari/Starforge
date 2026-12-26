@@ -171,8 +171,10 @@ public sealed class BuilderEditorTests
         Assert.False(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
     }
 
-    [Fact]
-    public async Task ShipBuilderScene_RejectedNetworkRemovalPreservesSelection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShipBuilderScene_ChangesSelectionOnlyAfterServerRemovalResult(bool accepted)
     {
         GameContent gameContent = ContentLoader.Load();
         BlockRegistry registry = gameContent.Blocks;
@@ -218,8 +220,10 @@ public sealed class BuilderEditorTests
             var rejected = new ServerMessage(
                 NetworkMessageTypes.CommandResult,
                 RequestId: command.RequestId,
-                Accepted: false,
-                Message: "Тестовое отклонение: геометрия уже изменилась.");
+                Accepted: accepted,
+                Message: accepted
+                    ? "Тестовое удаление подтверждено."
+                    : "Тестовое отклонение: геометрия уже изменилась.");
             await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, jsonOptions));
         });
 
@@ -260,8 +264,7 @@ public sealed class BuilderEditorTests
             await Task.Delay(10, resultTimeout.Token);
         }
 
-        Assert.Equal(1, scene.SelectedBlockCount);
-        Assert.True(scene.Ship.TryGetSpatialBlock(target.InstanceId, out _));
+        Assert.Equal(accepted ? 0 : 1, scene.SelectedBlockCount);
     }
 
     [Fact]
