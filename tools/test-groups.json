@@ -13,6 +13,7 @@
         "PlayerIdentityRegistryTests",
         "PlayerProfileStoreTests",
         "PlayerAccountRegistryTests",
+        "RememberedLoginStoreTests",
         "AuthenticationRateLimiterTests"
       ]
     },

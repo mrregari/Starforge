@@ -275,6 +275,8 @@ static unsafe void Run(string[] args)
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? interactiveLoginTask = null;
     string? interactiveLoginAccount = null;
+    ClientLoginRequest? interactiveLoginRequest = null;
+    bool interactiveLoginStartsLocalServer = false;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -950,6 +952,8 @@ static unsafe void Run(string[] args)
                 localServerProcess.Stop();
                 LocalServerProcess serverProcess = localServerProcess.Start(localRequest.ServerPassword);
                 ClientLoginRequest localLogin = localRequest.Login;
+                interactiveLoginRequest = localLogin;
+                interactiveLoginStartsLocalServer = true;
                 interactiveLoginAccount = localLogin.AccountName;
                 interactiveLoginTask = Task.Run(() =>
                 {
@@ -989,6 +993,8 @@ static unsafe void Run(string[] args)
             && LoginMenuUi.TryTakeLoginRequest(out ClientLoginRequest? loginRequest)
             && loginRequest is not null)
         {
+            interactiveLoginRequest = loginRequest;
+            interactiveLoginStartsLocalServer = false;
             interactiveLoginAccount = loginRequest.AccountName;
             interactiveLoginTask = Task.Run(() => TcpGameClient.ConnectAsync(
                 loginRequest.Host,
@@ -1009,7 +1015,10 @@ static unsafe void Run(string[] args)
                 activeConnection.Set(networkClient);
                 scene.AttachNetworkClient(networkClient, isLocalServer: localServerProcess.Current is not null);
                 isLoginMenu = false;
-                LoginMenuUi.ReportLoginSucceeded(interactiveLoginAccount ?? string.Empty);
+                LoginMenuUi.ReportLoginSucceeded(
+                    interactiveLoginRequest
+                        ?? throw new InvalidOperationException("Не удалось восстановить параметры авторизации."),
+                    interactiveLoginStartsLocalServer);
                 Console.WriteLine($"Авторизация успешна: {interactiveLoginAccount}.");
             }
             catch (Exception exception)
@@ -1022,6 +1031,8 @@ static unsafe void Run(string[] args)
             {
                 interactiveLoginTask = null;
                 interactiveLoginAccount = null;
+                interactiveLoginRequest = null;
+                interactiveLoginStartsLocalServer = false;
             }
         }
 

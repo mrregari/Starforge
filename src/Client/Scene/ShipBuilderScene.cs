@@ -1568,12 +1568,8 @@ public sealed class ShipBuilderScene
             {
                 input.ResetCursorDelta();
 
-                Vector3 startingForward = Vector3.Transform(-Vector3.UnitZ, Ship.Transform.Rotation);
-                Vector3 startingUp = Vector3.Transform(Vector3.UnitY, Ship.Transform.Rotation);
-                _gameplayCamera.SetViewUpDirection(startingUp);
-                _gameplayCamera.SetOrbitTarget(Ship.Transform.Position + startingUp * 2.5f);
-                _gameplayCamera.Yaw = MathF.Atan2(startingForward.X, -startingForward.Z);
-                _gameplayCamera.Pitch = MathF.Asin(Math.Clamp(startingForward.Y, -1f, 1f));
+                _gameplayCamera.SetOrientation(Ship.Transform.Rotation);
+                _gameplayCamera.SetOrbitTarget(Ship.Transform.Position + _gameplayCamera.Up * 2.5f);
                 _shipAimController.Reset(Ship.Transform.Rotation);
             }
 
@@ -1589,10 +1585,19 @@ public sealed class ShipBuilderScene
             else
                 input.DiscardMouseDelta();
 
-            _shipAimController.SetTargetDirection(_gameplayCamera.Forward);
-            (float aimPitch, float aimYaw) = _shipAimController.Update(
-                Ship.Transform.Rotation, 0f, 0f, deltaSeconds);
-            shipInput = movementInput with { Pitch = aimPitch, Yaw = aimYaw };
+            // X/Z rotate the camera's local horizon. The ship is then steered toward the
+            // complete camera orientation instead of applying an independent hull-roll command.
+            if (!uiWantsKeyboard && float.IsFinite(deltaSeconds) && deltaSeconds > 0f)
+                _gameplayCamera.RollAroundForward(movementInput.Roll * 1.4f * deltaSeconds);
+
+            (float aimPitch, float aimYaw, float aimRoll) = _shipAimController.UpdateOrientation(
+                Ship.Transform.Rotation, _gameplayCamera.Orientation, deltaSeconds);
+            shipInput = movementInput with
+            {
+                Pitch = aimPitch,
+                Yaw = aimYaw,
+                Roll = aimRoll
+            };
         }
         _wasGameplayActive = Mode == ClientGameMode.Gameplay;
         if (float.IsFinite(deltaSeconds))
@@ -1606,8 +1611,8 @@ public sealed class ShipBuilderScene
             _lastSentShipInput = shipInput;
         }
 
-        // Камера верфи остаётся свободной. В полёте камера мягко сопровождает корабль по позиции,
-        // но поворачивается к мировому прицелу быстрее, чем корпус доворачивается к нему.
+        // Камера верфи остаётся свободной. В полёте камера сохраняет собственную ориентацию
+        // и нормаль, а корабль физически доворачивается к ней.
         if (Mode == ClientGameMode.Builder)
         {
             Camera = _builderCamera;
@@ -1626,14 +1631,13 @@ public sealed class ShipBuilderScene
         else
         {
             Camera = _gameplayCamera;
-            Vector3 shipUp = Vector3.Transform(Vector3.UnitY, Ship.Transform.Rotation);
-            if (!float.IsFinite(shipUp.LengthSquared()) || shipUp.LengthSquared() < 1e-8f)
-                shipUp = Vector3.UnitY;
+            Vector3 cameraUp = Camera.Up;
+            if (!float.IsFinite(cameraUp.LengthSquared()) || cameraUp.LengthSquared() < 1e-8f)
+                cameraUp = Vector3.UnitY;
             else
-                shipUp = Vector3.Normalize(shipUp);
+                cameraUp = Vector3.Normalize(cameraUp);
 
-            Camera.FollowTarget(Ship.Transform.Position + shipUp * 2.5f, deltaSeconds);
-            Camera.FollowViewUpDirection(shipUp, deltaSeconds);
+            Camera.FollowTarget(Ship.Transform.Position + cameraUp * 2.5f, deltaSeconds);
 
             // The view direction is controlled directly by the captured mouse.
             // Keep the reticle hard-locked to the viewport center; the ship follows Camera.Forward.

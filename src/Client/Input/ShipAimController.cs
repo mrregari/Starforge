@@ -142,6 +142,69 @@ public sealed class ShipAimController
             Math.Clamp(requestedControl.Y, -1f, 1f));
     }
 
+    /// <summary>
+    /// Calculates all three local orientation controls against the camera's full target rotation.
+    /// Unlike forward-vector aiming this also steers hull roll toward the camera's own horizon.
+    /// </summary>
+    public (float Pitch, float Yaw, float Roll) UpdateOrientation(
+        Quaternion currentRotation,
+        Quaternion desiredRotation,
+        float deltaSeconds)
+    {
+        currentRotation = NormalizeRotation(currentRotation);
+        desiredRotation = NormalizeRotation(desiredRotation);
+        if (!_initialized)
+            Reset(currentRotation);
+
+        float safeDelta = float.IsFinite(deltaSeconds)
+            ? Math.Clamp(deltaSeconds, 1f / 240f, 0.1f)
+            : 1f / 60f;
+
+        Quaternion inverseRotation = Quaternion.Inverse(currentRotation);
+        Quaternion worldDelta = Quaternion.Normalize(
+            Quaternion.Multiply(desiredRotation, inverseRotation));
+
+        // q and -q represent the same orientation; use the shortest rotation.
+        if (worldDelta.W < 0f)
+        {
+            worldDelta = new Quaternion(
+                -worldDelta.X, -worldDelta.Y, -worldDelta.Z, -worldDelta.W);
+        }
+
+        Vector3 axis = new(worldDelta.X, worldDelta.Y, worldDelta.Z);
+        float axisLength = axis.Length();
+        Vector3 worldError = Vector3.Zero;
+        if (float.IsFinite(axisLength) && axisLength > 1e-6f)
+        {
+            float angle = 2f * MathF.Atan2(
+                axisLength, Math.Clamp(worldDelta.W, -1f, 1f));
+            worldError = axis / axisLength * angle;
+        }
+
+        Vector3 localError = Vector3.Transform(worldError, inverseRotation);
+        Vector3 localAngularVelocity = EstimateLocalAngularVelocity(
+            currentRotation, inverseRotation, safeDelta);
+
+        if (localError.LengthSquared() < AimDeadZone * AimDeadZone
+            && localAngularVelocity.LengthSquared() < AngularVelocityDeadZone * AngularVelocityDeadZone)
+        {
+            _previousRotation = currentRotation;
+            _hasPreviousRotation = true;
+            return (0f, 0f, 0f);
+        }
+
+        Vector3 requestedControl = localError * ProportionalGain
+            - localAngularVelocity * DerivativeGain;
+
+        _previousRotation = currentRotation;
+        _hasPreviousRotation = true;
+
+        return (
+            Math.Clamp(requestedControl.X, -1f, 1f),
+            Math.Clamp(requestedControl.Y, -1f, 1f),
+            Math.Clamp(requestedControl.Z, -1f, 1f));
+    }
+
     private Vector3 EstimateLocalAngularVelocity(
         Quaternion currentRotation,
         Quaternion inverseCurrentRotation,

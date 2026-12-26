@@ -69,6 +69,29 @@ public sealed class PlayerAccountRegistryTests
     }
 
     [Fact]
+    public void Register_AcceptsFourCharacterPasswordAndAuthenticatesAfterReload()
+    {
+        string directory = CreateTemporaryDirectory();
+        string path = Path.Combine(directory, "accounts.json");
+        try
+        {
+            var registry = new PlayerAccountRegistry(path);
+            Guid playerId = Guid.NewGuid();
+            registry.Register("short_pass", "a4!b", playerId);
+
+            var restarted = new PlayerAccountRegistry(path);
+            PlayerAccount restored = Assert.IsType<PlayerAccount>(
+                restarted.Authenticate("short_pass", "a4!b"));
+            Assert.Equal(playerId, restored.PlayerId);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Register_RejectsWeakPasswordsAndInvalidNames()
     {
         string directory = CreateTemporaryDirectory();
@@ -76,7 +99,7 @@ public sealed class PlayerAccountRegistryTests
         {
             var registry = new PlayerAccountRegistry(Path.Combine(directory, "accounts.json"));
             Assert.Throws<ArgumentException>(() => registry.Register("ab", "Correct-Horse-Battery!", Guid.NewGuid()));
-            Assert.Throws<ArgumentException>(() => registry.Register("pilot", "short", Guid.NewGuid()));
+            Assert.Throws<ArgumentException>(() => registry.Register("pilot", "abc", Guid.NewGuid()));
             Assert.Throws<ArgumentException>(() => registry.Register("пилот", "Correct-Horse-Battery!", Guid.NewGuid()));
         }
         finally

@@ -20,8 +20,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
     private const float MaximumDamagePerImpact = 50f;
     private const int MaximumContactsPerStep = 6;
     private const int MaximumPenetrationCorrections = 6;
-    private const float Restitution = 0.18f;
-    private const float Friction = 0.28f;
+    private const float Restitution = 0.06f;
+    private const float Friction = 0.16f;
 
     private readonly StaticCollider[] _obstacles;
     private readonly ConvexBlockShape _shipCollisionShape;
@@ -125,6 +125,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                     Vector3 contactPoint = GetContactPoint(transform, overlap);
                     float closingSpeed = ResolveImpact(
                         transform, physics, structure, contactPoint, overlap.Normal);
+                    RemoveInwardContactVelocity(
+                        transform, physics, structure, contactPoint, overlap.Normal);
 
                     RecordImpactDamage(
                         transform, physics, structure, contactPoint, closingSpeed, overlap.Normal);
@@ -158,6 +160,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 Vector3 impactPoint = GetContactPoint(transform, impact);
                 float impactClosingSpeed = ResolveImpact(
                     transform, physics, structure, impactPoint, impact.Normal);
+                RemoveInwardContactVelocity(
+                    transform, physics, structure, impactPoint, impact.Normal);
 
                 RecordImpactDamage(
                     transform, physics, structure, impactPoint, impactClosingSpeed, impact.Normal);
@@ -175,8 +179,10 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                         out CollisionCandidate overlap))
                     break;
 
+                Vector3 contactPoint = GetContactPoint(transform, overlap);
+                RemoveInwardContactVelocity(
+                    transform, physics, structure, contactPoint, overlap.Normal);
                 transform.Position += overlap.Normal * (overlap.Penetration + SkinWidth);
-                RemoveInwardVelocity(physics, overlap.Normal);
             }
         }
 
@@ -457,11 +463,38 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
             physics.AngularVelocity += Vector3.Transform(angularDeltaLocal, rotation);
     }
 
-    private static void RemoveInwardVelocity(PhysicsComponent physics, Vector3 normal)
+    /// <summary>
+    /// Projects only the inward component of velocity at the contact point out of the obstacle.
+    /// The effective-mass impulse also handles rotation, so a held turn input cannot keep winding
+    /// angular velocity into a wall while tangential motion remains available to slide along it.
+    /// </summary>
+    private static void RemoveInwardContactVelocity(
+        TransformComponent transform,
+        PhysicsComponent physics,
+        BlockStructure structure,
+        Vector3 contactPoint,
+        Vector3 normal)
     {
-        float inwardSpeed = Vector3.Dot(physics.LinearVelocity, normal);
-        if (inwardSpeed < 0f)
-            physics.LinearVelocity -= normal * inwardSpeed;
+        float mass = MathF.Max(physics.Mass, 1e-3f);
+        Quaternion rotation = transform.Rotation;
+        Quaternion inverseRotation = Quaternion.Inverse(rotation);
+        Vector3 worldCenterOfMass = transform.Position
+            + Vector3.Transform(structure.Stats.CenterOfMass, rotation);
+        Vector3 arm = contactPoint - worldCenterOfMass;
+        Vector3 contactVelocity = physics.LinearVelocity
+            + Vector3.Cross(physics.AngularVelocity, arm);
+        float inwardSpeed = Vector3.Dot(contactVelocity, normal);
+        if (!float.IsFinite(inwardSpeed) || inwardSpeed >= -1e-4f)
+            return;
+
+        float inverseEffectiveMass = GetInverseEffectiveMass(
+            mass, structure.Stats.InertiaTensor, rotation, inverseRotation, arm, normal);
+        if (!float.IsFinite(inverseEffectiveMass) || inverseEffectiveMass <= 1e-8f)
+            inverseEffectiveMass = 1f / mass;
+
+        ApplyImpulse(
+            physics, structure.Stats.InertiaTensor, rotation, inverseRotation, arm,
+            normal * (-inwardSpeed / inverseEffectiveMass), mass);
     }
 
     private void RecordImpactDamage(

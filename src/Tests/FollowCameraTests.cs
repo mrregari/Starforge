@@ -97,5 +97,67 @@ public sealed class FollowCameraTests
             camera.Forward);
     }
 
+    [Fact]
+    public void ExplicitFlightOrientation_CanLookPastVerticalWithoutPitchClamp()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.SetOrientation(Quaternion.Identity);
 
+        camera.Rotate(0f, -800f);
+
+        Assert.True(camera.Forward.Y > 0.8f,
+            $"Camera should pass the old world-pitch pole: forward={camera.Forward}.");
+        Assert.True(float.IsFinite(camera.Forward.X));
+        Assert.True(float.IsFinite(camera.Forward.Y));
+        Assert.True(float.IsFinite(camera.Forward.Z));
+        Assert.True(float.IsFinite(camera.Up.X));
+        Assert.True(float.IsFinite(camera.Up.Y));
+        Assert.True(float.IsFinite(camera.Up.Z));
+    }
+
+    [Fact]
+    public void ExplicitFlightOrientation_CompletesAFull360DegreePitchRotation()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.SetOrientation(Quaternion.Identity);
+
+        for (int step = 0; step < 4; step++)
+            camera.Rotate(0f, -628f);
+
+        Assert.True(Vector3.Distance(camera.Forward, -Vector3.UnitZ) < 0.01f,
+            $"A complete orbit should return the view to its starting direction: {camera.Forward}.");
+        Assert.True(Vector3.Distance(camera.Up, Vector3.UnitY) < 0.01f,
+            $"A complete orbit should restore the camera horizon: {camera.Up}.");
+    }
+
+    [Fact]
+    public void ExplicitFlightOrientation_MouseRightTurnsViewRight()
+    {
+        var camera = new FreeCamera { MouseSensitivity = 0.0025f };
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.SetOrientation(Quaternion.Identity);
+
+        camera.Rotate(100f, 0f);
+
+        Assert.True(camera.Forward.X > 0f,
+            $"Mouse-right should turn the view toward positive X: {camera.Forward}.");
+    }
+
+    [Fact]
+    public void RollAroundForward_ChangesCameraHorizonWithoutChangingAim()
+    {
+        var camera = new FreeCamera();
+        camera.BeginOrbit(Vector3.Zero, 27f);
+        camera.SetOrientation(Quaternion.Identity);
+        Vector3 initialForward = camera.Forward;
+        Vector3 initialUp = camera.Up;
+
+        camera.RollAroundForward(MathF.PI / 2f);
+
+        Assert.True(Vector3.Distance(initialForward, camera.Forward) < 1e-5f);
+        Assert.True(Vector3.Dot(initialUp, camera.Up) < 0.1f,
+            $"Rolling should rotate the camera's own horizon: up={camera.Up}.");
+    }
 }

@@ -495,6 +495,13 @@ public sealed class StaticArenaCollisionTests
 
         systems.Update(entities, 1f);
 
+        float postImpactNormalSpeed = Vector3.Dot(
+            collisionSystem.LastImpactContactVelocity,
+            collisionSystem.LastImpactContactNormal);
+        Assert.True(
+            postImpactNormalSpeed >= -1e-3f,
+            $"Rotational contact must not retain inward velocity: speed={postImpactNormalSpeed}, " +
+            $"normal={collisionSystem.LastImpactContactNormal}, velocity={collisionSystem.LastImpactContactVelocity}.");
         Assert.True(
             collisionSystem.LastImpactClosingSpeed > 0f,
             $"Rotation should create a closing contact; point={collisionSystem.LastImpactContactPoint}, " +

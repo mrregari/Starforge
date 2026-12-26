@@ -1,6 +1,7 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using GameShared.Security;
+using System.Security.Cryptography;
 
 namespace Starforge.Client;
 
@@ -12,7 +13,8 @@ public sealed record ClientLoginRequest(
     string AccountName,
     string AccountPassword,
     bool RegisterAccount,
-    string ServerAccessPassword);
+    string ServerAccessPassword,
+    bool RememberSession = true);
 
 public sealed record LocalServerLaunchRequest(ClientLoginRequest Login, string ServerPassword);
 
@@ -20,6 +22,7 @@ public sealed record LocalServerLaunchRequest(ClientLoginRequest Login, string S
 public static class LoginMenuUi
 {
     private static readonly PlayerProfileStore Profiles = new();
+    private static readonly RememberedLoginStore RememberedSessions = new(Profiles);
     private static readonly ImInputString Host = new(256, "127.0.0.1"u8);
     private static readonly ImInputString AccountName = new(128, ""u8);
     private static readonly ImInputString AccountPassword = new(512, ""u8);
@@ -41,6 +44,10 @@ public static class LoginMenuUi
     private static Guid _selectedProfileId;
     private static int _port = 7777;
     private static bool _registerAccount;
+    private static bool _rememberSession = true;
+    private static bool _hasRememberedSession;
+    private static bool _rememberedSessionStartsLocalServer;
+    private static ClientLoginRequest? _activeLoginRequest;
     private static bool _initialized;
     private static bool _isConnecting;
     private static ClientLoginRequest? _pendingLoginRequest;
@@ -76,8 +83,9 @@ public static class LoginMenuUi
             DrawInput(AccountNameLabel, AccountNameHint, AccountName);
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
             DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
+            ImGui.Checkbox("ЗАПОМНИТЬ СЕССИЮ НА ЭТОМ УСТРОЙСТВЕ"u8, ref _rememberSession);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
-            ImGui.TextWrapped("Для регистрации нужен пароль от 10 до 128 символов. При обычном входе выберите существующий аккаунт."u8);
+            ImGui.TextWrapped("Пароль аккаунта: от 4 до 128 символов. При включённом сохранении вход будет восстановлен при следующем запуске."u8);
             ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат."u8);
 
             ImGui.Separator();
@@ -94,7 +102,10 @@ public static class LoginMenuUi
                 bool selected = profile.Id == _selectedProfileId;
                 string marker = selected ? "> " : "  ";
                 if (ImGui.Button($"{marker}{profile.Name}##profile-{profile.Id:N}"))
+                {
                     _selectedProfileId = profile.Id;
+                    LoadRememberedLogin(profile);
+                }
             }
 
             PlayerProfile? selectedProfile = profiles.FirstOrDefault(profile => profile.Id == _selectedProfileId);
@@ -131,15 +142,39 @@ public static class LoginMenuUi
                     try
                     {
                         ClientLoginRequest request = CreateLoginRequest(selectedProfile);
-                        _pendingLoginRequest = request;
+                        bool restoreLocalServer = _rememberedSessionStartsLocalServer
+                            && string.Equals(request.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                            && request.Port == 7777;
+                        if (restoreLocalServer)
+                            _pendingLocalServerRequest = new LocalServerLaunchRequest(
+                                request, request.ServerAccessPassword);
+                        else
+                            _pendingLoginRequest = request;
                         _isConnecting = true;
                         AccountPassword.SetValue(string.Empty.AsSpan());
                         ServerAccessPassword.SetValue(string.Empty.AsSpan());
-                        _status = $"Подключение к {request.Host}:{request.Port}...";
+                        _status = restoreLocalServer
+                            ? "Восстановление локальной игры..."
+                            : $"Подключение к {request.Host}:{request.Port}...";
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
                     {
                         _status = $"Не удалось начать вход: {exception.Message}";
+                    }
+                }
+
+                if (!_isConnecting && _hasRememberedSession
+                    && ImGui.Button("УДАЛИТЬ СОХРАНЁННУЮ СЕССИЮ"u8))
+                {
+                    try
+                    {
+                        RememberedSessions.Clear(selectedProfile.Id);
+                        ClearRememberedFields();
+                        _status = "Сохранённая сессия удалена с этого устройства.";
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        _status = $"Не удалось удалить сохранённую сессию: {exception.Message}";
                     }
                 }
 
@@ -231,6 +266,8 @@ public static class LoginMenuUi
     {
         request = _pendingLocalServerRequest;
         _pendingLocalServerRequest = null;
+        if (request is not null)
+            _activeLoginRequest = request.Login;
         return request is not null;
     }
 
@@ -238,18 +275,51 @@ public static class LoginMenuUi
     {
         request = _pendingLoginRequest;
         _pendingLoginRequest = null;
+        if (request is not null)
+            _activeLoginRequest = request;
         return request is not null;
     }
 
-    public static void ReportLoginSucceeded(string accountName)
+    public static void ReportLoginSucceeded(ClientLoginRequest request, bool isLocalServer)
     {
         _isConnecting = false;
-        _status = $"Вход в аккаунт «{accountName}» выполнен.";
+        _activeLoginRequest = null;
+        bool saved = false;
+        try
+        {
+            if (request.RememberSession)
+            {
+                RememberedSessions.Save(request.ProfileId, new RememberedLogin(
+                    request.Host,
+                    request.Port,
+                    request.AccountName,
+                    request.AccountPassword,
+                    request.ServerAccessPassword,
+                    isLocalServer));
+                saved = true;
+                _status = $"Вход в аккаунт «{request.AccountName}» выполнен. Сессия сохранена на этом устройстве.";
+            }
+            else
+            {
+                RememberedSessions.Clear(request.ProfileId);
+                _status = $"Вход в аккаунт «{request.AccountName}» выполнен.";
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or CryptographicException
+                or InvalidDataException or ArgumentException)
+        {
+            _status = $"Вход выполнен, но не удалось сохранить сессию: {exception.Message}";
+        }
+
+        _hasRememberedSession = saved;
+        _rememberedSessionStartsLocalServer = saved && isLocalServer;
     }
 
     public static void ReportLoginFailure(string message)
     {
         _isConnecting = false;
+        _activeLoginRequest = null;
         _status = $"Ошибка входа: {message}";
     }
 
@@ -274,8 +344,8 @@ public static class LoginMenuUi
             throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
         if (string.IsNullOrEmpty(accountPassword))
             throw new InvalidOperationException("Введите пароль учётной записи.");
-        if (_registerAccount && (accountPassword.Length is < 10 or > 128))
-            throw new InvalidOperationException("Пароль при регистрации должен содержать от 10 до 128 символов.");
+        if (_registerAccount && (accountPassword.Length is < 4 or > 128))
+            throw new InvalidOperationException("Пароль при регистрации должен содержать от 4 до 128 символов.");
 
         return new ClientLoginRequest(
             host,
@@ -284,7 +354,8 @@ public static class LoginMenuUi
             accountName,
             accountPassword,
             _registerAccount,
-            serverAccessPassword);
+            serverAccessPassword,
+            _rememberSession);
     }
 
     private static void EnsureInitialized()
@@ -293,8 +364,46 @@ public static class LoginMenuUi
             return;
 
         PlayerProfile primary = Profiles.GetOrCreatePrimaryProfile();
-        _selectedProfileId = primary.Id;
+        Guid? lastProfileId = RememberedSessions.GetLastUsedProfileId();
+        PlayerProfile selected = Profiles.GetProfiles()
+            .FirstOrDefault(profile => profile.Id == lastProfileId) ?? primary;
+        _selectedProfileId = selected.Id;
         _initialized = true;
+        LoadRememberedLogin(selected);
+    }
+
+    private static void LoadRememberedLogin(PlayerProfile profile)
+    {
+        RememberedLogin? saved = RememberedSessions.Load(profile.Id);
+        if (saved is null)
+        {
+            ClearRememberedFields();
+            _rememberSession = true;
+            _status = "Выбран локальный профиль. Сохранённой сессии нет.";
+            return;
+        }
+
+        Host.SetValue(saved.Host.AsSpan());
+        _port = saved.Port;
+        AccountName.SetValue(saved.UserName.AsSpan());
+        AccountPassword.SetValue(saved.AccountPassword.AsSpan());
+        ServerAccessPassword.SetValue(saved.ServerAccessPassword.AsSpan());
+        LocalServerPassword.SetValue(saved.ServerAccessPassword.AsSpan());
+        _registerAccount = false;
+        _rememberSession = true;
+        _hasRememberedSession = true;
+        _rememberedSessionStartsLocalServer = saved.StartLocalServer;
+        _status = $"Сессия «{saved.UserName}» восстановлена. Нажмите «Войти в игру».";
+    }
+
+    private static void ClearRememberedFields()
+    {
+        AccountName.SetValue(string.Empty.AsSpan());
+        AccountPassword.SetValue(string.Empty.AsSpan());
+        ServerAccessPassword.SetValue(string.Empty.AsSpan());
+        LocalServerPassword.SetValue(string.Empty.AsSpan());
+        _hasRememberedSession = false;
+        _rememberedSessionStartsLocalServer = false;
     }
 
     private static unsafe void DrawInput(
