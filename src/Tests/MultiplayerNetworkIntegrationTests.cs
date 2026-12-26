@@ -118,6 +118,56 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task LocalGuestLobby_LimitsPlayersToEightIncludingHost()
+    {
+        Guid saveOwner = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true);
+
+        using TcpGameClient host = await TcpGameClient.ConnectLocalOfflineAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "Lobby Host");
+
+        var guests = new List<TcpGameClient>();
+        try
+        {
+            for (int index = 0; index < 7; index++)
+            {
+                TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
+                    IPAddress.Loopback.ToString(),
+                    server.EndPoint.Port,
+                    server.Content.Hash,
+                    $"Guest {index + 1}");
+                guests.Add(guest);
+            }
+
+            using var timeout = new CancellationTokenSource(NetworkTimeout);
+            while (server.ConnectedClientCount != 8)
+                await Task.Delay(20, timeout.Token);
+
+            Assert.Equal(8, server.ConnectedClientCount);
+
+            InvalidOperationException rejected = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => TcpGameClient.ConnectLocalGuestAsync(
+                    IPAddress.Loopback.ToString(),
+                    server.EndPoint.Port,
+                    server.Content.Hash,
+                    "Extra Guest"));
+
+            Assert.Contains("лобби заполнено", rejected.Message.ToLowerInvariant());
+            Assert.Equal(8, server.ConnectedClientCount);
+        }
+        finally
+        {
+            foreach (TcpGameClient guest in guests)
+                guest.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task RegularServer_RejectsLocalGuestHandshake()
     {
         await using RunningServer server = RunningServer.Start();
