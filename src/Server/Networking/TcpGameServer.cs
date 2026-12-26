@@ -43,7 +43,9 @@ public sealed class TcpGameServer(
     Func<SslStreamCertificateContext>? tlsCertificateContextProvider = null,
     IReadOnlySet<Guid>? developerPlayerIds = null,
     ServerAccessPasswordService? serverAccessPasswordService = null,
-    bool allowLocalArenaCollisionToggle = false) : IAsyncDisposable
+    bool allowLocalArenaCollisionToggle = false,
+    bool allowLocalOfflineConnections = false,
+    Guid localOfflinePlayerId = default) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -73,6 +75,8 @@ public sealed class TcpGameServer(
     private readonly HashSet<Guid> _onlinePlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
     private readonly bool _allowLocalArenaCollisionToggle = allowLocalArenaCollisionToggle;
+    private readonly bool _allowLocalOfflineConnections = allowLocalOfflineConnections;
+    private readonly Guid _localOfflinePlayerId = localOfflinePlayerId;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
@@ -314,8 +318,10 @@ public sealed class TcpGameServer(
         try
         {
             string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
-            string remoteAddress = client.Client.RemoteEndPoint is IPEndPoint remoteEndpoint
-                ? remoteEndpoint.Address.ToString()
+            bool remoteIsLoopback = client.Client.RemoteEndPoint is IPEndPoint remoteEndpoint
+                && IPAddress.IsLoopback(remoteEndpoint.Address);
+            string remoteAddress = client.Client.RemoteEndPoint is IPEndPoint remoteAddressEndpoint
+                ? remoteAddressEndpoint.Address.ToString()
                 : remote;
             if (_authenticationRateLimiter.IsRateLimited(remoteAddress))
             {
@@ -326,29 +332,47 @@ public sealed class TcpGameServer(
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
-            SslStreamCertificateContext? certificateContext = tlsCertificateContextProvider?.Invoke();
-            X509Certificate2? activeCertificate = certificateContext is null ? tlsCertificate : null;
-            if (certificateContext is null && (activeCertificate is null || !activeCertificate.HasPrivateKey))
+            Stream stream;
+            if (_allowLocalOfflineConnections)
             {
-                Console.WriteLine($"Отклонено подключение {client.Client.RemoteEndPoint}: TLS-сертификат сервера не настроен.");
-                return;
+                if (!remoteIsLoopback)
+                {
+                    Console.WriteLine($"Отклонено локальное offline-подключение не с loopback: {remote}.");
+                    return;
+                }
+
+                // Этот процесс создан клиентом для локального сохранения и слушает только loopback.
+                // Данные не выходят в сеть; Steam/TLS здесь не требуются.
+                stream = client.GetStream();
+                activeTransport = stream;
+            }
+            else
+            {
+                SslStreamCertificateContext? certificateContext = tlsCertificateContextProvider?.Invoke();
+                X509Certificate2? activeCertificate = certificateContext is null ? tlsCertificate : null;
+                if (certificateContext is null && (activeCertificate is null || !activeCertificate.HasPrivateKey))
+                {
+                    Console.WriteLine($"Отклонено подключение {client.Client.RemoteEndPoint}: TLS-сертификат сервера не настроен.");
+                    return;
+                }
+
+                client.NoDelay = true;
+                tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                var authenticationOptions = new SslServerAuthenticationOptions
+                {
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    ClientCertificateRequired = false,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                };
+                if (certificateContext is not null)
+                    authenticationOptions.ServerCertificateContext = certificateContext;
+                else
+                    authenticationOptions.ServerCertificate = activeCertificate;
+
+                await tlsStream.AuthenticateAsServerAsync(authenticationOptions, timeout.Token);
+                stream = tlsStream;
             }
 
-            client.NoDelay = true;
-            tlsStream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
-            var authenticationOptions = new SslServerAuthenticationOptions
-            {
-                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                ClientCertificateRequired = false,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
-            };
-            if (certificateContext is not null)
-                authenticationOptions.ServerCertificateContext = certificateContext;
-            else
-                authenticationOptions.ServerCertificate = activeCertificate;
-
-            await tlsStream.AuthenticateAsServerAsync(authenticationOptions, timeout.Token);
-            Stream stream = tlsStream;
             reader = new BoundedLineReader(stream);
             writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
             {
@@ -473,13 +497,18 @@ public sealed class TcpGameServer(
             bool protocolMatches = request?.ProtocolVersion == NetworkProtocol.Version;
             bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
 
-            if (!protocolMatches || !contentMatches || string.IsNullOrWhiteSpace(request?.PublicKey))
+            bool localOfflineRequest = request?.LocalOffline == true;
+            if (!protocolMatches || !contentMatches
+                || (localOfflineRequest && !_allowLocalOfflineConnections)
+                || (!localOfflineRequest && _allowLocalOfflineConnections)
+                || (!localOfflineRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
+                || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.UserName))))
             {
                 string rejection = !protocolMatches
                     ? "Несовместимая версия сетевого протокола."
                     : !contentMatches
                         ? "Игровой контент клиента отличается от контента сервера."
-                        : "Клиент не передал публичный ключ.";
+                        : "Режим подключения не разрешён этим сервером.";
 
                 var rejected = new ServerHandshakeResponse(false, NetworkProtocol.Version, content.Hash, rejection);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, JsonOptions));
@@ -491,88 +520,108 @@ public sealed class TcpGameServer(
             string authenticatedUserName = string.Empty;
             try
             {
-                if (request.PublicKey.Length > 1024)
-                    throw new CryptographicException("Публичный ключ слишком велик.");
-                if (string.IsNullOrWhiteSpace(request.UserName) || request.UserName.Length > 64
-                    || request.Password is null || request.Password.Length > 512)
-                    throw new CryptographicException("Не переданы корректные учётные данные.");
-
-                // В режиме входа проверяем пароль до challenge. Для регистрации пока не
-                // резервируем имя или PlayerId: открытый ключ ещё не доказал владение.
-                PlayerAccount? account = request.RegisterAccount
-                    ? null
-                    : _accounts.Authenticate(request.UserName, request.Password)
-                        ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
-
-                byte[] publicKey = Convert.FromBase64String(request.PublicKey);
-                try
+                if (localOfflineRequest)
                 {
-                    if (publicKey.Length > 512)
+                    if (!_allowLocalOfflineConnections || !remoteIsLoopback
+                        || request is null
+                        || !string.IsNullOrEmpty(request.PublicKey)
+                        || !string.IsNullOrEmpty(request.Password)
+                        || request.RegisterAccount
+                        || string.IsNullOrWhiteSpace(request.UserName)
+                        || request.UserName.Trim().Length is < 2 or > 24
+                        || request.UserName.Any(char.IsControl))
+                        throw new CryptographicException("Некорректный запрос локального offline-подключения.");
+
+                    identity = new PlayerIdentity(_localOfflinePlayerId);
+                    authenticatedUserName = request.UserName.Trim();
+                }
+                else
+                {
+                    if (request.PublicKey.Length > 1024)
                         throw new CryptographicException("Публичный ключ слишком велик.");
-
-                    if (!request.RegisterAccount
-                        && _identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
-                        && boundPlayerId != account!.PlayerId)
+                    if (string.IsNullOrWhiteSpace(request.UserName) || request.UserName.Length > 64
+                        || request.Password is null || request.Password.Length > 512)
+                        throw new CryptographicException("Не переданы корректные учётные данные.");
+    
+                    // В режиме входа проверяем пароль до challenge. Для регистрации пока не
+                    // резервируем имя или PlayerId: открытый ключ ещё не доказал владение.
+                    PlayerAccount? account = request.RegisterAccount
+                        ? null
+                        : _accounts.Authenticate(request.UserName, request.Password)
+                            ?? throw new CryptographicException("Неверное имя аккаунта или пароль.");
+    
+                    byte[] publicKey = Convert.FromBase64String(request.PublicKey);
+                    try
                     {
-                        throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
-                    }
-
-                    PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
-                    pendingChallengeId = challenge.ChallengeId;
-                    var challengeMessage = new ServerAuthenticationChallenge(
-                        NetworkMessageTypes.AuthenticationChallenge,
-                        challenge.ChallengeId,
-                        challenge.Nonce);
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(challengeMessage, JsonOptions));
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(publicKey);
-                }
-
-                line = await reader.ReadLineAsync(4096, timeout.Token);
-                if (string.IsNullOrWhiteSpace(line) || line.Length > 4096)
-                    throw new CryptographicException("Клиент не прислал корректное доказательство владения ключом.");
-
-                ClientAuthenticationProof? proof = JsonSerializer.Deserialize<ClientAuthenticationProof>(line, JsonOptions);
-                if (proof is null
-                    || proof.Type != NetworkMessageTypes.AuthenticationProof
-                    || proof.ChallengeId == Guid.Empty
-                    || string.IsNullOrWhiteSpace(proof.Signature))
-                    throw new CryptographicException("Формат доказательства владения ключом некорректен.");
-
-                byte[] signature = Convert.FromBase64String(proof.Signature);
-                try
-                {
-                    if (request.RegisterAccount)
-                    {
-                        // Фабрика PlayerId вызывается только после проверки подписи, под
-                        // блокировкой реестра аккаунтов. Дубликат имени не может привязать
-                        // присланный ключ к старой игровой личности.
-                        account = _accounts.Register(request.UserName, request.Password, () =>
+                        if (publicKey.Length > 512)
+                            throw new CryptographicException("Публичный ключ слишком велик.");
+    
+                        if (!request.RegisterAccount
+                            && _identities.TryGetPlayerId(publicKey, out Guid boundPlayerId)
+                            && boundPlayerId != account!.PlayerId)
                         {
-                            PlayerIdentity registeredIdentity =
-                                _identities.CompleteChallenge(proof.ChallengeId, signature);
-                            pendingChallengeId = Guid.Empty;
-                            return registeredIdentity.PlayerId;
-                        });
-                        identity = new PlayerIdentity(account.PlayerId);
+                            throw new CryptographicException("Ключ устройства уже привязан к другой учётной записи.");
+                        }
+    
+                        PlayerAuthenticationChallenge challenge = _identities.BeginChallenge(publicKey);
+                        pendingChallengeId = challenge.ChallengeId;
+                        var challengeMessage = new ServerAuthenticationChallenge(
+                            NetworkMessageTypes.AuthenticationChallenge,
+                            challenge.ChallengeId,
+                            challenge.Nonce);
+                        await writer.WriteLineAsync(JsonSerializer.Serialize(challengeMessage, JsonOptions));
                     }
-                    else
+                    finally
                     {
-                        identity = _identities.CompleteChallenge(
-                            proof.ChallengeId,
-                            signature,
-                            account!.PlayerId);
-                        pendingChallengeId = Guid.Empty;
+                        CryptographicOperations.ZeroMemory(publicKey);
                     }
+    
+                    line = await reader.ReadLineAsync(4096, timeout.Token);
+                    if (string.IsNullOrWhiteSpace(line) || line.Length > 4096)
+                        throw new CryptographicException("Клиент не прислал корректное доказательство владения ключом.");
+    
+                    ClientAuthenticationProof? proof = JsonSerializer.Deserialize<ClientAuthenticationProof>(line, JsonOptions);
+                    if (proof is null
+                        || proof.Type != NetworkMessageTypes.AuthenticationProof
+                        || proof.ChallengeId == Guid.Empty
+                        || string.IsNullOrWhiteSpace(proof.Signature))
+                        throw new CryptographicException("Формат доказательства владения ключом некорректен.");
+    
+                    byte[] signature = Convert.FromBase64String(proof.Signature);
+                    try
+                    {
+                        if (request.RegisterAccount)
+                        {
+                            // Фабрика PlayerId вызывается только после проверки подписи, под
+                            // блокировкой реестра аккаунтов. Дубликат имени не может привязать
+                            // присланный ключ к старой игровой личности.
+                            account = _accounts.Register(request.UserName, request.Password, () =>
+                            {
+                                PlayerIdentity registeredIdentity =
+                                    _identities.CompleteChallenge(proof.ChallengeId, signature);
+                                pendingChallengeId = Guid.Empty;
+                                return registeredIdentity.PlayerId;
+                            });
+                            identity = new PlayerIdentity(account.PlayerId);
+                        }
+                        else
+                        {
+                            identity = _identities.CompleteChallenge(
+                                proof.ChallengeId,
+                                signature,
+                                account!.PlayerId);
+                            pendingChallengeId = Guid.Empty;
+                        }
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(signature);
+                    }
+    
+                    authenticatedUserName = account!.UserName;
                 }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(signature);
+    
                 }
-
-                authenticatedUserName = account!.UserName;
             }
             catch (Exception exception) when (
                 exception is CryptographicException or FormatException or ArgumentException
