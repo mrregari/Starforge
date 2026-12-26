@@ -4,7 +4,8 @@ using Brutal.Numerics;
 namespace Starforge.Client;
 
 /// <summary>Запрос продолжения локального сохранения.</summary>
-public sealed record LocalServerLaunchRequest(string PlayerName);
+public sealed record LocalServerLaunchRequest(string PlayerName, bool AllowInvitedPlayers = false);
+public sealed record LocalGuestConnectRequest(string PlayerName, int Port);
 
 /// <summary>Стартовое меню: локальное сохранение доступно без учётной записи.</summary>
 public static class LoginMenuUi
@@ -12,8 +13,13 @@ public static class LoginMenuUi
     private static readonly ImInputString PlayerName = new(128, "Пилот"u8);
     private static readonly byte[] PlayerNameLabel = "НИК ИГРОКА\0"u8.ToArray();
     private static readonly byte[] PlayerNameHint = "Введите ник пилота\0"u8.ToArray();
+    private static readonly byte[] PortholePortLabel = "ЛОКАЛЬНЫЙ TCP-ПОРТ PORTHOLE\0"u8.ToArray();
+    private static readonly byte[] PortholePortHint = "например, 7777\0"u8.ToArray();
+    private static readonly ImInputString PortholePort = new(8, "7777"u8);
 
     private static LocalServerLaunchRequest? _pendingLocalServerRequest;
+    private static LocalGuestConnectRequest? _pendingGuestConnectRequest;
+    private static bool _allowInvitedPlayers;
     private static bool _isStarting;
     private static bool _initialized;
     private static string _status = "Локальное сохранение хранится на этом устройстве и загружается автоматически.";
@@ -22,7 +28,7 @@ public static class LoginMenuUi
     {
         EnsureInitialized();
         float width = Math.Min(700, Math.Max(500, viewportWidth - 48));
-        float height = Math.Min(520, Math.Max(420, viewportHeight - 48));
+        float height = Math.Min(650, Math.Max(520, viewportHeight - 48));
         ImGui.SetNextWindowPos(
             new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - height) * 0.5f)),
             ImGuiCond.Always);
@@ -37,6 +43,14 @@ public static class LoginMenuUi
                 "Продолжить локальное сохранение. Сервер запускается только на этом компьютере; " +
                 "вход, аккаунт и пароль не требуются. Мир и строительная комната сохраняются автоматически.");
             DrawInput(PlayerNameLabel, PlayerNameHint, PlayerName);
+            ImGui.Checkbox("РАЗРЕШИТЬ ПРИСОЕДИНЕНИЕ ДРУЗЕЙ ЧЕРЕЗ PORTHOLE"u8, ref _allowInvitedPlayers);
+            if (_allowInvitedPlayers)
+            {
+                ImGui.TextWrapped(
+                    "После запуска расшарьте в Porthole только TCP-порт 7777. " +
+                    "Друг подключится через локальный порт, который Porthole откроет у него. " +
+                    "Не открывайте этот порт напрямую в публичный интернет.");
+            }
 
             if (_isStarting)
             {
@@ -54,7 +68,7 @@ public static class LoginMenuUi
                     try
                     {
                         SaveNickname(playerName);
-                        _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName);
+                        _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName, _allowInvitedPlayers);
                         _isStarting = true;
                         _status = "Запуск локального сохранения...";
                     }
@@ -62,6 +76,36 @@ public static class LoginMenuUi
                     {
                         _status = $"Не удалось сохранить ник игрока: {exception.Message}";
                     }
+                }
+            }
+
+            ImGui.Separator();
+            ImGui.Text("ПРИСОЕДИНИТЬСЯ К ДРУГУ ЧЕРЕЗ PORTHOLE"u8);
+            ImGui.TextWrapped(
+                "Сначала друг должен расшарить TCP 7777 в Porthole, а вы должны принять его приглашение. " +
+                "Введите локальный порт, который Porthole открыл на этом компьютере (не публичный адрес хоста).");
+            DrawInput(PortholePortLabel, PortholePortHint, PortholePort);
+            if (!_isStarting && ImGui.Button("ПОДКЛЮЧИТЬСЯ К ДРУГУ"u8))
+            {
+                string playerName = PlayerName.ToString().Trim();
+                string portText = PortholePort.ToString().Trim();
+                if (playerName.Length is < 2 or > 24 || playerName.Any(char.IsControl))
+                {
+                    _status = "Имя пилота должно содержать от 2 до 24 символов.";
+                }
+                else if (!int.TryParse(
+                    portText,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out int port) || port is < 1 or > 65535)
+                {
+                    _status = "Укажите локальный TCP-порт Porthole от 1 до 65535.";
+                }
+                else
+                {
+                    _pendingGuestConnectRequest = new LocalGuestConnectRequest(playerName, port);
+                    _isStarting = true;
+                    _status = "Подключение к приглашённой игре через Porthole...";
                 }
             }
 
@@ -155,10 +199,23 @@ public static class LoginMenuUi
         return request is not null;
     }
 
+    public static bool TryTakeLocalGuestConnectRequest(out LocalGuestConnectRequest? request)
+    {
+        request = _pendingGuestConnectRequest;
+        _pendingGuestConnectRequest = null;
+        return request is not null;
+    }
+
     public static void ReportLocalGameStarted(string playerName)
     {
         _isStarting = false;
         _status = $"Локальное сохранение загружено. Имя пилота: {playerName}. Автосохранение включено.";
+    }
+
+    public static void ReportGuestGameStarted(string playerName)
+    {
+        _isStarting = false;
+        _status = $"Подключено к приглашённой игре через Porthole. Имя пилота: {playerName}.";
     }
 
     public static void ReportLoginFailure(string message)
