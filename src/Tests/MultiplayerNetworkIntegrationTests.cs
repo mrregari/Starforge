@@ -159,6 +159,22 @@ public sealed class MultiplayerNetworkIntegrationTests
 
             Assert.Contains("лобби заполнено", rejected.Message.ToLowerInvariant());
             Assert.Equal(8, server.ConnectedClientCount);
+
+            // A disconnected guest must release its reserved lobby slot after final persistence.
+            guests[0].Dispose();
+            using var releaseTimeout = new CancellationTokenSource(NetworkTimeout);
+            while (server.ConnectedClientCount != 7 || server.ConnectedIdentityCount != 7)
+                await Task.Delay(20, releaseTimeout.Token);
+
+            guests[0] = await TcpGameClient.ConnectLocalGuestAsync(
+                IPAddress.Loopback.ToString(),
+                server.EndPoint.Port,
+                server.Content.Hash,
+                "Replacement Guest");
+            while (server.ConnectedClientCount != 8)
+                await Task.Delay(20, releaseTimeout.Token);
+
+            Assert.Equal(8, server.ConnectedClientCount);
         }
         finally
         {
