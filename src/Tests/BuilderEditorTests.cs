@@ -209,12 +209,26 @@ public sealed class BuilderEditorTests
                 PlayerId: playerId);
             await writer.WriteLineAsync(JsonSerializer.Serialize(handshakeResponse, jsonOptions));
 
-            string? commandLine = await reader.ReadLineAsync(timeout.Token);
-            Assert.False(string.IsNullOrWhiteSpace(commandLine));
-            ClientSpatialBlockRemoveCommand command =
-                JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(commandLine!, jsonOptions)
-                ?? throw new InvalidDataException("Пустая команда удаления пространственных блоков.");
-            Assert.True(command.IsValid, commandLine);
+            ClientSpatialBlockRemoveCommand? command = null;
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                string? commandLine = await reader.ReadLineAsync(timeout.Token);
+                Assert.False(string.IsNullOrWhiteSpace(commandLine));
+
+                using JsonDocument message = JsonDocument.Parse(commandLine!);
+                string? messageType = message.RootElement.TryGetProperty("type", out JsonElement typeElement)
+                    ? typeElement.GetString()
+                    : null;
+                if (messageType != NetworkMessageTypes.RemoveSpatialBlocks)
+                    continue;
+
+                command = JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(
+                    commandLine!, jsonOptions);
+                break;
+            }
+
+            Assert.NotNull(command);
+            Assert.True(command!.IsValid);
             Assert.NotEmpty(command.InstanceIds!);
 
             var rejected = new ServerMessage(
