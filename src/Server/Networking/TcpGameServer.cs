@@ -77,6 +77,8 @@ public sealed class TcpGameServer(
     private readonly SemaphoreSlim _blueprintUploadSlots = new(8, 8);
     private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
+    // Stable for this host process: guests reconnect under the same normalized nickname.
+    private readonly Dictionary<string, Guid> _localGuestIdentitiesByName = new(StringComparer.OrdinalIgnoreCase);
     // Includes guests whose handshake is still loading world state, preventing concurrent overbooking.
     private readonly HashSet<Guid> _localGuestPlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
@@ -338,6 +340,7 @@ public sealed class TcpGameServer(
         Guid pendingChallengeId = Guid.Empty;
         bool playerIdentityReserved = false;
         bool localGuestIdentityReserved = false;
+        string? localGuestIdentityKey = null;
 
         try
         {
@@ -563,10 +566,15 @@ public sealed class TcpGameServer(
                         || request.DisplayName.Any(char.IsControl))
                         throw new CryptographicException("Некорректный запрос локального offline-подключения.");
 
-                    // The host keeps the stable save owner; each invited guest receives a
-                    // fresh server-issued identity and cannot claim the host's local PlayerId.
+                    // The host keeps the stable save owner. A guest receives a server-issued identity
+                    // bound to its normalized nickname for this host process. The nickname
+                    // is not authentication; Porthole sharing remains the access boundary.
                     identity = new PlayerIdentity(
                         request.LocalGuest ? Guid.NewGuid() : _localOfflinePlayerId);
+                    if (request.LocalGuest)
+                    {
+                        localGuestIdentityKey = request.DisplayName.Trim().Normalize(NormalizationForm.FormKC);
+                    }
                     authenticatedUserName = request.DisplayName.Trim();
                 }
                 else
@@ -676,6 +684,7 @@ public sealed class TcpGameServer(
 
             bool identityReserved;
             bool localGuestCapacityExceeded = false;
+            bool localGuestAlreadyConnected = false;
             lock (_simulationLock)
             {
                 if (localGuestRequest && _localGuestPlayerIds.Count >= MaximumLocalCoopGuests)
@@ -685,9 +694,25 @@ public sealed class TcpGameServer(
                 }
                 else
                 {
+                    if (localGuestRequest)
+                    {
+                        string guestIdentityKey = localGuestIdentityKey
+                            ?? throw new InvalidOperationException("Не задан ключ гостевой локальной личности.");
+                        if (_localGuestIdentitiesByName.TryGetValue(guestIdentityKey, out Guid existingGuestPlayerId))
+                        {
+                            identity = new PlayerIdentity(existingGuestPlayerId);
+                        }
+                        else
+                        {
+                            _localGuestIdentitiesByName.Add(guestIdentityKey, identity.PlayerId);
+                        }
+                    }
+
                     identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
                     if (identityReserved && localGuestRequest)
                         localGuestIdentityReserved = _localGuestPlayerIds.Add(identity.PlayerId);
+                    else if (localGuestRequest)
+                        localGuestAlreadyConnected = true;
                 }
             }
 
@@ -699,7 +724,9 @@ public sealed class TcpGameServer(
                     content.Hash,
                     localGuestCapacityExceeded
                         ? "Локальное кооперативное лобби заполнено: максимум 8 игроков, включая хоста."
-                        : "Эта учётная запись уже подключена к серверу.");
+                        : localGuestAlreadyConnected
+                            ? "Пилот с таким ником уже подключён к лобби."
+                            : "Эта учётная запись уже подключена к серверу.");
                 await writer.WriteLineAsync(JsonSerializer.Serialize(duplicate, JsonOptions));
                 return;
             }
