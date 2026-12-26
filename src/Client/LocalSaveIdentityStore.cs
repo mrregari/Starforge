@@ -15,7 +15,8 @@ public static class LocalSaveIdentityStore
     public static Guid LoadOrCreate(
         string dataDirectory,
         string legacyProfilesDirectory,
-        string legacyDataDirectory)
+        string legacyDataDirectory,
+        string? legacyIdentityRegistryPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(legacyProfilesDirectory);
@@ -33,7 +34,11 @@ public static class LocalSaveIdentityStore
 
         bool hasExistingSaveData = HasExistingSaveData(dataDirectory);
         Guid? migratedPlayerId = hasExistingSaveData
-            ? TryResolveLegacyPlayerId(dataDirectory, legacyProfilesDirectory, legacyDataDirectory)
+            ? TryResolveLegacyPlayerId(
+                dataDirectory,
+                legacyProfilesDirectory,
+                legacyDataDirectory,
+                legacyIdentityRegistryPath)
             : null;
         if (hasExistingSaveData && !migratedPlayerId.HasValue)
         {
@@ -49,7 +54,8 @@ public static class LocalSaveIdentityStore
     private static Guid? TryResolveLegacyPlayerId(
         string dataDirectory,
         string legacyProfilesDirectory,
-        string legacyDataDirectory)
+        string legacyDataDirectory,
+        string? legacyIdentityRegistryPath)
     {
         string accountsPath = Path.Combine(dataDirectory, "players", "accounts.json");
         if (File.Exists(accountsPath))
@@ -99,7 +105,11 @@ public static class LocalSaveIdentityStore
 
         // Старые версии до Starforge-аккаунтов хранили только реестр ECDSA-ключей.
         // Переносим PlayerId по открытому ключу выбранного legacy-профиля, не создавая новый.
-        return TryResolveLegacyDevicePlayerId(dataDirectory, legacyProfilesDirectory, legacyDataDirectory);
+        return TryResolveLegacyDevicePlayerId(
+            dataDirectory,
+            legacyProfilesDirectory,
+            legacyDataDirectory,
+            legacyIdentityRegistryPath);
     }
 
     private static Guid ReadLegacyAccountPlayerId(JsonElement entry)
@@ -118,9 +128,11 @@ public static class LocalSaveIdentityStore
     private static Guid? TryResolveLegacyDevicePlayerId(
         string dataDirectory,
         string legacyProfilesDirectory,
-        string legacyDataDirectory)
+        string legacyDataDirectory,
+        string? legacyIdentityRegistryPath)
     {
-        string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
+        string identityRegistryPath = legacyIdentityRegistryPath
+            ?? Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
             ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
         identityRegistryPath = Path.GetFullPath(identityRegistryPath);
         if (!File.Exists(identityRegistryPath))
