@@ -18,6 +18,8 @@ public sealed class FreeCamera
     private Vector3 _orbitTarget;
     private float _orbitDistance = 18f;
     private Vector3 _viewUpDirection = Vector3.UnitY;
+    private Quaternion _orientation = Quaternion.Identity;
+    private bool _useExplicitOrientation;
 
     public Vector3 Position { get; set; } = new(8f, 8f, 14f);
     public float Yaw
@@ -64,6 +66,9 @@ public sealed class FreeCamera
     {
         get
         {
+            if (_useExplicitOrientation)
+                return Vector3.Normalize(Vector3.Transform(-Vector3.UnitZ, _orientation));
+
             if (IsOrbiting)
                 return Vector3.Normalize(_orbitTarget - Position);
 
@@ -75,8 +80,13 @@ public sealed class FreeCamera
         }
     }
 
-    /// <summary>Верх камеры, спроецированный в плоскость экрана.</summary>
-    public Vector3 Up => GetViewUp(Forward);
+    /// <summary>Полная ориентация камеры; в игровом полёте задаёт независимый локальный горизонт.</summary>
+    public Quaternion Orientation => _orientation;
+
+    /// <summary>Верх камеры: собственная локальная нормаль в режиме полёта или заданный up в редакторе.</summary>
+    public Vector3 Up => _useExplicitOrientation
+        ? Vector3.Normalize(Vector3.Transform(Vector3.UnitY, _orientation))
+        : GetViewUp(Forward);
 
     public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Up));
 
@@ -84,6 +94,21 @@ public sealed class FreeCamera
         Position,
         IsOrbiting ? _orbitTarget : Position + Forward,
         Up);
+
+    /// <summary>
+    /// Задаёт полную ориентацию камеры. В отличие от мировых yaw/pitch, quaternion не имеет
+    /// полюсного ограничения: обзор может проходить через вертикаль и продолжать полный оборот.
+    /// </summary>
+    public void SetOrientation(Quaternion orientation)
+    {
+        float lengthSquared = orientation.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-10f)
+            return;
+
+        _orientation = Quaternion.Normalize(orientation);
+        _useExplicitOrientation = true;
+        RefreshOrbitPosition();
+    }
 
     /// <summary>Мгновенно задаёт опорный верх камеры, например при входе в полёт.</summary>
     public void SetViewUpDirection(Vector3 worldUp)
@@ -294,8 +319,41 @@ public sealed class FreeCamera
         if (!float.IsFinite(mouseDeltaX) || !float.IsFinite(mouseDeltaY))
             return;
 
+        if (_useExplicitOrientation)
+        {
+            // Mouse look rotates around the camera's own up/right axes. There is no world-horizon
+            // clamp, so moving through either pole does not stop or invert the camera controls.
+            float yawDelta = Math.Clamp(mouseDeltaX, -2000f, 2000f) * MouseSensitivity;
+            float pitchDelta = -Math.Clamp(mouseDeltaY, -2000f, 2000f) * MouseSensitivity;
+            if (yawDelta != 0f)
+            {
+                Quaternion yaw = Quaternion.CreateFromAxisAngle(Up, yawDelta);
+                _orientation = Quaternion.Normalize(Quaternion.Multiply(yaw, _orientation));
+            }
+
+            if (pitchDelta != 0f)
+            {
+                Quaternion pitch = Quaternion.CreateFromAxisAngle(Right, pitchDelta);
+                _orientation = Quaternion.Normalize(Quaternion.Multiply(pitch, _orientation));
+            }
+
+            RefreshOrbitPosition();
+            return;
+        }
+
         _yaw += mouseDeltaX * MouseSensitivity;
         _pitch = Math.Clamp(_pitch - mouseDeltaY * MouseSensitivity, MinimumPitch, MaximumPitch);
+        RefreshOrbitPosition();
+    }
+
+    /// <summary>Вращает независимый горизонт камеры вокруг направления взгляда.</summary>
+    public void RollAroundForward(float angleRadians)
+    {
+        if (!_useExplicitOrientation || !float.IsFinite(angleRadians) || MathF.Abs(angleRadians) < 1e-8f)
+            return;
+
+        Quaternion roll = Quaternion.CreateFromAxisAngle(Forward, angleRadians);
+        _orientation = Quaternion.Normalize(Quaternion.Multiply(roll, _orientation));
         RefreshOrbitPosition();
     }
 
@@ -368,11 +426,20 @@ public sealed class FreeCamera
         if (!IsOrbiting)
             return;
 
-        float cosPitch = MathF.Cos(_pitch);
-        Vector3 forward = Vector3.Normalize(new Vector3(
-            MathF.Sin(_yaw) * cosPitch,
-            MathF.Sin(_pitch),
-            -MathF.Cos(_yaw) * cosPitch));
+        Vector3 forward;
+        if (_useExplicitOrientation)
+        {
+            forward = Forward;
+        }
+        else
+        {
+            float cosPitch = MathF.Cos(_pitch);
+            forward = Vector3.Normalize(new Vector3(
+                MathF.Sin(_yaw) * cosPitch,
+                MathF.Sin(_pitch),
+                -MathF.Cos(_yaw) * cosPitch));
+        }
+
         Position = _orbitTarget - forward * _orbitDistance;
     }
 
