@@ -39,6 +39,14 @@ public sealed class LocalServerProcess : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true
         };
+        // Не позволяем настройкам родительского процесса включить парольный/публичный серверный режим.
+        info.Environment.Remove("STARFORGE_SERVER_ACCESS_PASSWORD");
+        info.Environment.Remove("STARFORGE_ACME_DOMAIN");
+        info.Environment.Remove("STARFORGE_ACME_EMAIL");
+        info.Environment.Remove("STARFORGE_ACME_STAGING");
+        info.Environment.Remove("STARFORGE_ACME_WEBROOT");
+        info.Environment.Remove("STARFORGE_TLS_CERT_PATH");
+        info.Environment.Remove("STARFORGE_TLS_CERT_PASSWORD");
         info.Environment["STARFORGE_DATA_DIR"] = dataDirectory;
         info.Environment["STARFORGE_BIND_ADDRESS"] = IPAddress.Loopback.ToString();
         info.Environment["STARFORGE_LOCAL_OFFLINE"] = "1";
