@@ -27,7 +27,6 @@ public static class LoginMenuUi
     private static readonly ImInputString AccountName = new(128, ""u8);
     private static readonly ImInputString AccountPassword = new(512, ""u8);
     private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
-    private static readonly ImInputString NewProfileName = new(128, "Новый пилот"u8);
     private static readonly ImInputString LocalServerPassword = new(512, ""u8);
 
     private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
@@ -38,13 +37,10 @@ public static class LoginMenuUi
     private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
     private static readonly byte[] ServerAccessPasswordHint = "Пароль доступа к закрытому серверу\0"u8.ToArray();
-    private static readonly byte[] ProfileNameLabel = "ИМЯ ЛОКАЛЬНОГО ПРОФИЛЯ\0"u8.ToArray();
-    private static readonly byte[] ProfileNameHint = "Например, Основной пилот\0"u8.ToArray();
 
-    private static Guid _selectedProfileId;
     private static int _port = 7777;
     private static bool _registerAccount;
-    private static bool _rememberSession = true;
+
     private static bool _hasRememberedSession;
     private static bool _rememberedSessionStartsLocalServer;
     private static ClientLoginRequest? _activeLoginRequest;
@@ -69,7 +65,7 @@ public static class LoginMenuUi
         if (ImGui.Begin("STARFORGE / AUTHENTICATION"u8))
         {
             ImGui.Text("STARFORGE"u8);
-            ImGui.Text("ЛОКАЛЬНЫЕ ПРОФИЛИ И ПОДКЛЮЧЕНИЕ К СЕРВЕРУ"u8);
+            ImGui.Text("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ"u8);
             ImGui.Separator();
 
             ImGui.Text("СЕРВЕР"u8);
@@ -83,55 +79,13 @@ public static class LoginMenuUi
             DrawInput(AccountNameLabel, AccountNameHint, AccountName);
             DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
             DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
-            ImGui.Checkbox("ЗАПОМНИТЬ СЕССИЮ НА ЭТОМ УСТРОЙСТВЕ"u8, ref _rememberSession);
             ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
-            ImGui.TextWrapped("Пароль аккаунта: от 4 до 128 символов. При включённом сохранении вход будет восстановлен при следующем запуске."u8);
+            ImGui.TextWrapped("Пароль аккаунта: от 4 до 128 символов. Данные входа сохраняются на этом устройстве."u8);
             ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат."u8);
 
+            PlayerProfile selectedProfile = Profiles.GetOrCreatePrimaryProfile();
             ImGui.Separator();
-            ImGui.Text($"ЛОКАЛЬНЫЕ ПРОФИЛИ ({Profiles.GetProfiles().Count})");
-            ImGui.TextWrapped(
-                "Локальный профиль хранит отдельный закрытый ключ устройства. Серверный аккаунт и пароль определяют игровую личность PlayerId."u8);
-
-            PlayerProfile[] profiles = Profiles.GetProfiles().ToArray();
-            if (profiles.Length == 0)
-                ImGui.Text("Профилей пока нет. Создайте первый профиль ниже."u8);
-
-            foreach (PlayerProfile profile in profiles)
             {
-                bool selected = profile.Id == _selectedProfileId;
-                string marker = selected ? "> " : "  ";
-                if (ImGui.Button($"{marker}{profile.Name}##profile-{profile.Id:N}"))
-                {
-                    _selectedProfileId = profile.Id;
-                    LoadRememberedLogin(profile);
-                }
-            }
-
-            PlayerProfile? selectedProfile = profiles.FirstOrDefault(profile => profile.Id == _selectedProfileId);
-            ImGui.Separator();
-            ImGui.Text("СОЗДАНИЕ ПРОФИЛЯ"u8);
-            DrawInput(ProfileNameLabel, ProfileNameHint, NewProfileName);
-            if (!_isConnecting && ImGui.Button("СОЗДАТЬ ПРОФИЛЬ"u8))
-            {
-                try
-                {
-                    PlayerProfile created = Profiles.CreateProfile(NewProfileName.ToString());
-                    _selectedProfileId = created.Id;
-                    NewProfileName.SetValue("Новый пилот".AsSpan());
-                    _status = $"Профиль «{created.Name}» создан. Для него сгенерирован отдельный ключ ECDSA P-256.";
-                }
-                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException)
-                {
-                    _status = $"Не удалось создать профиль: {exception.Message}";
-                }
-            }
-
-            ImGui.Separator();
-            if (selectedProfile is not null)
-            {
-                ImGui.Text($"ВЫБРАН: {selectedProfile.Name}");
-                ImGui.Text($"Локальный ID: {selectedProfile.Id:D}");
 
                 if (_isConnecting)
                 {
@@ -178,20 +132,6 @@ public static class LoginMenuUi
                     }
                 }
 
-                if (!_isConnecting && profiles.Length > 1 && ImGui.Button("УДАЛИТЬ ПРОФИЛЬ"u8))
-                {
-                    try
-                    {
-                        Profiles.DeleteProfile(selectedProfile.Id);
-                        PlayerProfile? next = Profiles.GetProfiles().FirstOrDefault();
-                        _selectedProfileId = next?.Id ?? Guid.Empty;
-                        _status = $"Профиль «{selectedProfile.Name}» удалён с этого устройства.";
-                    }
-                    catch (Exception exception) when (exception is IOException or InvalidOperationException)
-                    {
-                        _status = $"Не удалось удалить профиль: {exception.Message}";
-                    }
-                }
             }
 
             ImGui.Separator();
@@ -225,9 +165,8 @@ public static class LoginMenuUi
             {
                 try
                 {
-                    PlayerProfile? profile = Profiles.GetProfiles().FirstOrDefault(candidate => candidate.Id == _selectedProfileId);
-                    if (profile is null)
-                        throw new InvalidOperationException("Сначала создайте локальный профиль.");
+                    PlayerProfile profile = Profiles.GetOrCreatePrimaryProfile();
+
                     string serverPassword = LocalServerPassword.ToString();
                     if (serverPassword.Length is < 10 or > 128 || serverPassword.Any(char.IsControl))
                         throw new InvalidOperationException("Пароль локального сервера должен содержать 10–128 символов без управляющих символов.");
@@ -355,7 +294,7 @@ public static class LoginMenuUi
             accountPassword,
             _registerAccount,
             serverAccessPassword,
-            _rememberSession);
+            true);
     }
 
     private static void EnsureInitialized()
@@ -364,12 +303,9 @@ public static class LoginMenuUi
             return;
 
         PlayerProfile primary = Profiles.GetOrCreatePrimaryProfile();
-        Guid? lastProfileId = RememberedSessions.GetLastUsedProfileId();
-        PlayerProfile selected = Profiles.GetProfiles()
-            .FirstOrDefault(profile => profile.Id == lastProfileId) ?? primary;
-        _selectedProfileId = selected.Id;
+
         _initialized = true;
-        LoadRememberedLogin(selected);
+        LoadRememberedLogin(primary);
     }
 
     private static void LoadRememberedLogin(PlayerProfile profile)
@@ -378,8 +314,8 @@ public static class LoginMenuUi
         if (saved is null)
         {
             ClearRememberedFields();
-            _rememberSession = true;
-            _status = "Выбран локальный профиль. Сохранённой сессии нет.";
+
+            _status = "Введите данные аккаунта. Сохранённой сессии нет.";
             return;
         }
 
@@ -390,7 +326,7 @@ public static class LoginMenuUi
         ServerAccessPassword.SetValue(saved.ServerAccessPassword.AsSpan());
         LocalServerPassword.SetValue(saved.ServerAccessPassword.AsSpan());
         _registerAccount = false;
-        _rememberSession = true;
+
         _hasRememberedSession = true;
         _rememberedSessionStartsLocalServer = saved.StartLocalServer;
         _status = $"Сессия «{saved.UserName}» восстановлена. Нажмите «Войти в игру».";
