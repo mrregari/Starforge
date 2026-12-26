@@ -106,7 +106,16 @@ public sealed class RememberedLoginStore
 
     public RememberedLogin? Load(Guid profileId)
     {
-        string path = GetPath(profileId);
+        string path;
+        try
+        {
+            path = GetPath(profileId);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+
         if (!File.Exists(path))
             return null;
 

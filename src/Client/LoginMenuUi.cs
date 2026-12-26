@@ -45,8 +45,9 @@ public static class LoginMenuUi
     private static int _port = 7777;
     private static bool _registerAccount;
     private static bool _rememberSession = true;
+    private static bool _hasRememberedSession;
+    private static bool _rememberedSessionStartsLocalServer;
     private static ClientLoginRequest? _activeLoginRequest;
-    private static Guid? _automaticLoginProfileId;
     private static bool _initialized;
     private static bool _isConnecting;
     private static ClientLoginRequest? _pendingLoginRequest;
@@ -103,7 +104,7 @@ public static class LoginMenuUi
                 if (ImGui.Button($"{marker}{profile.Name}##profile-{profile.Id:N}"))
                 {
                     _selectedProfileId = profile.Id;
-                    LoadRememberedLogin(profile, autoConnect: false);
+                    LoadRememberedLogin(profile);
                 }
             }
 
@@ -141,15 +142,39 @@ public static class LoginMenuUi
                     try
                     {
                         ClientLoginRequest request = CreateLoginRequest(selectedProfile);
-                        _pendingLoginRequest = request;
+                        bool restoreLocalServer = _rememberedSessionStartsLocalServer
+                            && string.Equals(request.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                            && request.Port == 7777;
+                        if (restoreLocalServer)
+                            _pendingLocalServerRequest = new LocalServerLaunchRequest(
+                                request, request.ServerAccessPassword);
+                        else
+                            _pendingLoginRequest = request;
                         _isConnecting = true;
                         AccountPassword.SetValue(string.Empty.AsSpan());
                         ServerAccessPassword.SetValue(string.Empty.AsSpan());
-                        _status = $"Подключение к {request.Host}:{request.Port}...";
+                        _status = restoreLocalServer
+                            ? "Восстановление локальной игры..."
+                            : $"Подключение к {request.Host}:{request.Port}...";
                     }
                     catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
                     {
                         _status = $"Не удалось начать вход: {exception.Message}";
+                    }
+                }
+
+                if (!_isConnecting && _hasRememberedSession
+                    && ImGui.Button("УДАЛИТЬ СОХРАНЁННУЮ СЕССИЮ"u8))
+                {
+                    try
+                    {
+                        RememberedSessions.Clear(selectedProfile.Id);
+                        ClearRememberedFields();
+                        _status = "Сохранённая сессия удалена с этого устройства.";
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        _status = $"Не удалось удалить сохранённую сессию: {exception.Message}";
                     }
                 }
 
@@ -258,7 +283,6 @@ public static class LoginMenuUi
     public static void ReportLoginSucceeded(ClientLoginRequest request, bool isLocalServer)
     {
         _isConnecting = false;
-        _automaticLoginProfileId = null;
         _activeLoginRequest = null;
         try
         {
@@ -283,18 +307,24 @@ public static class LoginMenuUi
             exception is IOException or UnauthorizedAccessException or CryptographicException
                 or InvalidDataException or ArgumentException)
         {
+            _hasRememberedSession = false;
             _status = $"Вход выполнен, но не удалось сохранить сессию: {exception.Message}";
+        }
+        if (!request.RememberSession)
+        {
+            _hasRememberedSession = false;
+            _rememberedSessionStartsLocalServer = false;
+        }
+        else
+        {
+            _hasRememberedSession = true;
+            _rememberedSessionStartsLocalServer = isLocalServer;
         }
     }
 
     public static void ReportLoginFailure(string message)
     {
         _isConnecting = false;
-        if (_automaticLoginProfileId is Guid profileId)
-        {
-            RememberedSessions.Clear(profileId);
-            _automaticLoginProfileId = null;
-        }
         _activeLoginRequest = null;
         _status = $"Ошибка входа: {message}";
     }
@@ -342,19 +372,17 @@ public static class LoginMenuUi
         PlayerProfile primary = Profiles.GetOrCreatePrimaryProfile();
         _selectedProfileId = primary.Id;
         _initialized = true;
-        LoadRememberedLogin(primary, autoConnect: true);
+        LoadRememberedLogin(primary);
     }
 
-    private static void LoadRememberedLogin(PlayerProfile profile, bool autoConnect)
+    private static void LoadRememberedLogin(PlayerProfile profile)
     {
         RememberedLogin? saved = RememberedSessions.Load(profile.Id);
         if (saved is null)
         {
-            AccountName.SetValue(string.Empty.AsSpan());
-            AccountPassword.SetValue(string.Empty.AsSpan());
-            ServerAccessPassword.SetValue(string.Empty.AsSpan());
-            LocalServerPassword.SetValue(string.Empty.AsSpan());
+            ClearRememberedFields();
             _rememberSession = true;
+            _status = "Выбран локальный профиль. Сохранённой сессии нет.";
             return;
         }
 
@@ -366,28 +394,19 @@ public static class LoginMenuUi
         LocalServerPassword.SetValue(saved.ServerAccessPassword.AsSpan());
         _registerAccount = false;
         _rememberSession = true;
+        _hasRememberedSession = true;
+        _rememberedSessionStartsLocalServer = saved.StartLocalServer;
+        _status = $"Сессия «{saved.UserName}» восстановлена. Нажмите «Войти в игру».";
+    }
 
-        if (!autoConnect)
-            return;
-
-        var request = new ClientLoginRequest(
-            saved.Host,
-            saved.Port,
-            profile.Id,
-            saved.UserName,
-            saved.AccountPassword,
-            RegisterAccount: false,
-            ServerAccessPassword: saved.ServerAccessPassword,
-            RememberSession: true);
-
-        if (saved.StartLocalServer)
-            _pendingLocalServerRequest = new LocalServerLaunchRequest(request, saved.ServerAccessPassword);
-        else
-            _pendingLoginRequest = request;
-
-        _automaticLoginProfileId = profile.Id;
-        _isConnecting = true;
-        _status = $"Восстановление сессии «{saved.UserName}»...";
+    private static void ClearRememberedFields()
+    {
+        AccountName.SetValue(string.Empty.AsSpan());
+        AccountPassword.SetValue(string.Empty.AsSpan());
+        ServerAccessPassword.SetValue(string.Empty.AsSpan());
+        LocalServerPassword.SetValue(string.Empty.AsSpan());
+        _hasRememberedSession = false;
+        _rememberedSessionStartsLocalServer = false;
     }
 
     private static unsafe void DrawInput(
