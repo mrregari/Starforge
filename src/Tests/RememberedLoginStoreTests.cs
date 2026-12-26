@@ -15,7 +15,8 @@ public sealed class RememberedLoginStoreTests
         try
         {
             var profiles = new PlayerProfileStore(Path.Combine(root, "profiles"), legacyKeyPath);
-            PlayerProfile profile = profiles.CreateProfile("Основной");
+            profiles.CreateProfile("Основной");
+            PlayerProfile profile = profiles.CreateProfile("Дополнительный");
             var store = new RememberedLoginStore(profiles);
             var expected = new RememberedLogin(
                 "game.example.net",
@@ -37,6 +38,7 @@ public sealed class RememberedLoginStoreTests
             var reloadedProfiles = new PlayerProfileStore(Path.Combine(root, "profiles"), legacyKeyPath);
             var reloadedStore = new RememberedLoginStore(reloadedProfiles);
             Assert.Equal(expected, reloadedStore.Load(profile.Id));
+            Assert.Equal(profile.Id, reloadedStore.GetLastUsedProfileId());
         }
         finally
         {
@@ -86,6 +88,7 @@ public sealed class RememberedLoginStoreTests
             store.Clear(profile.Id);
 
             Assert.Null(store.Load(profile.Id));
+            Assert.Null(store.GetLastUsedProfileId());
         }
         finally
         {

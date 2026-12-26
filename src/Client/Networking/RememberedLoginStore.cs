@@ -88,6 +88,7 @@ public sealed class RememberedLoginStore
 
             File.Move(temporaryPath, path, overwrite: true);
             RestrictFile(path);
+            SaveLastUsedProfileId(profileId);
         }
         finally
         {
@@ -171,11 +172,128 @@ public sealed class RememberedLoginStore
                 or ArgumentException)
         {
             TryDelete(path);
+            try
+            {
+                string markerPath = GetLastUsedProfilePath(profileId);
+                if (Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid lastProfileId)
+                    && lastProfileId == profileId)
+                    TryDelete(markerPath);
+            }
+            catch (Exception markerException) when (
+                markerException is IOException or UnauthorizedAccessException)
+            {
+                // The invalid encrypted entry has already been removed.
+            }
             return null;
         }
     }
 
-    public void Clear(Guid profileId) => TryDelete(GetPath(profileId));
+    public void Clear(Guid profileId)
+    {
+        TryDelete(GetPath(profileId));
+        string markerPath = GetLastUsedProfilePath(profileId);
+        try
+        {
+            if (Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid lastProfileId)
+                && lastProfileId == profileId)
+            {
+                TryDelete(markerPath);
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            // Removing the encrypted login remains successful even if the profile marker is unavailable.
+        }
+    }
+
+    /// <summary>Returns the profile used for the last successful remembered login, if it still exists.</summary>
+    public Guid? GetLastUsedProfileId()
+    {
+        IReadOnlyList<PlayerProfile> profiles = _profiles.GetProfiles();
+        if (profiles.Count == 0)
+            return null;
+
+        string? markerPath = null;
+        foreach (PlayerProfile profile in profiles)
+        {
+            try
+            {
+                markerPath = GetLastUsedProfilePath(profile.Id);
+                break;
+            }
+            catch (FileNotFoundException)
+            {
+                // A missing key on one profile must not prevent another profile from restoring.
+            }
+        }
+
+        if (markerPath is null || !File.Exists(markerPath))
+            return null;
+
+        try
+        {
+            if (Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid profileId)
+                && profiles.Any(profile => profile.Id == profileId))
+                return profileId;
+
+            TryDelete(markerPath);
+            return null;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private void SaveLastUsedProfileId(Guid profileId)
+    {
+        string path = GetLastUsedProfilePath(profileId);
+        string directory = Path.GetDirectoryName(path)
+            ?? throw new InvalidOperationException("Не удалось определить каталог профилей.");
+        Directory.CreateDirectory(directory);
+        RestrictDirectory(directory);
+
+        string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        byte[] data = Encoding.ASCII.GetBytes(profileId.ToString("N"));
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough
+            };
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                options.UnixCreateMode = PrivateFileMode;
+
+            using (var stream = new FileStream(temporaryPath, options))
+            {
+                stream.Write(data);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporaryPath, path, overwrite: true);
+            RestrictFile(path);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
+    private string GetLastUsedProfilePath(Guid profileId)
+    {
+        string profileDirectory = Path.GetDirectoryName(_profiles.GetPrivateKeyPath(profileId))
+            ?? throw new InvalidOperationException("Не удалось определить каталог локального профиля.");
+        string profilesDirectory = Directory.GetParent(profileDirectory)?.FullName
+            ?? throw new InvalidOperationException("Не удалось определить корневой каталог профилей.");
+        return Path.Combine(profilesDirectory, "last-session-profile");
+    }
 
     private byte[] DeriveKey(Guid profileId)
     {

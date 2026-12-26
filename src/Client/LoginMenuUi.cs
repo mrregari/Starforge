@@ -364,9 +364,12 @@ public static class LoginMenuUi
             return;
 
         PlayerProfile primary = Profiles.GetOrCreatePrimaryProfile();
-        _selectedProfileId = primary.Id;
+        Guid? lastProfileId = RememberedSessions.GetLastUsedProfileId();
+        PlayerProfile selected = Profiles.GetProfiles()
+            .FirstOrDefault(profile => profile.Id == lastProfileId) ?? primary;
+        _selectedProfileId = selected.Id;
         _initialized = true;
-        LoadRememberedLogin(primary);
+        LoadRememberedLogin(selected);
     }
 
     private static void LoadRememberedLogin(PlayerProfile profile)
