@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   cleanup:
-    name: Remove branches already merged into master
+    name: Remove merged and duplicate branch refs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout default branch
