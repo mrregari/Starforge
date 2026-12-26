@@ -329,7 +329,7 @@ public sealed class TcpGameServer(
         string normalizedName = displayName.Trim()
             .Normalize(NormalizationForm.FormKC)
             .ToUpperInvariant();
-        string identityMaterial = $"Starforge.LocalGuest.PlayerId.v1\\0{saveOwnerId:N}\\0{normalizedName}";
+        string identityMaterial = $"Starforge.LocalGuest.PlayerId.v1\0{saveOwnerId:N}\0{normalizedName}";
         byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(identityMaterial));
         try
         {
