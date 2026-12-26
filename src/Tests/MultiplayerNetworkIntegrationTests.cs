@@ -118,6 +118,42 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task LocalGuestReconnectWithSameNickname_ReusesIdentityAndRestoresAvailability()
+    {
+        Guid saveOwner = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true);
+
+        using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "Porthole Pilot");
+        Guid originalGuestPlayerId = firstGuest.PlayerId;
+
+        InvalidOperationException duplicate = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => TcpGameClient.ConnectLocalGuestAsync(
+                IPAddress.Loopback.ToString(),
+                server.EndPoint.Port,
+                server.Content.Hash,
+                "porthole pilot"));
+        Assert.Contains("уже подключён", duplicate.Message.ToLowerInvariant());
+
+        firstGuest.Dispose();
+        await WaitForPlayerDisconnectAsync(server);
+
+        using TcpGameClient reconnectedGuest = await TcpGameClient.ConnectLocalGuestAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "porthole pilot");
+
+        Assert.Equal(originalGuestPlayerId, reconnectedGuest.PlayerId);
+        Assert.Equal(1, server.ConnectedClientCount);
+    }
+
+    [Fact]
     public async Task LocalGuestLobby_LimitsPlayersToEightIncludingHost()
     {
         Guid saveOwner = Guid.NewGuid();
