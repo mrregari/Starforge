@@ -85,6 +85,7 @@ public sealed class LocalSaveIdentityMigrationTests
         {
             WriteLegacyProfileManifest(profilesDirectory, profileId);
             string registryPath = Path.Combine(saveDirectory, "players", "identity-registry.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(registryPath)!);
             File.WriteAllBytes(registryPath, JsonSerializer.SerializeToUtf8Bytes(new
             {
                 version = 1,
