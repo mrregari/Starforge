@@ -20,18 +20,9 @@ public sealed class LocalServerProcess : IDisposable
     {
         string executableName = OperatingSystem.IsWindows() ? "Server.exe" : "Server";
         string directory = FindServerDirectory(executableName);
-        string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(localData))
-        {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (string.IsNullOrWhiteSpace(home))
-                throw new InvalidOperationException("Не удалось определить каталог данных пользователя.");
-            localData = Path.Combine(home, ".local", "share");
-        }
-
-        string starforgeDirectory = Path.Combine(localData, "Starforge");
+        string starforgeDirectory = Path.Combine(GetLocalDataDirectory(), "Starforge");
         // Сохраняем старое расположение SinglePlayer, чтобы не потерять уже созданные snapshots.
-        string dataDirectory = Path.Combine(starforgeDirectory, "SinglePlayer");
+        string dataDirectory = GetLocalSaveDirectory();
         Directory.CreateDirectory(dataDirectory);
 
         // Постоянный PlayerId — только внутренний владелец локального слота.
@@ -66,6 +57,21 @@ public sealed class LocalServerProcess : IDisposable
         Process process = Process.Start(info)
             ?? throw new InvalidOperationException("Не удалось запустить локальный сервер.");
         return new LocalServerProcess(process);
+    }
+
+    public static string GetLocalSaveDirectory() =>
+        Path.Combine(GetLocalDataDirectory(), "Starforge", "SinglePlayer");
+
+    private static string GetLocalDataDirectory()
+    {
+        string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localData))
+            return localData;
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+            throw new InvalidOperationException("Не удалось определить каталог данных пользователя.");
+        return Path.Combine(home, ".local", "share");
     }
 
     private static string LoadOrCreateLocalPlayerId(string dataDirectory, string legacyProfilesDirectory)
