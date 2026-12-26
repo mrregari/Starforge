@@ -48,10 +48,11 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkProtocol.Version,
             server.Content.Hash,
             PublicKey: string.Empty,
-            UserName: "Local Pilot",
+            UserName: string.Empty,
             Password: string.Empty,
             RegisterAccount: false,
-            LocalOffline: true);
+            LocalOffline: true,
+            DisplayName: "Local Pilot");
         await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 
         using var timeout = new CancellationTokenSource(NetworkTimeout);
