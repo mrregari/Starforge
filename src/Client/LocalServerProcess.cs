@@ -24,10 +24,10 @@ public sealed class LocalServerProcess : IDisposable
         // Сохраняем старое расположение SinglePlayer, чтобы не потерять уже созданные snapshots.
         string dataDirectory = GetLocalSaveDirectory();
         Directory.CreateDirectory(dataDirectory);
+        RestrictLocalSaveDirectory(dataDirectory);
 
         // Постоянный PlayerId — только внутренний владелец локального слота.
-        // При первом запуске переносим прежний ID из сохранённого аккаунта, чтобы
-        // старые корабли и Builder-комната остались связаны с тем же владельцем.
+        // Мигрируем прежний ID только когда на диске действительно есть состояние мира.
         string legacyProfilesDirectory = Path.Combine(starforgeDirectory, "profiles");
         string localPlayerId = LoadOrCreateLocalPlayerId(dataDirectory, legacyProfilesDirectory);
 
@@ -62,6 +62,14 @@ public sealed class LocalServerProcess : IDisposable
     public static string GetLocalSaveDirectory() =>
         Path.Combine(GetLocalDataDirectory(), "Starforge", "SinglePlayer");
 
+    private static void RestrictLocalSaveDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            File.SetUnixFileMode(
+                path,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
     private static string GetLocalDataDirectory()
     {
         string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -87,11 +95,14 @@ public sealed class LocalServerProcess : IDisposable
                 "Файл идентификатора локального сохранения повреждён. Он не будет автоматически заменён, чтобы не потерять привязку сохранённых кораблей.");
         }
 
-        Guid? migratedPlayerId = TryResolveLegacyPlayerId(dataDirectory, legacyProfilesDirectory);
-        if (!migratedPlayerId.HasValue && HasExistingSaveData(dataDirectory))
+        bool hasExistingSaveData = HasExistingSaveData(dataDirectory);
+        Guid? migratedPlayerId = hasExistingSaveData
+            ? TryResolveLegacyPlayerId(dataDirectory, legacyProfilesDirectory)
+            : null;
+        if (hasExistingSaveData && !migratedPlayerId.HasValue)
         {
             throw new InvalidDataException(
-                "В старом локальном сохранении есть данные, но не удалось определить прежнего владельца. Сохранение не изменено. Восстановите резервную копию accounts.json или last-session-profile из старой установки.");
+                "В старом локальном сохранении есть данные, но не удалось определить прежнего владельца. Сохранение не изменено. Восстановите резервную копию account/identity registry и старого профиля из предыдущей установки.");
         }
 
         Guid playerId = migratedPlayerId ?? Guid.NewGuid();
