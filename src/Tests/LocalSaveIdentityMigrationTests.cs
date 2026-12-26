@@ -125,13 +125,11 @@ public sealed class LocalSaveIdentityMigrationTests
 
         WriteLegacyRememberedSession(
             profilesDirectory,
-            "local",
             "local_pilot",
             host: "127.0.0.1",
             startLocalServer: true);
         WriteLegacyRememberedSession(
             profilesDirectory,
-            "remote",
             "remote_pilot",
             host: "game.example.com",
             startLocalServer: false);
@@ -155,7 +153,6 @@ public sealed class LocalSaveIdentityMigrationTests
 
         WriteLegacyRememberedSession(
             profilesDirectory,
-            "remote",
             "pilot_one",
             host: "game.example.com",
             startLocalServer: false);
@@ -220,7 +217,6 @@ public sealed class LocalSaveIdentityMigrationTests
 
     private static void WriteLegacyRememberedSession(
         string profilesDirectory,
-        string profileFolder,
         string userName,
         string host,
         bool startLocalServer)
