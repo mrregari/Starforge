@@ -216,6 +216,72 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task LocalGuestLobby_ConcurrentHandshakesCannotExceedEightPlayers()
+    {
+        Guid saveOwner = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true);
+
+        using TcpGameClient host = await TcpGameClient.ConnectLocalOfflineAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "Concurrent Lobby Host");
+
+        var startGate = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<(TcpGameClient? Client, bool Rejected)>[] attempts = Enumerable
+            .Range(1, 10)
+            .Select(async index =>
+            {
+                await startGate.Task;
+                try
+                {
+                    TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
+                        IPAddress.Loopback.ToString(),
+                        server.EndPoint.Port,
+                        server.Content.Hash,
+                        $"Concurrent Guest {index}");
+                    return (Client: (TcpGameClient?)guest, Rejected: false);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    Assert.Contains("лобби заполнено", exception.Message.ToLowerInvariant());
+                    return (Client: (TcpGameClient?)null, Rejected: true);
+                }
+            })
+            .ToArray();
+
+        // Start all handshakes together: the server must reserve guest slots before
+        // loading Builder/sector state, not after connections become active.
+        startGate.SetResult(true);
+        var results = await Task.WhenAll(attempts);
+        TcpGameClient[] acceptedGuests = results
+            .Where(result => result.Client is not null)
+            .Select(result => result.Client!)
+            .ToArray();
+
+        try
+        {
+            Assert.Equal(7, acceptedGuests.Length);
+            Assert.Equal(3, results.Count(result => result.Rejected));
+
+            using var timeout = new CancellationTokenSource(NetworkTimeout);
+            while (server.ConnectedClientCount != 8 || server.ConnectedIdentityCount != 8)
+                await Task.Delay(20, timeout.Token);
+
+            Assert.Equal(8, server.ConnectedClientCount);
+            Assert.Equal(8, server.ConnectedIdentityCount);
+        }
+        finally
+        {
+            foreach (TcpGameClient guest in acceptedGuests)
+                guest.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task LocalGuestLobby_LimitsPlayersToEightIncludingHost()
     {
         Guid saveOwner = Guid.NewGuid();
