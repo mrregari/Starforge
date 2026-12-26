@@ -7,8 +7,8 @@ The main menu offers a separate **Continue local save** action. It starts the bu
 - No Starforge account, password, device profile or Steam sign-in is required for local play.
 - The local server binds to 127.0.0.1. Its offline handshake is accepted only when the server was explicitly launched in local-offline mode and the TCP peer is loopback.
 - The loopback handshake uses no TLS because it never leaves the local machine. The local-offline flag is rejected by ordinary server instances; it is not an online authentication method.
-- Save data is stored under <LocalApplicationData>/Starforge/Saves/Main. Server-side sector snapshots and the private Builder room continue to use the normal encrypted save stores and autosave paths.
-- local-player-id is a stable internal owner key for this save slot. It keeps existing ships and Builder data attached to the local save across restarts. It is not a login credential, cannot be supplied by a remote client, and must not be used as an online identity.
+- Save data is stored under <LocalApplicationData>/Starforge/SinglePlayer. Server-side sector snapshots and the private Builder room continue to use the normal encrypted save stores and autosave paths.
+- local-player-id is a stable internal owner key for this save slot. It keeps existing ships and Builder data attached to the local save across restarts. It is not a login credential, cannot be supplied by a remote client, and must not be used as an online identity. The first launch migrates the PlayerId from the previous local account registry; when multiple old accounts exist it uses the encrypted last remembered login. If the owner cannot be resolved, startup stops rather than silently orphaning previous ships and Builder data. Legacy profile files are read only for that one-time migration and are not part of the new architecture.
 
 If local-player-id is missing, malformed or unreadable, the save must not silently switch to a new identity. Restore the file from the same save backup to avoid orphaning saved ownership data.
 
@@ -34,4 +34,4 @@ The previous password-account and ECDSA device-key handshake remains in the code
 
 The local offline server is a child process started by the client. It is configured with a stable save-slot owner ID and binds only to 127.0.0.1. The client refuses to use the offline transport for non-loopback addresses, and a normal server refuses LocalOffline handshake messages.
 
-Local saves remain encrypted by the existing sector and Builder save stores. Back up the entire Saves/Main directory, especially its keys, sectors, builders and local-player-id contents. Losing an encryption key or the local owner ID can make parts of the save unrecoverable.
+Local saves remain encrypted by the existing sector and Builder save stores. Back up the entire SinglePlayer directory, especially its keys, sectors, builders and local-player-id contents. Losing an encryption key or the local owner ID can make parts of the save unrecoverable.
