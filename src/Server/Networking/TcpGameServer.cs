@@ -129,6 +129,15 @@ public sealed class TcpGameServer(
 
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(createSandbox);
+        if (_allowLocalOfflineConnections)
+        {
+            if (!IPAddress.IsLoopback(address))
+                throw new InvalidOperationException("Offline-сервер одиночного сохранения обязан слушать loopback.");
+            if (_localOfflinePlayerId == Guid.Empty)
+                throw new InvalidOperationException("Offline-серверу требуется постоянный локальный PlayerId.");
+            if (serverAccessPasswordService is not null)
+                throw new InvalidOperationException("Offline-сервер не должен включать парольный или OPAQUE-вход.");
+        }
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
