@@ -54,7 +54,7 @@ public static class LoginMenuUi
 
             if (_isStarting)
             {
-                ImGui.Text("ЗАГРУЗКА ЛОКАЛЬНОГО СОХРАНЕНИЯ..."u8);
+                ImGui.Text("ПОДКЛЮЧЕНИЕ К ИГРЕ..."u8);
             }
             else if (ImGui.Button("ПРОДОЛЖИТЬ ЛОКАЛЬНОЕ СОХРАНЕНИЕ"u8))
             {
@@ -221,7 +221,7 @@ public static class LoginMenuUi
     public static void ReportLoginFailure(string message)
     {
         _isStarting = false;
-        _status = $"Не удалось запустить локальное сохранение: {message}";
+        _status = $"Не удалось подключиться к игре: {message}";
     }
 
     private static unsafe void DrawInput(byte[] label, byte[] hint, ImInputString value)
