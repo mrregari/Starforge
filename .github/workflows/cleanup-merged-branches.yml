@@ -86,6 +86,37 @@ jobs:
               continue
             fi
 
+            # Two historical ref pairs point to the exact same unmerged commit.
+            # Remove only the redundant alias; the keeper ref retains every commit.
+            duplicate_keeper=""
+            case "${branch}" in
+              "feature/builder-clipboard-mirror-rebased")
+                duplicate_keeper="feature/builder-clipboard-mirror"
+                ;;
+              "refactor/blueprint-import-preparation-service")
+                duplicate_keeper="refactor/blueprint-upload-session"
+                ;;
+            esac
+
+            if [[ -n "${duplicate_keeper}" ]]; then
+              keeper_sha="$(printf '%s\\n' "${branch_rows}" | awk -F '\\t' -v candidate="${duplicate_keeper}" '$1 == candidate { print $2; exit }')"
+              if [[ -n "${keeper_sha}" && "${keeper_sha}" == "${listed_sha}" ]]; then
+                ((candidates+=1))
+                if [[ "${dry_run}" == "true" ]]; then
+                  echo "DRY-RUN would delete duplicate ${branch}; identical tip retained as ${duplicate_keeper} (${listed_sha})"
+                  continue
+                fi
+
+                if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
+                  echo "::error::Could not delete duplicate ${branch}; its tip may have changed or the Actions token lacks contents:write."
+                  exit 1
+                fi
+                echo "DELETED duplicate ${branch}; kept ${duplicate_keeper} (${listed_sha})"
+                ((deleted+=1))
+                continue
+              fi
+            fi
+
             if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
               echo "KEEP ${branch}: tip is not an ancestor of ${default_branch}"
               ((skipped+=1))
