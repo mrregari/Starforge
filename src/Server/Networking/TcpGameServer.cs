@@ -45,7 +45,8 @@ public sealed class TcpGameServer(
     ServerAccessPasswordService? serverAccessPasswordService = null,
     bool allowLocalArenaCollisionToggle = false,
     bool allowLocalOfflineConnections = false,
-    Guid localOfflinePlayerId = default) : IAsyncDisposable
+    Guid localOfflinePlayerId = default,
+    bool allowLegacyAccountAuthentication = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -77,6 +78,7 @@ public sealed class TcpGameServer(
     private readonly bool _allowLocalArenaCollisionToggle = allowLocalArenaCollisionToggle;
     private readonly bool _allowLocalOfflineConnections = allowLocalOfflineConnections;
     private readonly Guid _localOfflinePlayerId = localOfflinePlayerId;
+    private readonly bool _allowLegacyAccountAuthentication = allowLegacyAccountAuthentication;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry _identities = identityRegistry ?? throw new ArgumentNullException(nameof(identityRegistry));
@@ -131,6 +133,8 @@ public sealed class TcpGameServer(
         ArgumentNullException.ThrowIfNull(createSandbox);
         if (_allowLocalOfflineConnections)
         {
+            if (_allowLegacyAccountAuthentication)
+                throw new InvalidOperationException("Локальный offline-сервер не может одновременно принимать legacy account-auth подключения.");
             if (!IPAddress.IsLoopback(address))
                 throw new InvalidOperationException("Offline-сервер одиночного сохранения обязан слушать loopback.");
             if (_localOfflinePlayerId == Guid.Empty)
@@ -510,6 +514,7 @@ public sealed class TcpGameServer(
             if (!protocolMatches || !contentMatches
                 || (localOfflineRequest && !_allowLocalOfflineConnections)
                 || (!localOfflineRequest && _allowLocalOfflineConnections)
+                || (!localOfflineRequest && !_allowLegacyAccountAuthentication)
                 || (!localOfflineRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
                 || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.UserName))))
             {
