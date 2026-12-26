@@ -46,7 +46,8 @@ public sealed class TcpGameServer(
     bool allowLocalArenaCollisionToggle = false,
     bool allowLocalOfflineConnections = false,
     Guid localOfflinePlayerId = default,
-    bool allowLegacyAccountAuthentication = false) : IAsyncDisposable
+    bool allowLegacyAccountAuthentication = false,
+    bool allowLocalGuestConnections = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
     private const float WeaponRange = 100f;
@@ -79,6 +80,7 @@ public sealed class TcpGameServer(
     private readonly bool _allowLocalOfflineConnections = allowLocalOfflineConnections;
     private readonly Guid _localOfflinePlayerId = localOfflinePlayerId;
     private readonly bool _allowLegacyAccountAuthentication = allowLegacyAccountAuthentication;
+    private readonly bool _allowLocalGuestConnections = allowLocalGuestConnections;
     private readonly object _simulationLock = new();
     private readonly GalaxyRegistry _galaxy = galaxyRegistry ?? throw new ArgumentNullException(nameof(galaxyRegistry));
     private readonly PlayerIdentityRegistry? _identities = identityRegistry;
@@ -144,6 +146,8 @@ public sealed class TcpGameServer(
             if (serverAccessPasswordService is not null)
                 throw new InvalidOperationException("Offline-сервер не должен включать парольный или OPAQUE-вход.");
         }
+        if (_allowLocalGuestConnections && !_allowLocalOfflineConnections)
+            throw new InvalidOperationException("Приглашённые игроки могут подключаться только к loopback offline-серверу.");
         if (!_galaxy.Contains(GalaxyRegistry.HomeSectorId))
             throw new InvalidOperationException("GalaxyRegistry должен содержать домашний сектор.");
         _sectorRuntimes = new SectorRuntimeManager(_galaxy, content, snapshotStore);
@@ -513,12 +517,15 @@ public sealed class TcpGameServer(
             bool contentMatches = string.Equals(request?.ContentHash, content.Hash, StringComparison.Ordinal);
 
             bool localOfflineRequest = request?.LocalOffline == true;
+            bool localGuestRequest = request?.LocalGuest == true;
+            bool localSessionRequest = localOfflineRequest || localGuestRequest;
             if (!protocolMatches || !contentMatches
-                || (localOfflineRequest && !_allowLocalOfflineConnections)
-                || (!localOfflineRequest && _allowLocalOfflineConnections)
-                || (!localOfflineRequest && !_allowLegacyAccountAuthentication)
-                || (!localOfflineRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
-                || (localOfflineRequest && (string.IsNullOrWhiteSpace(request?.DisplayName))))
+                || (localOfflineRequest && localGuestRequest)
+                || (localSessionRequest && (!_allowLocalOfflineConnections || !remoteIsLoopback))
+                || (localGuestRequest && !_allowLocalGuestConnections)
+                || (!localSessionRequest && (_allowLocalOfflineConnections || !_allowLegacyAccountAuthentication))
+                || (!localSessionRequest && string.IsNullOrWhiteSpace(request?.PublicKey))
+                || (localSessionRequest && string.IsNullOrWhiteSpace(request?.DisplayName)))
             {
                 string rejection = !protocolMatches
                     ? "Несовместимая версия сетевого протокола."
@@ -536,10 +543,12 @@ public sealed class TcpGameServer(
             string authenticatedUserName = string.Empty;
             try
             {
-                if (localOfflineRequest)
+                if (localSessionRequest)
                 {
                     if (!_allowLocalOfflineConnections || !remoteIsLoopback
                         || request is null
+                        || request.LocalOffline == request.LocalGuest
+                        || (request.LocalGuest && !_allowLocalGuestConnections)
                         || !string.IsNullOrEmpty(request.PublicKey)
                         || !string.IsNullOrEmpty(request.Password)
                         || request.RegisterAccount
@@ -549,7 +558,10 @@ public sealed class TcpGameServer(
                         || request.DisplayName.Any(char.IsControl))
                         throw new CryptographicException("Некорректный запрос локального offline-подключения.");
 
-                    identity = new PlayerIdentity(_localOfflinePlayerId);
+                    // The host keeps the stable save owner; each invited guest receives a
+                    // fresh server-issued identity and cannot claim the host's local PlayerId.
+                    identity = new PlayerIdentity(
+                        request.LocalGuest ? Guid.NewGuid() : _localOfflinePlayerId);
                     authenticatedUserName = request.DisplayName.Trim();
                 }
                 else
