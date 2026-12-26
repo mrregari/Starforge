@@ -83,7 +83,8 @@ public static class LoginMenuUi
             ImGui.Text("ПРИСОЕДИНИТЬСЯ К ДРУГУ ЧЕРЕЗ PORTHOLE"u8);
             ImGui.TextWrapped(
                 "Сначала друг должен расшарить TCP 7777 в Porthole, а вы должны принять его приглашение. " +
-                "Введите локальный порт, который Porthole открыл на этом компьютере (не публичный адрес хоста).");
+                "Введите локальный порт, который Porthole открыл на этом компьютере (не публичный адрес хоста). " +
+                "Обеим сторонам нужна одна редакция Porthole; Steam и Standalone между собой несовместимы.");
             DrawInput(PortholePortLabel, PortholePortHint, PortholePort);
             if (!_isStarting && ImGui.Button("ПОДКЛЮЧИТЬСЯ К ДРУГУ"u8))
             {
