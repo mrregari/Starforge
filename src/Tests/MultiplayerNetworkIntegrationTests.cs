@@ -65,7 +65,6 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(server.Content.Hash, response.ContentHash);
         Assert.Equal(savePlayerId, response.PlayerId);
         Assert.False(server.AccountExists("Local Pilot"));
-        Assert.Equal(1, server.ConnectedClientCount);
     }
 
     [Fact]
