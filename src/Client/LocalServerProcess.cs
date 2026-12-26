@@ -1,5 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using GameShared.Security;
 
 namespace Starforge.Client;
 
@@ -25,11 +29,16 @@ public sealed class LocalServerProcess : IDisposable
             localData = Path.Combine(home, ".local", "share");
         }
 
-        // Каждый слот сохранения хранит свой постоянный локальный PlayerId.
-        // Он нужен только внутренним системам сохранения и никогда не считается онлайн-авторизацией.
-        string dataDirectory = Path.Combine(localData, "Starforge", "Saves", "Main");
+        string starforgeDirectory = Path.Combine(localData, "Starforge");
+        // Сохраняем старое расположение SinglePlayer, чтобы не потерять уже созданные snapshots.
+        string dataDirectory = Path.Combine(starforgeDirectory, "SinglePlayer");
         Directory.CreateDirectory(dataDirectory);
-        string localPlayerId = LoadOrCreateLocalPlayerId(dataDirectory);
+
+        // Постоянный PlayerId — только внутренний владелец локального слота.
+        // При первом запуске переносим прежний ID из сохранённого аккаунта, чтобы
+        // старые корабли и Builder-комната остались связаны с тем же владельцем.
+        string legacyProfilesDirectory = Path.Combine(starforgeDirectory, "profiles");
+        string localPlayerId = LoadOrCreateLocalPlayerId(dataDirectory, legacyProfilesDirectory);
 
         var info = new ProcessStartInfo
         {
@@ -59,7 +68,7 @@ public sealed class LocalServerProcess : IDisposable
         return new LocalServerProcess(process);
     }
 
-    private static string LoadOrCreateLocalPlayerId(string dataDirectory)
+    private static string LoadOrCreateLocalPlayerId(string dataDirectory, string legacyProfilesDirectory)
     {
         string path = Path.Combine(dataDirectory, "local-player-id");
         if (File.Exists(path))
@@ -72,7 +81,159 @@ public sealed class LocalServerProcess : IDisposable
                 "Файл идентификатора локального сохранения повреждён. Он не будет автоматически заменён, чтобы не потерять привязку сохранённых кораблей.");
         }
 
-        Guid created = Guid.NewGuid();
+        Guid? migratedPlayerId = TryResolveLegacyPlayerId(dataDirectory, legacyProfilesDirectory);
+        if (!migratedPlayerId.HasValue && HasExistingSaveData(dataDirectory))
+        {
+            throw new InvalidDataException(
+                "В старом локальном сохранении есть данные, но не удалось определить прежнего владельца. Сохранение не изменено. Восстановите резервную копию accounts.json или last-session-profile из старой установки.");
+        }
+
+        Guid playerId = migratedPlayerId ?? Guid.NewGuid();
+        WriteLocalPlayerId(path, playerId);
+        return playerId.ToString("D");
+    }
+
+    private static Guid? TryResolveLegacyPlayerId(string dataDirectory, string legacyProfilesDirectory)
+    {
+        string accountsPath = Path.Combine(dataDirectory, "players", "accounts.json");
+        if (!File.Exists(accountsPath))
+            return null;
+
+        var info = new FileInfo(accountsPath);
+        if (info.Length is <= 0 or > 32 * 1024 * 1024)
+            throw new InvalidDataException("Старый файл учётных записей имеет недопустимый размер.");
+
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(accountsPath));
+        if (!document.RootElement.TryGetProperty("accounts", out JsonElement accounts)
+            || accounts.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("Старый файл учётных записей имеет неподдерживаемый формат.");
+
+        JsonElement[] entries = accounts.EnumerateArray().ToArray();
+        if (entries.Length == 0)
+            return null;
+
+        JsonElement selected;
+        if (entries.Length == 1)
+        {
+            selected = entries[0];
+        }
+        else
+        {
+            string? lastUserName = TryLoadLegacyRememberedUserName(legacyProfilesDirectory);
+            if (string.IsNullOrWhiteSpace(lastUserName))
+            {
+                throw new InvalidDataException(
+                    $"В старом локальном сохранении найдено несколько аккаунтов ({entries.Length}), но не удалось прочитать последнюю сохранённую сессию. Сохранения оставлены без изменений; восстановите каталог profiles из резервной копии.");
+            }
+
+            JsonElement[] matches = entries
+                .Where(entry => entry.TryGetProperty("userName", out JsonElement value)
+                    && string.Equals(value.GetString(), lastUserName, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (matches.Length != 1)
+                throw new InvalidDataException(
+                    "Последняя сохранённая сессия не совпадает с аккаунтами старого локального мира. Сохранения оставлены без изменений.");
+
+            selected = matches[0];
+        }
+
+        if (!selected.TryGetProperty("playerId", out JsonElement playerIdElement)
+            || !Guid.TryParse(playerIdElement.GetString(), out Guid playerId)
+            || playerId == Guid.Empty)
+            throw new InvalidDataException("В старом локальном аккаунте отсутствует корректный PlayerId.");
+
+        return playerId;
+    }
+
+    private static string? TryLoadLegacyRememberedUserName(string legacyProfilesDirectory)
+    {
+        string markerPath = Path.Combine(legacyProfilesDirectory, "last-session-profile");
+        if (!File.Exists(markerPath))
+            return null;
+
+        if (!Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid profileId)
+            || profileId == Guid.Empty)
+            return null;
+
+        string profileDirectory = Path.Combine(legacyProfilesDirectory, profileId.ToString("N"));
+        string keyPath = Path.Combine(profileDirectory, "player-key.pk8");
+        string rememberedPath = Path.Combine(profileDirectory, "remembered-login.json");
+        if (!File.Exists(keyPath) || !File.Exists(rememberedPath))
+            return null;
+
+        var info = new FileInfo(rememberedPath);
+        if (info.Length is <= 0 or > 16 * 1024)
+            return null;
+
+        byte[] envelopeBytes = File.ReadAllBytes(rememberedPath);
+        byte[]? keyBytes = null;
+        byte[]? privateKey = null;
+        byte[]? context = null;
+        byte[]? plaintext = null;
+        try
+        {
+            LegacyRememberedEnvelope envelope = JsonSerializer.Deserialize<LegacyRememberedEnvelope>(
+                envelopeBytes, JsonOptions) ?? throw new InvalidDataException("Старая сохранённая сессия пуста.");
+
+            if (envelope.Version != 1
+                || envelope.Nonce is null || envelope.Nonce.Length != 12
+                || envelope.Tag is null || envelope.Tag.Length != 16
+                || envelope.Ciphertext is null || envelope.Ciphertext.Length is <= 0 or > 16 * 1024)
+                return null;
+
+            using ECDsa deviceKey = PlayerKeyPairStore.LoadExisting(keyPath);
+            privateKey = deviceKey.ExportPkcs8PrivateKey();
+            context = Encoding.UTF8.GetBytes("Starforge.RememberedLogin.v1\n" + profileId.ToString("D"));
+            keyBytes = HMACSHA256.HashData(privateKey, context);
+            plaintext = new byte[envelope.Ciphertext.Length];
+
+            using (var aes = new AesGcm(keyBytes, 16))
+                aes.Decrypt(envelope.Nonce, envelope.Ciphertext, envelope.Tag, plaintext, context);
+
+            LegacyRememberedLogin? remembered = JsonSerializer.Deserialize<LegacyRememberedLogin>(
+                plaintext, JsonOptions);
+            return string.IsNullOrWhiteSpace(remembered?.UserName)
+                ? null
+                : remembered.UserName.Trim();
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException
+                or CryptographicException or FormatException or ArgumentException)
+        {
+            return null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(envelopeBytes);
+            if (privateKey is not null)
+                CryptographicOperations.ZeroMemory(privateKey);
+            if (context is not null)
+                CryptographicOperations.ZeroMemory(context);
+            if (keyBytes is not null)
+                CryptographicOperations.ZeroMemory(keyBytes);
+            if (plaintext is not null)
+                CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static bool HasExistingSaveData(string dataDirectory)
+    {
+        string[] saveDirectories =
+        [
+            Path.Combine(dataDirectory, "sectors"),
+            Path.Combine(dataDirectory, "builders")
+        ];
+
+        return saveDirectories.Any(directory =>
+            Directory.Exists(directory)
+            && Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Any());
+    }
+
+    private static void WriteLocalPlayerId(string path, Guid playerId)
+    {
+        string directory = Path.GetDirectoryName(path)
+            ?? throw new InvalidOperationException("Не удалось определить каталог локального сохранения.");
+        Directory.CreateDirectory(directory);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -88,7 +249,7 @@ public sealed class LocalServerProcess : IDisposable
             }))
             using (var writer = new StreamWriter(stream))
             {
-                writer.Write(created.ToString("D"));
+                writer.Write(playerId.ToString("D"));
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
             }
@@ -102,7 +263,8 @@ public sealed class LocalServerProcess : IDisposable
                 string winner = File.ReadAllText(path).Trim();
                 if (!Guid.TryParseExact(winner, "D", out Guid winnerId) || winnerId == Guid.Empty)
                     throw new InvalidDataException("Файл идентификатора локального сохранения повреждён.");
-                return winnerId.ToString("D");
+                if (winnerId != playerId)
+                    throw new InvalidOperationException("Параллельный запуск создал другой PlayerId локального сохранения.");
             }
         }
         finally
@@ -110,9 +272,26 @@ public sealed class LocalServerProcess : IDisposable
             if (File.Exists(temporary))
                 File.Delete(temporary);
         }
-
-        return created.ToString("D");
     }
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 8
+    };
+
+    private sealed record LegacyRememberedLogin(
+        string Host,
+        int Port,
+        string UserName,
+        string AccountPassword,
+        string ServerAccessPassword,
+        bool StartLocalServer);
+
+    private sealed record LegacyRememberedEnvelope(
+        int Version,
+        byte[] Nonce,
+        byte[] Ciphertext,
+        byte[] Tag);
 
     private static string FindServerDirectory(string executableName)
     {
