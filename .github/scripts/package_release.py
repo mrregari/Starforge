@@ -11,16 +11,19 @@ from zipfile import ZIP_DEFLATED, ZipFile
 def build_readme(kind: str, rid: str, include_server_guide: bool = False) -> str:
     if kind == "Game":
         launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
-        return f"""Starforge {("Game" if kind == "Game" else "Client")} ({rid})
+        return f"""Starforge Game ({rid})
 
 Запуск:
 1. Распакуйте весь архив в отдельную папку.
 2. {launch}
+3. Введите ник пилота (2–24 символа) и нажмите «ПРОДОЛЖИТЬ ЛОКАЛЬНОЕ СОХРАНЕНИЕ».
 
-Клиент собран как self-contained приложение: устанавливать .NET Runtime не требуется.
+Клиент и локальный сервер собраны как self-contained приложения: устанавливать .NET Runtime не требуется.
 Для запуска необходимы актуальный драйвер видеокарты и поддержка Vulkan.
-Для одиночной игры нажмите «ОДИНОЧНАЯ ИГРА» в меню клиента: сервер находится в папке Server.
-Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
+Локальная игра не требует аккаунта, пароля или подключения к Steam. Сохранение хранится на этом устройстве.
+Сервер находится в папке Server и запускается клиентом автоматически. Не перемещайте эту папку отдельно.
+Удалённые серверы пока отключены. Сетевая авторизация будет доступна только после интеграции Steamworks.
+Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом и папкой Server.
 """
     launch = "Запустите Server.exe." if rid.startswith("win-") else "Запустите ./Server."
     guide_note = (
@@ -28,30 +31,22 @@ def build_readme(kind: str, rid: str, include_server_guide: bool = False) -> str
         if include_server_guide
         else "Инструкция по развёртыванию: https://github.com/mrregari/Starforge/blob/master/docs/DEDICATED_SERVER.md"
     )
-    return f"""Starforge Dedicated Server ({rid})
+    return f"""Starforge Server ({rid})
 
-Запуск:
-1. Распакуйте весь архив в отдельную папку.
-2. {launch}
-3. Сервер слушает TCP-порт 7777. Разрешите входящие подключения к нему в firewall.
+Назначение:
+Этот исполняемый файл входит в Game-пакет и запускается клиентом как локальный сервер одиночного сохранения.
+Прямой запуск без локального режима завершится с сообщением о том, что удалённый режим пока отключён.
+Не открывайте TCP-порт 7777 в интернет и не задавайте парольные переменные окружения.
 
+Локальная игра:
+- Запустите Game-пакет через Client.
+- Выберите ник и продолжите локальное сохранение.
+- Клиент автоматически запустит этот сервер на loopback (127.0.0.1).
+- Вход, аккаунт, пароль и Steam для локальной игры не требуются.
+
+Удалённая игра будет доступна только после интеграции Steamworks ticket validation. Ник является только отображаемым именем и не заменяет Steam-аутентификацию.
 Сервер собран как self-contained приложение: устанавливать .NET Runtime не требуется.
-Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом.
-
-Полезные переменные окружения:
-- STARFORGE_DATA_DIR — каталог сохранений, ключей и данных сервера.
-- STARFORGE_SERVER_ACCESS_PASSWORD — включает закрытый доступ по паролю.
-- STARFORGE_ACME_DOMAIN и STARFORGE_ACME_EMAIL — включают получение публичного TLS-сертификата.
-- STARFORGE_ACME_STAGING=true — тестовый Let's Encrypt staging; такие сертификаты не доверяются обычными клиентами.
-- STARFORGE_ACME_WEBROOT — webroot существующего HTTP-сервера для ACME HTTP-01.
-- STARFORGE_DEVELOPER_PLAYER_IDS — список PlayerId для developer-команд.
-
-Без STARFORGE_SERVER_ACCESS_PASSWORD клиентам потребуется доверенный TLS-сертификат (CA).
-Для публичного сервера настройте публичный DNS и доступность TCP/80 для ACME HTTP-01.
-{guide_note}
-Дополнительные детали TLS: https://github.com/mrregari/Starforge/blob/master/docs/ACME_TLS.md
-Не публикуйте сервер в интернете без предварительной настройки TLS и доступа.
-Останавливайте сервер через Ctrl+C, чтобы корректно сохранить состояние.
+Каталоги Data и Mods должны находиться в корне Game-пакета, рядом с папкой Server.
 """
 
 
