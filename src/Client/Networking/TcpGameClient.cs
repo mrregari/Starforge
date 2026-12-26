@@ -296,24 +296,45 @@ public sealed class TcpGameClient : IDisposable
     }
 
     /// <summary>
-    /// Подключение только к loopback-серверу одиночного сохранения.
-    /// Намеренно не выполняет TLS, Steam или парольную авторизацию: этот режим
-    /// безопасен только потому, что сервер принимает его исключительно на loopback.
+    /// Подключение к loopback-серверу одиночного сохранения или кооперативного лобби.
+    /// Удалённый адрес здесь не принимается: Porthole должен предоставить локальный
+    /// endpoint на компьютере гостя, а доступ к порту контролирует владелец лобби.
     /// </summary>
-    public static async Task<TcpGameClient> ConnectLocalOfflineAsync(
+    public static Task<TcpGameClient> ConnectLocalOfflineAsync(
         string host,
         int port,
         string contentHash,
-        string playerName)
+        string playerName) =>
+        ConnectLocalModeAsync(host, port, contentHash, playerName, lobbyGuest: false);
+
+    /// <summary>
+    /// Подключение гостя к локальному endpoint, открытому владельцем через Porthole.
+    /// Это не Steam-аутентификация Starforge: допуск к порту подтверждает Porthole.
+    /// </summary>
+    public static Task<TcpGameClient> ConnectLocalLobbyGuestAsync(
+        string host,
+        int port,
+        string contentHash,
+        string playerName) =>
+        ConnectLocalModeAsync(host, port, contentHash, playerName, lobbyGuest: true);
+
+    private static async Task<TcpGameClient> ConnectLocalModeAsync(
+        string host,
+        int port,
+        string contentHash,
+        string playerName,
+        bool lobbyGuest)
     {
         if (!IPAddress.TryParse(host, out IPAddress? address) || !IPAddress.IsLoopback(address))
-            throw new ArgumentException("Локальный offline-режим разрешён только для loopback IP-адреса.", nameof(host));
+            throw new ArgumentException(
+                "Локальное подключение разрешено только к loopback IP-адресу. Для друзей используй локальный адрес Porthole.",
+                nameof(host));
         if (port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(port));
         if (string.IsNullOrWhiteSpace(playerName)
             || playerName.Trim().Length is < 2 or > 24
             || playerName.Any(char.IsControl))
-            throw new ArgumentException("Имя локального пилота должно содержать 2–24 символа.", nameof(playerName));
+            throw new ArgumentException("Имя пилота должно содержать 2–24 символа.", nameof(playerName));
 
         var client = new TcpClient { NoDelay = true };
         BoundedLineReader? reader = null;
@@ -337,25 +358,27 @@ public sealed class TcpGameClient : IDisposable
                 UserName: string.Empty,
                 Password: string.Empty,
                 RegisterAccount: false,
-                LocalOffline: true,
-                DisplayName: playerName.Trim());
+                LocalOffline: !lobbyGuest,
+                DisplayName: playerName.Trim(),
+                LocalLobbyGuest: lobbyGuest);
             await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 
             string? line = await reader.ReadLineAsync(131_072, timeout.Token);
             if (string.IsNullOrWhiteSpace(line))
-                throw new IOException("Локальный сервер закрыл соединение до ответа handshake.");
+                throw new IOException("Сервер закрыл соединение до ответа локального handshake.");
 
             ServerHandshakeResponse response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
-                ?? throw new IOException("Локальный сервер прислал некорректный ответ handshake.");
+                ?? throw new IOException("Сервер прислал некорректный ответ локального handshake.");
             if (!response.Accepted)
-                throw new InvalidOperationException($"Локальный сервер отклонил подключение: {response.Message}");
+                throw new InvalidOperationException($"Сервер отклонил подключение: {response.Message}");
             if (response.ProtocolVersion != NetworkProtocol.Version
                 || !string.Equals(response.ContentHash, contentHash, StringComparison.Ordinal))
-                throw new InvalidOperationException("Версия протокола или игровой контент локального сервера не совпадает.");
+                throw new InvalidOperationException("Версия протокола или игровой контент сервера не совпадает.");
             if (response.PlayerId == Guid.Empty)
-                throw new IOException("Локальный сервер не назначил внутренний идентификатор сохранения.");
+                throw new IOException("Сервер не назначил внутренний идентификатор пилота.");
 
-            Console.WriteLine($"Загружено локальное сохранение: {host}:{port}, пилот={playerName.Trim()}.");
+            Console.WriteLine(
+                $"{(lobbyGuest ? "Подключён гостевой пилот" : "Загружено локальное сохранение")}: {host}:{port}, пилот={playerName.Trim()}.");
             return new TcpGameClient(client, stream, reader, writer, response.PlayerId);
         }
         catch
