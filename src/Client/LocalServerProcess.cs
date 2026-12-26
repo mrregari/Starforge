@@ -109,46 +109,56 @@ public sealed class LocalServerProcess : IDisposable
         if (info.Length is <= 0 or > 32 * 1024 * 1024)
             throw new InvalidDataException("Старый файл учётных записей имеет недопустимый размер.");
 
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(accountsPath));
-        if (!document.RootElement.TryGetProperty("accounts", out JsonElement accounts)
-            || accounts.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("Старый файл учётных записей имеет неподдерживаемый формат.");
-
-        JsonElement[] entries = accounts.EnumerateArray().ToArray();
-        if (entries.Length == 0)
-            return null;
-
-        JsonElement selected;
-        if (entries.Length == 1)
+        byte[] accountBytes = File.ReadAllBytes(accountsPath);
+        try
         {
-            selected = entries[0];
-        }
-        else
-        {
-            string? lastUserName = TryLoadLegacyRememberedUserName(legacyProfilesDirectory);
-            if (string.IsNullOrWhiteSpace(lastUserName))
+            using JsonDocument document = JsonDocument.Parse(accountBytes);
+            if (!document.RootElement.TryGetProperty("accounts", out JsonElement accounts)
+                || accounts.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Старый файл учётных записей имеет неподдерживаемый формат.");
+
+            JsonElement[] entries = accounts.EnumerateArray().ToArray();
+            if (entries.Length == 0)
+                return null;
+
+            JsonElement selected;
+            if (entries.Length == 1)
             {
-                throw new InvalidDataException(
-                    $"В старом локальном сохранении найдено несколько аккаунтов ({entries.Length}), но не удалось прочитать последнюю сохранённую сессию. Сохранения оставлены без изменений; восстановите каталог profiles из резервной копии.");
+                selected = entries[0];
+            }
+            else
+            {
+                string? lastUserName = TryLoadLegacyRememberedUserName(legacyProfilesDirectory);
+                if (string.IsNullOrWhiteSpace(lastUserName))
+                {
+                    throw new InvalidDataException(
+                        $"В старом локальном сохранении найдено несколько аккаунтов ({entries.Length}), но не удалось прочитать последнюю сохранённую сессию. Сохранения оставлены без изменений; восстановите каталог profiles из резервной копии.");
+                }
+
+                JsonElement[] matches = entries
+                    .Where(entry => entry.ValueKind == JsonValueKind.Object
+                        && entry.TryGetProperty("userName", out JsonElement value)
+                        && string.Equals(value.GetString(), lastUserName, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (matches.Length != 1)
+                    throw new InvalidDataException(
+                        "Последняя сохранённая сессия не совпадает с аккаунтами старого локального мира. Сохранения оставлены без изменений.");
+
+                selected = matches[0];
             }
 
-            JsonElement[] matches = entries
-                .Where(entry => entry.TryGetProperty("userName", out JsonElement value)
-                    && string.Equals(value.GetString(), lastUserName, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (matches.Length != 1)
-                throw new InvalidDataException(
-                    "Последняя сохранённая сессия не совпадает с аккаунтами старого локального мира. Сохранения оставлены без изменений.");
+            if (selected.ValueKind != JsonValueKind.Object
+                || !selected.TryGetProperty("playerId", out JsonElement playerIdElement)
+                || !Guid.TryParse(playerIdElement.GetString(), out Guid playerId)
+                || playerId == Guid.Empty)
+                throw new InvalidDataException("В старом локальном аккаунте отсутствует корректный PlayerId.");
 
-            selected = matches[0];
+            return playerId;
         }
-
-        if (!selected.TryGetProperty("playerId", out JsonElement playerIdElement)
-            || !Guid.TryParse(playerIdElement.GetString(), out Guid playerId)
-            || playerId == Guid.Empty)
-            throw new InvalidDataException("В старом локальном аккаунте отсутствует корректный PlayerId.");
-
-        return playerId;
+        finally
+        {
+            CryptographicOperations.ZeroMemory(accountBytes);
+        }
     }
 
     private static string? TryLoadLegacyRememberedUserName(string legacyProfilesDirectory)
@@ -176,9 +186,10 @@ public sealed class LocalServerProcess : IDisposable
         byte[]? privateKey = null;
         byte[]? context = null;
         byte[]? plaintext = null;
+        LegacyRememberedEnvelope? envelope = null;
         try
         {
-            LegacyRememberedEnvelope envelope = JsonSerializer.Deserialize<LegacyRememberedEnvelope>(
+            envelope = JsonSerializer.Deserialize<LegacyRememberedEnvelope>(
                 envelopeBytes, JsonOptions) ?? throw new InvalidDataException("Старая сохранённая сессия пуста.");
 
             if (envelope.Version != 1
@@ -196,15 +207,19 @@ public sealed class LocalServerProcess : IDisposable
             using (var aes = new AesGcm(keyBytes, 16))
                 aes.Decrypt(envelope.Nonce, envelope.Ciphertext, envelope.Tag, plaintext, context);
 
-            LegacyRememberedLogin? remembered = JsonSerializer.Deserialize<LegacyRememberedLogin>(
-                plaintext, JsonOptions);
-            return string.IsNullOrWhiteSpace(remembered?.UserName)
-                ? null
-                : remembered.UserName.Trim();
+            using JsonDocument rememberedDocument = JsonDocument.Parse(plaintext);
+            if (!rememberedDocument.RootElement.TryGetProperty("userName", out JsonElement userNameElement)
+                || userNameElement.ValueKind != JsonValueKind.String)
+                return null;
+
+            string? userName = userNameElement.GetString()?.Trim();
+            return userName is { Length: >= 3 and <= 24 } && !userName.Any(char.IsControl)
+                ? userName
+                : null;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or JsonException
-                or CryptographicException or FormatException or ArgumentException)
+                or CryptographicException or FormatException or ArgumentException or InvalidDataException)
         {
             return null;
         }
@@ -219,6 +234,12 @@ public sealed class LocalServerProcess : IDisposable
                 CryptographicOperations.ZeroMemory(keyBytes);
             if (plaintext is not null)
                 CryptographicOperations.ZeroMemory(plaintext);
+            if (envelope?.Nonce is not null)
+                CryptographicOperations.ZeroMemory(envelope.Nonce);
+            if (envelope?.Ciphertext is not null)
+                CryptographicOperations.ZeroMemory(envelope.Ciphertext);
+            if (envelope?.Tag is not null)
+                CryptographicOperations.ZeroMemory(envelope.Tag);
         }
     }
 
@@ -284,14 +305,6 @@ public sealed class LocalServerProcess : IDisposable
     {
         MaxDepth = 8
     };
-
-    private sealed record LegacyRememberedLogin(
-        string Host,
-        int Port,
-        string UserName,
-        string AccountPassword,
-        string ServerAccessPassword,
-        bool StartLocalServer);
 
     private sealed record LegacyRememberedEnvelope(
         int Version,
