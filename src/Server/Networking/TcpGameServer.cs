@@ -482,7 +482,7 @@ public sealed class TcpGameServer(
                     _serverAccessPasswordSlots.Release();
                 }
             }
-            else
+            else if (!_allowLocalOfflineConnections)
             {
                 // With no shared access password the server is public: clients must
                 // validate a normal CA-trusted TLS certificate and hostname.
@@ -619,8 +619,6 @@ public sealed class TcpGameServer(
                     }
     
                     authenticatedUserName = account!.UserName;
-                }
-    
                 }
             }
             catch (Exception exception) when (
