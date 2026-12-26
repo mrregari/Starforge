@@ -48,13 +48,9 @@ else
     Console.WriteLine("TLS локального сервера включён. Для закрытого доступа задайте STARFORGE_SERVER_ACCESS_PASSWORD.");
 }
 
-string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
-    ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
-var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
-string accountRegistryPath = Path.Combine(dataDirectory, "players", "accounts.json");
-var accountRegistry = new PlayerAccountRegistry(accountRegistryPath);
-Console.WriteLine($"Реестр ключей устройств: {identityRegistryPath}");
-Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
+// Online identity registries are intentionally not loaded by the production server.
+// The upcoming Steam integration will own the online identity mapping; local offline saves
+// use their save-slot PlayerId and do not require account or device-key registries.
 
 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD")))
 {
@@ -148,9 +144,9 @@ var networkServer = new TcpGameServer(
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
-    identityRegistry,
-    accountRegistry,
-    snapshotStore,
+    identityRegistry: null,
+    accountRegistry: null,
+    snapshotStore: snapshotStore,
     tlsCertificateProvider.CurrentCertificate,
     builderRoomStore,
     tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
