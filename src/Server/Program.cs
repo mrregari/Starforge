@@ -13,6 +13,8 @@ using Starforge.Server.Debugging;
 
 bool localOfflineMode = string.Equals(
     Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
+bool localGuestConnectionsEnabled = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_GUESTS"), "1", StringComparison.Ordinal);
 if (!localOfflineMode)
 {
     throw new InvalidOperationException(
@@ -107,6 +109,10 @@ finally
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
 Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
+Console.WriteLine(
+    localGuestConnectionsEnabled
+        ? "Приём приглашённых игроков включён: делитесь только TCP-портом 7777 через Porthole."
+        : "Приём приглашённых игроков выключен.");
 
 var networkServer = new TcpGameServer(
     bindAddress,
@@ -122,7 +128,8 @@ var networkServer = new TcpGameServer(
     allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
         && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
     allowLocalOfflineConnections: localOfflineMode,
-    localOfflinePlayerId: localOfflinePlayerId);
+    localOfflinePlayerId: localOfflinePlayerId,
+    allowLocalGuestConnections: localGuestConnectionsEnabled);
 networkServer.Start();
 
 var loop = new FixedStepLoop();
