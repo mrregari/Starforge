@@ -368,6 +368,79 @@ public sealed class TcpGameClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Подключение гостя к локальному TCP-туннелю (например, Porthole).
+    /// Клиент подключается только к loopback-порту, который туннель открыл на этом устройстве.
+    /// Сервер отдельно должен быть запущен хостом с разрешением приглашённых игроков.
+    /// </summary>
+    public static async Task<TcpGameClient> ConnectLocalGuestAsync(
+        string host,
+        int port,
+        string contentHash,
+        string playerName)
+    {
+        if (!IPAddress.TryParse(host, out IPAddress? address) || !IPAddress.IsLoopback(address))
+            throw new ArgumentException("Porthole должен предоставить локальный loopback-адрес.", nameof(host));
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+        if (string.IsNullOrWhiteSpace(playerName)
+            || playerName.Trim().Length is < 2 or > 24
+            || playerName.Any(char.IsControl))
+            throw new ArgumentException("Имя приглашённого пилота должно содержать 2–24 символа.", nameof(playerName));
+
+        var client = new TcpClient { NoDelay = true };
+        BoundedLineReader? reader = null;
+        StreamWriter? writer = null;
+        NetworkStream? stream = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(address, port, timeout.Token);
+            stream = client.GetStream();
+            reader = new BoundedLineReader(stream);
+            writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+            {
+                AutoFlush = true
+            };
+
+            var request = new ClientHandshake(
+                NetworkProtocol.Version,
+                contentHash,
+                PublicKey: string.Empty,
+                UserName: string.Empty,
+                Password: string.Empty,
+                RegisterAccount: false,
+                DisplayName: playerName.Trim(),
+                LocalGuest: true);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+            string? line = await reader.ReadLineAsync(131_072, timeout.Token);
+            if (string.IsNullOrWhiteSpace(line))
+                throw new IOException("Сервер закрыл Porthole-подключение до ответа handshake.");
+
+            ServerHandshakeResponse response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line, JsonOptions)
+                ?? throw new IOException("Удалённый локальный сервер прислал некорректный ответ handshake.");
+            if (!response.Accepted)
+                throw new InvalidOperationException($"Хост отклонил приглашение: {response.Message}");
+            if (response.ProtocolVersion != NetworkProtocol.Version
+                || !string.Equals(response.ContentHash, contentHash, StringComparison.Ordinal))
+                throw new InvalidOperationException("Версия протокола или игровой контент хоста не совпадает.");
+            if (response.PlayerId == Guid.Empty)
+                throw new IOException("Хост не назначил временный идентификатор гостя.");
+
+            Console.WriteLine($"Подключено к приглашённой игре через локальный туннель {host}:{port}, пилот={playerName.Trim()}.");
+            return new TcpGameClient(client, stream, reader, writer, response.PlayerId);
+        }
+        catch
+        {
+            writer?.Dispose();
+            reader?.Dispose();
+            stream?.Dispose();
+            client.Dispose();
+            throw;
+        }
+    }
+
     public bool SendPlace(Vector3 origin, Vector3 direction, ushort blockId) =>
         TrySend(NetworkMessageTypes.PlaceBlock, origin, direction, blockId);
 
