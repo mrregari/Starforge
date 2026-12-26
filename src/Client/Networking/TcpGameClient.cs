@@ -334,10 +334,11 @@ public sealed class TcpGameClient : IDisposable
                 NetworkProtocol.Version,
                 contentHash,
                 PublicKey: string.Empty,
-                UserName: playerName.Trim(),
+                UserName: string.Empty,
                 Password: string.Empty,
                 RegisterAccount: false,
-                LocalOffline: true);
+                LocalOffline: true,
+                DisplayName: playerName.Trim());
             await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
 
             string? line = await reader.ReadLineAsync(131_072, timeout.Token);
