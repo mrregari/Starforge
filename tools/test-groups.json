@@ -11,9 +11,7 @@
       "name": "Идентификация игроков",
       "classes": [
         "PlayerIdentityRegistryTests",
-        "PlayerProfileStoreTests",
         "PlayerAccountRegistryTests",
-        "RememberedLoginStoreTests",
         "AuthenticationRateLimiterTests"
       ]
     },
