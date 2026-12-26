@@ -131,6 +131,10 @@ var networkServer = new TcpGameServer(
     localOfflinePlayerId: localOfflinePlayerId,
     allowLocalGuestConnections: localGuestConnectionsEnabled);
 networkServer.Start();
+Console.WriteLine(
+    localGuestConnectionsEnabled
+        ? "Приём приглашённых игроков включён: делитесь только TCP-портом 7777 через Porthole."
+        : "Приём приглашённых игроков выключен.");
 
 var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
