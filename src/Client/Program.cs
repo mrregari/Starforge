@@ -188,6 +188,7 @@ static unsafe void Run(string[] args)
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? localGameTask = null;
     string? localPlayerName = null;
+    bool isLocalServerConnection = false;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -860,7 +861,8 @@ static unsafe void Run(string[] args)
         {
             try
             {
-                LocalServerProcess serverProcess = localServerProcess.Start();
+                isLocalServerConnection = true;
+                LocalServerProcess serverProcess = localServerProcess.Start(localRequest.AllowInvitedPlayers);
                 localPlayerName = localRequest.PlayerName;
                 localGameTask = Task.Run(() =>
                 {
@@ -894,28 +896,56 @@ static unsafe void Run(string[] args)
             }
         }
 
+        if (isLoginMenu
+            && localGameTask is null
+            && LoginMenuUi.TryTakeLocalGuestConnectRequest(out LocalGuestConnectRequest? guestRequest)
+            && guestRequest is not null)
+        {
+            try
+            {
+                isLocalServerConnection = false;
+                localPlayerName = guestRequest.PlayerName;
+                localGameTask = Task.Run(() =>
+                    TcpGameClient.ConnectLocalGuestAsync(
+                        "127.0.0.1",
+                        guestRequest.Port,
+                        content.Hash,
+                        guestRequest.PlayerName).GetAwaiter().GetResult());
+            }
+            catch (Exception exception)
+            {
+                LoginMenuUi.ReportLoginFailure(exception.Message);
+            }
+        }
+
         if (localGameTask is { IsCompleted: true })
         {
             try
             {
                 networkClient = localGameTask.GetAwaiter().GetResult();
                 activeConnection.Set(networkClient);
-                scene.AttachNetworkClient(networkClient, isLocalServer: true);
+                scene.AttachNetworkClient(networkClient, isLocalServer: isLocalServerConnection);
                 isLoginMenu = false;
-                LoginMenuUi.ReportLocalGameStarted(
-                    localPlayerName ?? throw new InvalidOperationException("Имя локального пилота потеряно."));
-                Console.WriteLine($"Локальное сохранение загружено. Пилот: {localPlayerName}.");
+                string connectedPlayerName = localPlayerName
+                    ?? throw new InvalidOperationException("Имя подключённого пилота потеряно.");
+                if (isLocalServerConnection)
+                    LoginMenuUi.ReportLocalGameStarted(connectedPlayerName);
+                else
+                    LoginMenuUi.ReportGuestGameStarted(connectedPlayerName);
+                Console.WriteLine($"Подключение завершено. Пилот: {connectedPlayerName}.");
             }
             catch (Exception exception)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
-                Console.Error.WriteLine($"Ошибка запуска локального сохранения: {exception.Message}");
-                localServerProcess.Stop();
+                Console.Error.WriteLine($"Ошибка подключения: {exception.Message}");
+                if (isLocalServerConnection)
+                    localServerProcess.Stop();
             }
             finally
             {
                 localGameTask = null;
                 localPlayerName = null;
+                isLocalServerConnection = false;
             }
         }
 
