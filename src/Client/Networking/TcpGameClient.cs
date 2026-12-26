@@ -448,8 +448,12 @@ public sealed class TcpGameClient : IDisposable
         TrySend(NetworkMessageTypes.RemoveBlock, origin, direction, 0);
 
     /// <summary>Отправляет серверу атомарное изменение нескольких ячеек.</summary>
-    public bool SendBatchEdits(IReadOnlyList<BlockEdit> edits)
+    public bool SendBatchEdits(IReadOnlyList<BlockEdit> edits) =>
+        SendBatchEdits(edits, out _);
+
+    public bool SendBatchEdits(IReadOnlyList<BlockEdit> edits, out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested
             || edits is null
             || edits.Count == 0
@@ -460,11 +464,16 @@ public sealed class TcpGameClient : IDisposable
         if (edits.Any(edit => (edit.BlockId == 0) != remove))
             return false;
 
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
         var message = new ClientBlockBatchCommand(
             NetworkMessageTypes.BatchEditBlocks,
-            Interlocked.Increment(ref _nextRequestId),
+            candidateRequestId,
             edits.ToArray());
-        return message.IsValid && _outgoing.Writer.TryWrite(message);
+        if (!message.IsValid || !_outgoing.Writer.TryWrite(message))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
     }
 
     /// <summary>Отправляет серверу атомарную замену типа смешанной группы блоков.</summary>
@@ -706,34 +715,55 @@ public sealed class TcpGameClient : IDisposable
     }
 
     /// <summary>Отправляет атомарное удаление выделенных свободных spatial-блоков.</summary>
-    public bool SendRemoveSpatialBlocks(IReadOnlyList<long> instanceIds)
+    public bool SendRemoveSpatialBlocks(IReadOnlyList<long> instanceIds) =>
+        SendRemoveSpatialBlocks(instanceIds, out _);
+
+    public bool SendRemoveSpatialBlocks(IReadOnlyList<long> instanceIds, out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested || instanceIds is null || instanceIds.Count == 0
             || instanceIds.Count > BlockStructure.MaximumBatchPlacementCount)
             return false;
 
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientSpatialBlockRemoveCommand(
             NetworkMessageTypes.RemoveSpatialBlocks,
-            Interlocked.Increment(ref _nextRequestId),
+            candidateRequestId,
             instanceIds.ToArray());
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+        if (!command.IsValid || !_outgoing.Writer.TryWrite(command))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
     }
 
     /// <summary>Отправляет атомарное удаление смешанной группы legacy-ячеек и OBB-блоков.</summary>
     public bool SendRemoveMixedBlocks(
         IReadOnlyList<(int X, int Y, int Z)> legacyCells,
-        IReadOnlyList<long> spatialInstanceIds)
+        IReadOnlyList<long> spatialInstanceIds) =>
+        SendRemoveMixedBlocks(legacyCells, spatialInstanceIds, out _);
+
+    public bool SendRemoveMixedBlocks(
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds,
+        out long requestId)
     {
+        requestId = 0;
         if (_shutdown.IsCancellationRequested || legacyCells is null || spatialInstanceIds is null
             || legacyCells.Count + spatialInstanceIds.Count is <= 0 or > BlockStructure.MaximumBatchPlacementCount)
             return false;
 
+        long candidateRequestId = Interlocked.Increment(ref _nextRequestId);
         var command = new ClientMixedBlockRemoveCommand(
             NetworkMessageTypes.RemoveMixedBlocks,
-            Interlocked.Increment(ref _nextRequestId),
+            candidateRequestId,
             legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).ToArray(),
             spatialInstanceIds.ToArray());
-        return command.IsValid && _outgoing.Writer.TryWrite(command);
+        if (!command.IsValid || !_outgoing.Writer.TryWrite(command))
+            return false;
+
+        requestId = candidateRequestId;
+        return true;
     }
 
     /// <summary>Отправляет серверу перенос выбранной группы свободных OBB-блоков.</summary>
