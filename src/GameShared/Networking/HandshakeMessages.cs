@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 42;
+    public const int Version = 43;
 }
 
 public static class NetworkMessageTypes
@@ -230,7 +230,8 @@ public sealed record ClientHandshake(
     string Password,
     bool RegisterAccount,
     bool LocalOffline = false,
-    string? DisplayName = null);
+    string? DisplayName = null,
+    bool LocalLobbyGuest = false);
 
 /// <summary>Одноразовый запрос сервера доказать владение закрытым ключом.</summary>
 public sealed record ServerAuthenticationChallenge(string Type, Guid ChallengeId, string Nonce);
