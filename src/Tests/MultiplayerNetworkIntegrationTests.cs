@@ -133,7 +133,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             await using (RunningServer firstServer = RunningServer.StartLocalOffline(
                 saveOwner,
                 allowLocalGuestConnections: true,
-                persistenceDirectory))
+                persistenceDirectory: persistenceDirectory))
             {
                 using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
                     IPAddress.Loopback.ToString(),
@@ -172,7 +172,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             await using (RunningServer restartedServer = RunningServer.StartLocalOffline(
                 saveOwner,
                 allowLocalGuestConnections: true,
-                persistenceDirectory))
+                persistenceDirectory: persistenceDirectory))
             {
                 using TcpGameClient reconnectedGuest = await TcpGameClient.ConnectLocalGuestAsync(
                     IPAddress.Loopback.ToString(),
