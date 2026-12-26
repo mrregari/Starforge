@@ -10,11 +10,8 @@ public sealed record LocalServerLaunchRequest(string PlayerName);
 public static class LoginMenuUi
 {
     private static readonly ImInputString PlayerName = new(128, "Пилот"u8);
-    private static readonly ImInputString OnlineNickname = new(128, ""u8);
-    private static readonly byte[] PlayerNameLabel = "ИМЯ ПИЛОТА\0"u8.ToArray();
-    private static readonly byte[] PlayerNameHint = "Пилот\0"u8.ToArray();
-    private static readonly byte[] OnlineNicknameLabel = "НИК ДЛЯ ОНЛАЙНА\0"u8.ToArray();
-    private static readonly byte[] OnlineNicknameHint = "Придумайте ник для сетевой игры\0"u8.ToArray();
+    private static readonly byte[] PlayerNameLabel = "НИК ИГРОКА\0"u8.ToArray();
+    private static readonly byte[] PlayerNameHint = "Введите ник пилота\0"u8.ToArray();
 
     private static LocalServerLaunchRequest? _pendingLocalServerRequest;
     private static bool _isStarting;
@@ -54,43 +51,24 @@ public static class LoginMenuUi
                 }
                 else
                 {
-                    _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName);
-                    _isStarting = true;
-                    _status = "Запуск локального сохранения...";
+                    try
+                    {
+                        SaveNickname(playerName);
+                        _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName);
+                        _isStarting = true;
+                        _status = "Запуск локального сохранения...";
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        _status = $"Не удалось сохранить ник игрока: {exception.Message}";
+                    }
                 }
             }
 
             ImGui.Separator();
-            ImGui.Text("СЕТЕВАЯ ИГРА"u8);
+            ImGui.Text("ПУБЛИКАЦИЯ В ОНЛАЙН"u8);
             ImGui.TextWrapped(
-                "Единственный способ онлайн-авторизации будет через Steam. Пароль Starforge и отдельные аккаунты вводить не придётся.");
-            DrawInput(OnlineNicknameLabel, OnlineNicknameHint, OnlineNickname);
-            if (ImGui.Button("СОХРАНИТЬ НИК ДЛЯ ПУБЛИКАЦИИ"u8))
-            {
-                string nickname = OnlineNickname.ToString().Trim();
-                if (nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl))
-                {
-                    _status = "Для публикации локального сохранения в онлайне нужен ник длиной 2–24 символа.";
-                }
-                else
-                {
-                    try
-                    {
-                        string saveDirectory = LocalServerProcess.GetLocalSaveDirectory();
-                        Directory.CreateDirectory(saveDirectory);
-                        string nicknamePath = Path.Combine(saveDirectory, "online-nickname.txt");
-                        File.WriteAllText(nicknamePath, nickname, new System.Text.UTF8Encoding(false));
-                        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-                            File.SetUnixFileMode(nicknamePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-
-                        _status = $"Ник «{nickname}» сохранён для будущей публикации. Онлайн станет доступен после подключения Steamworks.";
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        _status = $"Не удалось сохранить ник: {exception.Message}";
-                    }
-                }
-            }
+                "Для будущей публикации локального сохранения будет использован этот же ник. Удалённая игра будет доступна только через Steam. Пока Steamworks ticket validation не подключена, внешние серверы закрыты.");
 
             ImGui.Separator();
             ImGui.TextWrapped(_status);
@@ -114,11 +92,57 @@ public static class LoginMenuUi
 
             string saved = File.ReadAllText(nicknamePath).Trim();
             if (saved.Length is >= 2 and <= 24 && !saved.Any(char.IsControl))
-                OnlineNickname.SetValue(saved.AsSpan());
+                PlayerName.SetValue(saved.AsSpan());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             _status = $"Не удалось загрузить сохранённый ник: {exception.Message}";
+        }
+    }
+
+    private static void SaveNickname(string nickname)
+    {
+        if (nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl))
+            throw new ArgumentException("Ник должен содержать от 2 до 24 символов.", nameof(nickname));
+
+        string directory = LocalServerProcess.GetLocalSaveDirectory();
+        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        string path = Path.Combine(directory, "online-nickname.txt");
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(nickname);
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough,
+                UnixCreateMode = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+                    ? UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    : null
+            };
+
+            using (var stream = new FileStream(temporary, options))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            if (File.Exists(temporary))
+                File.Delete(temporary);
         }
     }
 
