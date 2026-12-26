@@ -12,7 +12,7 @@ public sealed class LocalServerProcess : IDisposable
     private LocalServerProcess(Process process) => _process = process;
     public bool HasExited => _process.HasExited;
 
-    public static LocalServerProcess Start()
+    public static LocalServerProcess Start(bool allowInvitedPlayers = false)
     {
         string executableName = OperatingSystem.IsWindows() ? "Server.exe" : "Server";
         string directory = FindServerDirectory(executableName);
@@ -40,6 +40,10 @@ public sealed class LocalServerProcess : IDisposable
         };
         // Не позволяем настройкам родительского процесса включить парольный/публичный серверный режим.
         info.Environment.Remove("STARFORGE_SERVER_ACCESS_PASSWORD");
+        // A tunnel guest is accepted only when the host explicitly opts in from the menu.
+        info.Environment.Remove("STARFORGE_LOCAL_GUESTS");
+        if (allowInvitedPlayers)
+            info.Environment["STARFORGE_LOCAL_GUESTS"] = "1";
         info.Environment.Remove("STARFORGE_ACME_DOMAIN");
         info.Environment.Remove("STARFORGE_ACME_EMAIL");
         info.Environment.Remove("STARFORGE_ACME_STAGING");
