@@ -188,6 +188,8 @@ static unsafe void Run(string[] args)
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
     Task<TcpGameClient>? localGameTask = null;
     string? localPlayerName = null;
+    bool pendingConnectionOwnsLocalServer = false;
+    bool pendingConnectionHostsLobby = false;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -851,8 +853,8 @@ static unsafe void Run(string[] args)
     {
         Glfw.PollEvents();
 
-        // Локальная игра запускает отдельный сервер, привязанный только к loopback.
-        // Учётная запись, пароль и ключ устройства для локального сохранения не используются.
+        // Хост запускает локальный сервер, а режим совместного лобби явно включается
+        // только отдельной кнопкой. Listener всегда остаётся на loopback для Porthole.
         if (isLoginMenu
             && localGameTask is null
             && LoginMenuUi.TryTakeLocalServerRequest(out LocalServerLaunchRequest? localRequest)
@@ -860,8 +862,10 @@ static unsafe void Run(string[] args)
         {
             try
             {
-                LocalServerProcess serverProcess = localServerProcess.Start();
+                LocalServerProcess serverProcess = localServerProcess.Start(localRequest.HostLobby);
                 localPlayerName = localRequest.PlayerName;
+                pendingConnectionOwnsLocalServer = true;
+                pendingConnectionHostsLobby = localRequest.HostLobby;
                 localGameTask = Task.Run(() =>
                 {
                     Exception? lastError = null;
@@ -890,7 +894,36 @@ static unsafe void Run(string[] args)
             catch (Exception exception)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
-                localServerProcess.Stop();
+                if (pendingConnectionOwnsLocalServer)
+                    localServerProcess.Stop();
+                pendingConnectionOwnsLocalServer = false;
+                pendingConnectionHostsLobby = false;
+            }
+        }
+
+        // Гость подключается к собственному loopback endpoint Porthole; локальный
+        // сервер у гостя не запускается и никакие адреса вне loopback не разрешены.
+        if (isLoginMenu
+            && localGameTask is null
+            && LoginMenuUi.TryTakeLobbyJoinRequest(out LobbyJoinRequest? joinRequest)
+            && joinRequest is not null)
+        {
+            try
+            {
+                localPlayerName = joinRequest.PlayerName;
+                pendingConnectionOwnsLocalServer = false;
+                pendingConnectionHostsLobby = false;
+                localGameTask = Task.Run(() =>
+                    TcpGameClient.ConnectLocalLobbyGuestAsync(
+                        joinRequest.Host,
+                        joinRequest.Port,
+                        content.Hash,
+                        joinRequest.PlayerName).GetAwaiter().GetResult());
+            }
+            catch (Exception exception)
+            {
+                LoginMenuUi.ReportLoginFailure(exception.Message);
+                pendingConnectionOwnsLocalServer = false;
             }
         }
 
@@ -900,22 +933,28 @@ static unsafe void Run(string[] args)
             {
                 networkClient = localGameTask.GetAwaiter().GetResult();
                 activeConnection.Set(networkClient);
-                scene.AttachNetworkClient(networkClient, isLocalServer: true);
+                scene.AttachNetworkClient(networkClient, isLocalServer: pendingConnectionOwnsLocalServer);
                 isLoginMenu = false;
                 LoginMenuUi.ReportLocalGameStarted(
-                    localPlayerName ?? throw new InvalidOperationException("Имя локального пилота потеряно."));
-                Console.WriteLine($"Локальное сохранение загружено. Пилот: {localPlayerName}.");
+                    localPlayerName ?? throw new InvalidOperationException("Имя пилота потеряно."),
+                    pendingConnectionHostsLobby);
+                Console.WriteLine(pendingConnectionHostsLobby
+                    ? $"Локальное кооперативное лобби запущено. В Porthole предложи TCP-порт 7777. Пилот: {localPlayerName}."
+                    : $"Подключение установлено. Пилот: {localPlayerName}.");
             }
             catch (Exception exception)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
-                Console.Error.WriteLine($"Ошибка запуска локального сохранения: {exception.Message}");
-                localServerProcess.Stop();
+                Console.Error.WriteLine($"Ошибка подключения: {exception.Message}");
+                if (pendingConnectionOwnsLocalServer)
+                    localServerProcess.Stop();
             }
             finally
             {
                 localGameTask = null;
                 localPlayerName = null;
+                pendingConnectionOwnsLocalServer = false;
+                pendingConnectionHostsLobby = false;
             }
         }
 
