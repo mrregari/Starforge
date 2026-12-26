@@ -5,8 +5,9 @@
 The main menu offers a separate **Continue local save** action. It starts the bundled dedicated server for the local save and connects to it over loopback only.
 
 - No Starforge account, password, device profile or Steam sign-in is required for local play.
-- The local server binds to 127.0.0.1. Its offline handshake is accepted only when the server was explicitly launched in local-offline mode and the TCP peer is loopback.
-- The loopback handshake uses no TLS because it never leaves the local machine. The local-offline flag is rejected by ordinary server instances; it is not an online authentication method.
+- The local server binds to 127.0.0.1. Its host handshake is accepted only in local-offline mode. An optional guest handshake is accepted only when the host explicitly enables invited players and the TCP peer is loopback.
+- The guest path is intended for a port-sharing tunnel such as Porthole: the host shares TCP 7777, and the guest connects to the loopback port created by Porthole on their own machine. Starforge does not open a public listener or accept a guest handshake on a normal server.
+- The loopback handshakes use no Starforge TLS or Steam authentication. Porthole controls who may reach the shared port; this is a private tunneled co-op session, not Steam-verified Starforge online identity. See [Porthole co-op](PORTHOLE_COOP.md).
 - Save data is stored under <LocalApplicationData>/Starforge/SinglePlayer. Server-side sector snapshots and the private Builder room continue to use the normal encrypted save stores and autosave paths.
 - local-player-id is a stable internal owner key for this save slot. It keeps existing ships and Builder data attached to the local save across restarts. It is not a login credential, cannot be supplied by a remote client, and must not be used as an online identity. The first launch migrates the PlayerId from the previous local account registry; when multiple old accounts exist it uses the encrypted remembered session that last launched the local server. For installations predating Starforge accounts, it resolves the selected legacy device key through the previous ECDSA identity registry. If the owner cannot be resolved, startup stops rather than silently orphaning previous ships and Builder data. Legacy profile files and keys are read only for that one-time migration and are not part of the new architecture.
 
@@ -32,6 +33,6 @@ The previous password-account and ECDSA device-key handshake remains in the code
 
 ## Local save security boundary
 
-The local offline server is a child process started by the client. It is configured with a stable save-slot owner ID and binds only to 127.0.0.1. The client refuses to use the offline transport for non-loopback addresses, and a normal server refuses LocalOffline handshake messages.
+The local offline server is a child process started by the host client. It is configured with a stable save-slot owner ID and binds only to 127.0.0.1. The host can optionally enable guest handshakes; invited clients still connect only through a loopback endpoint supplied by a tunnel such as Porthole. Guests receive a fresh temporary PlayerId, so they cannot claim the host's save owner or obtain a Steam-backed online identity. A normal server refuses both local-only handshake modes.
 
 Local saves remain encrypted by the existing sector and Builder save stores. Back up the entire SinglePlayer directory, especially its keys, sectors, builders and local-player-id contents. Losing an encryption key or the local owner ID can make parts of the save unrecoverable.
