@@ -329,15 +329,36 @@ public sealed class LocalServerProcess : IDisposable
 
     private static string? TryLoadLegacyRememberedUserName(string legacyProfilesDirectory)
     {
-        string markerPath = Path.Combine(legacyProfilesDirectory, "last-session-profile");
-        if (!File.Exists(markerPath))
+        if (!Directory.Exists(legacyProfilesDirectory))
             return null;
 
-        if (!Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid profileId)
-            || profileId == Guid.Empty)
-            return null;
+        string[] profileDirectories = Directory.GetDirectories(legacyProfilesDirectory);
+        if (profileDirectories.Length > 64)
+            throw new InvalidDataException("Старый каталог локальных профилей превышает допустимое число записей.");
 
-        string profileDirectory = Path.Combine(legacyProfilesDirectory, profileId.ToString("N"));
+        var localAccountNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string profileDirectory in profileDirectories)
+        {
+            string directoryName = Path.GetFileName(profileDirectory);
+            if (!Guid.TryParseExact(directoryName, "N", out Guid profileId) || profileId == Guid.Empty)
+                continue;
+
+            string? userName = TryDecryptLegacyLocalRememberedUserName(profileId, profileDirectory);
+            if (!string.IsNullOrWhiteSpace(userName))
+                localAccountNames.Add(userName);
+        }
+
+        if (localAccountNames.Count > 1)
+        {
+            throw new InvalidDataException(
+                "Найдено несколько прежних локальных игровых сессий с разными аккаунтами. Невозможно безопасно выбрать владельца одного локального сохранения.");
+        }
+
+        return localAccountNames.SingleOrDefault();
+    }
+
+    private static string? TryDecryptLegacyLocalRememberedUserName(Guid profileId, string profileDirectory)
+    {
         string keyPath = Path.Combine(profileDirectory, "player-key.pk8");
         string rememberedPath = Path.Combine(profileDirectory, "remembered-login.json");
         if (!File.Exists(keyPath) || !File.Exists(rememberedPath))
@@ -374,9 +395,17 @@ public sealed class LocalServerProcess : IDisposable
                 aes.Decrypt(envelope.Nonce, envelope.Ciphertext, envelope.Tag, plaintext, context);
 
             using JsonDocument rememberedDocument = JsonDocument.Parse(plaintext);
-            if (!rememberedDocument.RootElement.TryGetProperty("userName", out JsonElement userNameElement)
+            JsonElement root = rememberedDocument.RootElement;
+            if (!root.TryGetProperty("startLocalServer", out JsonElement localServerElement)
+                || localServerElement.ValueKind != JsonValueKind.True
+                || !root.TryGetProperty("host", out JsonElement hostElement)
+                || hostElement.ValueKind != JsonValueKind.String
+                || !IsLoopbackHost(hostElement.GetString())
+                || !root.TryGetProperty("userName", out JsonElement userNameElement)
                 || userNameElement.ValueKind != JsonValueKind.String)
+            {
                 return null;
+            }
 
             string? userName = userNameElement.GetString()?.Trim();
             return userName is { Length: >= 3 and <= 24 } && !userName.Any(char.IsControl)
@@ -407,6 +436,15 @@ public sealed class LocalServerProcess : IDisposable
             if (envelope?.Tag is not null)
                 CryptographicOperations.ZeroMemory(envelope.Tag);
         }
+    }
+
+    private static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        return string.Equals(host.Trim(), "localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(host.Trim(), out IPAddress? address) && IPAddress.IsLoopback(address));
     }
 
     private static bool HasExistingSaveData(string dataDirectory)
