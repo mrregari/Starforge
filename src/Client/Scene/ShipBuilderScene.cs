@@ -1915,6 +1915,14 @@ public sealed class ShipBuilderScene
         {
             if (message.Type == NetworkMessageTypes.ConnectionClosed)
             {
+                if (_pendingRemovalRequestId != 0)
+                {
+                    _pendingRemovalRequestId = 0;
+                    _pendingRemovals.Clear();
+                    Console.WriteLine(
+                        "Удаление не подтверждено: соединение с сервером потеряно. Выделение сохранено.");
+                }
+
                 _pendingWeaponRequests.Clear();
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
