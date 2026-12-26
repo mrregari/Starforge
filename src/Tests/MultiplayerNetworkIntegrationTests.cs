@@ -13,6 +13,7 @@ using GameShared.Components;
 using GameShared.Content;
 using GameShared.Networking;
 using Starforge.Server.Security;
+using Starforge.Client.Networking;
 using GameShared.World;
 using Starforge.Server.Networking;
 using Starforge.Server.World;
@@ -29,6 +30,133 @@ public sealed class MultiplayerNetworkIntegrationTests
 {
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task LocalOfflineHandshake_UsesSaveOwnerWithoutAccountOrDeviceKey()
+    {
+        Guid savePlayerId = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(savePlayerId);
+        using var client = new TcpClient { NoDelay = true };
+        await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
+        await using NetworkStream stream = client.GetStream();
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        var request = new ClientHandshake(
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            PublicKey: string.Empty,
+            UserName: string.Empty,
+            Password: string.Empty,
+            RegisterAccount: false,
+            LocalOffline: true,
+            DisplayName: "Local Pilot");
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        string? line = await reader.ReadLineAsync(timeout.Token);
+        Assert.False(string.IsNullOrWhiteSpace(line));
+        ServerHandshakeResponse response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line!, JsonOptions)
+            ?? throw new InvalidDataException("Сервер не прислал ответ локального handshake.");
+
+        Assert.True(response.Accepted, response.Message);
+        Assert.Equal(NetworkProtocol.Version, response.ProtocolVersion);
+        Assert.Equal(server.Content.Hash, response.ContentHash);
+        Assert.Equal(savePlayerId, response.PlayerId);
+        Assert.False(server.AccountExists("Local Pilot"));
+    }
+
+    [Fact]
+    public async Task LocalGuestHandshake_RequiresHostOptInAndGetsDistinctIdentity()
+    {
+        Guid saveOwner = Guid.NewGuid();
+
+        await using (RunningServer closedServer = RunningServer.StartLocalOffline(saveOwner))
+        {
+            ServerHandshakeResponse rejected = await ConnectLocalGuestHandshakeAsync(closedServer, "Invited Pilot");
+            Assert.False(rejected.Accepted);
+            Assert.Contains("Режим подключения не разрешён", rejected.Message);
+        }
+
+        await using (RunningServer openServer = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true))
+        {
+            ServerHandshakeResponse accepted = await ConnectLocalGuestHandshakeAsync(openServer, "Invited Pilot");
+            Assert.True(accepted.Accepted, accepted.Message);
+            Assert.NotEqual(Guid.Empty, accepted.PlayerId);
+            Assert.NotEqual(saveOwner, accepted.PlayerId);
+            Assert.False(openServer.AccountExists("Invited Pilot"));
+        }
+    }
+
+    [Fact]
+    public async Task LocalGuestClient_ConnectsThroughLoopbackAndReceivesServerIdentity()
+    {
+        Guid saveOwner = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true);
+
+        using TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
+            IPAddress.Loopback.ToString(),
+            server.EndPoint.Port,
+            server.Content.Hash,
+            "Porthole Guest");
+
+        Assert.NotEqual(Guid.Empty, guest.PlayerId);
+        Assert.NotEqual(saveOwner, guest.PlayerId);
+
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        while (server.ConnectedClientCount != 1)
+            await Task.Delay(20, timeout.Token);
+
+        Assert.Equal(1, server.ConnectedClientCount);
+    }
+
+    [Fact]
+    public async Task RegularServer_RejectsLocalGuestHandshake()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            localGuest: true);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
+    public async Task RegularServer_RejectsLocalOfflineHandshake()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            localOffline: true);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
+    public async Task ServerWithOnlineLoginDisabled_RejectsLegacyAccountAuthentication()
+    {
+        await using RunningServer server = RunningServer.Start(allowLegacyAccountAuthentication: false);
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
 
     [Fact]
     public async Task SectorChat_BroadcastsMessagesBetweenEightAuthenticatedPlayers()
@@ -2621,6 +2749,37 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
     }
 
+    private static async Task<ServerHandshakeResponse> ConnectLocalGuestHandshakeAsync(
+        RunningServer server,
+        string displayName)
+    {
+        using var client = new TcpClient { NoDelay = true };
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port, timeout.Token);
+        using NetworkStream stream = client.GetStream();
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        var request = new ClientHandshake(
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            PublicKey: string.Empty,
+            UserName: string.Empty,
+            Password: string.Empty,
+            RegisterAccount: false,
+            DisplayName: displayName,
+            LocalGuest: true);
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+        string? line = await reader.ReadLineAsync(timeout.Token);
+        Assert.False(string.IsNullOrWhiteSpace(line));
+        return JsonSerializer.Deserialize<ServerHandshakeResponse>(line!, JsonOptions)
+            ?? throw new InvalidDataException("Сервер не прислал ответ гостевого handshake.");
+    }
+
     private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
@@ -2642,7 +2801,16 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule, bool withMiningModule)
+        private RunningServer(
+            GameContent content,
+            string? persistenceDirectory,
+            bool withPropulsionModules,
+            ECDsa? developerKey,
+            bool withWeaponModule,
+            bool withMiningModule,
+            Guid localOfflinePlayerId = default,
+            bool allowLegacyAccountAuthentication = true,
+            bool allowLocalGuestConnections = false)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -2675,7 +2843,11 @@ public sealed class MultiplayerNetworkIntegrationTests
                 snapshotStore: sectorSnapshotStore,
                 tlsCertificate: _certificate,
                 builderRoomStore: builderRoomStore,
-                developerPlayerIds: developerPlayerIds);
+                developerPlayerIds: developerPlayerIds,
+                allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
+                localOfflinePlayerId: localOfflinePlayerId,
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication,
+                allowLocalGuestConnections: allowLocalGuestConnections);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -2699,8 +2871,33 @@ public sealed class MultiplayerNetworkIntegrationTests
             bool withPropulsionModules = false,
             ECDsa? developerKey = null,
             bool withWeaponModule = false,
-            bool withMiningModule = false) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule, withMiningModule);
+            bool withMiningModule = false,
+            bool allowLegacyAccountAuthentication = true) =>
+            new(
+                ContentLoader.Load(),
+                persistenceDirectory,
+                withPropulsionModules,
+                developerKey,
+                withWeaponModule,
+                withMiningModule,
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
+
+        public static RunningServer StartLocalOffline(Guid playerId, bool allowLocalGuestConnections = false)
+        {
+            if (playerId == Guid.Empty)
+                throw new ArgumentException("Локальное сохранение требует постоянного PlayerId.", nameof(playerId));
+
+            return new(
+                ContentLoader.Load(),
+                null,
+                false,
+                null,
+                false,
+                false,
+                localOfflinePlayerId: playerId,
+                allowLegacyAccountAuthentication: false,
+                allowLocalGuestConnections: allowLocalGuestConnections);
+        }
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
         {
@@ -2873,7 +3070,9 @@ public sealed class MultiplayerNetworkIntegrationTests
             ECDsa? identityKey = null,
             string? userName = null,
             string? password = null,
-            bool? registerAccount = null)
+            bool? registerAccount = null,
+            bool localOffline = false,
+            bool localGuest = false)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -2911,7 +3110,10 @@ public sealed class MultiplayerNetworkIntegrationTests
                     Convert.ToBase64String(publicKey),
                     effectiveUserName,
                     effectivePassword,
-                    effectiveRegister);
+                    effectiveRegister,
+                    localOffline,
+                    DisplayName: localGuest ? "Invited Pilot" : null,
+                    LocalGuest: localGuest);
                 CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 

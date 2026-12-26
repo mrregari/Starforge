@@ -1,300 +1,124 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
-using GameShared.Security;
-using System.Security.Cryptography;
 
 namespace Starforge.Client;
 
-/// <summary>Данные запроса входа, передаваемые основному циклу клиента.</summary>
-public sealed record ClientLoginRequest(
-    string Host,
-    int Port,
-    Guid ProfileId,
-    string AccountName,
-    string AccountPassword,
-    bool RegisterAccount,
-    string ServerAccessPassword,
-    bool RememberSession = true);
+/// <summary>Запрос продолжения локального сохранения.</summary>
+public sealed record LocalServerLaunchRequest(string PlayerName, bool AllowInvitedPlayers = false);
+public sealed record LocalGuestConnectRequest(string PlayerName, int Port);
 
-public sealed record LocalServerLaunchRequest(ClientLoginRequest Login, string ServerPassword);
-
-/// <summary>Экран авторизации внутри основного окна клиента Starforge.</summary>
+/// <summary>Стартовое меню: локальное сохранение доступно без учётной записи.</summary>
 public static class LoginMenuUi
 {
-    private static readonly PlayerProfileStore Profiles = new();
-    private static readonly RememberedLoginStore RememberedSessions = new(Profiles);
-    private static readonly ImInputString Host = new(256, "127.0.0.1"u8);
-    private static readonly ImInputString AccountName = new(128, ""u8);
-    private static readonly ImInputString AccountPassword = new(512, ""u8);
-    private static readonly ImInputString ServerAccessPassword = new(512, ""u8);
-    private static readonly ImInputString LocalServerPassword = new(512, ""u8);
+    private static readonly ImInputString PlayerName = new(128, "Пилот"u8);
+    private static readonly byte[] PlayerNameLabel = "НИК ИГРОКА\0"u8.ToArray();
+    private static readonly byte[] PlayerNameHint = "Введите ник пилота\0"u8.ToArray();
+    private static readonly byte[] PortholePortLabel = "ЛОКАЛЬНЫЙ TCP-ПОРТ PORTHOLE\0"u8.ToArray();
+    private static readonly byte[] PortholePortHint = "например, 7777\0"u8.ToArray();
+    private static readonly ImInputString PortholePort = new(8, "7777"u8);
 
-    private static readonly byte[] HostLabel = "АДРЕС СЕРВЕРА\0"u8.ToArray();
-    private static readonly byte[] HostHint = "127.0.0.1 или game.example.net\0"u8.ToArray();
-    private static readonly byte[] AccountNameLabel = "ИМЯ АККАУНТА\0"u8.ToArray();
-    private static readonly byte[] AccountNameHint = "Например, pilot_01\0"u8.ToArray();
-    private static readonly byte[] AccountPasswordLabel = "ПАРОЛЬ\0"u8.ToArray();
-    private static readonly byte[] AccountPasswordHint = "Пароль учётной записи\0"u8.ToArray();
-    private static readonly byte[] ServerAccessPasswordLabel = "ПАРОЛЬ ДОСТУПА К СЕРВЕРУ (ЕСЛИ ТРЕБУЕТСЯ)\0"u8.ToArray();
-    private static readonly byte[] ServerAccessPasswordHint = "Пароль доступа к закрытому серверу\0"u8.ToArray();
-
-    private static int _port = 7777;
-    private static bool _registerAccount;
-
-    private static bool _hasRememberedSession;
-    private static bool _rememberedSessionStartsLocalServer;
-    private static ClientLoginRequest? _activeLoginRequest;
-    private static bool _initialized;
-    private static bool _isConnecting;
-    private static ClientLoginRequest? _pendingLoginRequest;
     private static LocalServerLaunchRequest? _pendingLocalServerRequest;
-    private static bool _showLocalServerWindow;
-    private static string _status = "Введите учётную запись сервера. Локальный профиль хранит ключ устройства, но не заменяет пароль.";
+    private static LocalGuestConnectRequest? _pendingGuestConnectRequest;
+    private static bool _allowInvitedPlayers;
+    private static bool _isStarting;
+    private static bool _initialized;
+    private static string _status = "Локальное сохранение хранится на этом устройстве и загружается автоматически.";
 
     public static void Draw(int viewportWidth, int viewportHeight)
     {
         EnsureInitialized();
-
-        float width = Math.Min(760, Math.Max(520, viewportWidth - 48));
-        float height = Math.Min(700, Math.Max(520, viewportHeight - 48));
+        float width = Math.Min(700, Math.Max(500, viewportWidth - 48));
+        float height = Math.Min(650, Math.Max(520, viewportHeight - 48));
         ImGui.SetNextWindowPos(
             new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - height) * 0.5f)),
             ImGuiCond.Always);
         ImGui.SetNextWindowSize(new float2(width, height), ImGuiCond.Always);
 
-        if (ImGui.Begin("STARFORGE / AUTHENTICATION"u8))
+        if (ImGui.Begin("STARFORGE"u8))
         {
             ImGui.Text("STARFORGE"u8);
-            ImGui.Text("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ"u8);
+            ImGui.Text("ЛОКАЛЬНАЯ ИГРА"u8);
             ImGui.Separator();
-
-            ImGui.Text("СЕРВЕР"u8);
-            DrawInput(HostLabel, HostHint, Host);
-            ImGui.SetNextItemWidth(160);
-            ImGui.InputInt("ПОРТ"u8, ref _port);
-            _port = Math.Clamp(_port, 1, 65535);
-
-            ImGui.Separator();
-            ImGui.Text("УЧЁТНАЯ ЗАПИСЬ СЕРВЕРА"u8);
-            DrawInput(AccountNameLabel, AccountNameHint, AccountName);
-            DrawInput(AccountPasswordLabel, AccountPasswordHint, AccountPassword, ImGuiInputTextFlags.Password);
-            DrawInput(ServerAccessPasswordLabel, ServerAccessPasswordHint, ServerAccessPassword, ImGuiInputTextFlags.Password);
-            ImGui.Checkbox("РЕГИСТРАЦИЯ НОВОЙ УЧЁТНОЙ ЗАПИСИ"u8, ref _registerAccount);
-            ImGui.TextWrapped("Пароль аккаунта: от 4 до 128 символов. Данные входа сохраняются на этом устройстве."u8);
-            ImGui.TextWrapped("Пароль доступа к серверу нужен только для закрытых серверов. Публичные серверы без него должны использовать доверенный TLS-сертификат."u8);
-
-            PlayerProfile selectedProfile = Profiles.GetOrCreatePrimaryProfile();
-            ImGui.Separator();
+            ImGui.TextWrapped(
+                "Продолжить локальное сохранение. Сервер запускается только на этом компьютере; " +
+                "вход, аккаунт и пароль не требуются. Мир и строительная комната сохраняются автоматически.");
+            DrawInput(PlayerNameLabel, PlayerNameHint, PlayerName);
+            ImGui.Checkbox("РАЗРЕШИТЬ ПРИСОЕДИНЕНИЕ ДРУЗЕЙ ЧЕРЕЗ PORTHOLE"u8, ref _allowInvitedPlayers);
+            if (_allowInvitedPlayers)
             {
+                ImGui.TextWrapped(
+                    "После запуска расшарьте в Porthole только TCP-порт 7777. " +
+                    "Друг подключится через локальный порт, который Porthole откроет у него. " +
+                    "Не открывайте этот порт напрямую в публичный интернет.");
+            }
 
-                if (_isConnecting)
+            if (_isStarting)
+            {
+                ImGui.Text("ПОДКЛЮЧЕНИЕ К ИГРЕ..."u8);
+            }
+            else if (ImGui.Button("ПРОДОЛЖИТЬ ЛОКАЛЬНОЕ СОХРАНЕНИЕ"u8))
+            {
+                string playerName = PlayerName.ToString().Trim();
+                if (playerName.Length is < 2 or > 24 || playerName.Any(char.IsControl))
                 {
-                    ImGui.Text("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ..."u8);
+                    _status = "Имя пилота должно содержать от 2 до 24 символов.";
                 }
-                else if (ImGui.Button("ВОЙТИ В ИГРУ"u8))
+                else
                 {
                     try
                     {
-                        ClientLoginRequest request = CreateLoginRequest(selectedProfile);
-                        bool restoreLocalServer = _rememberedSessionStartsLocalServer
-                            && string.Equals(request.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
-                            && request.Port == 7777;
-                        if (restoreLocalServer)
-                            _pendingLocalServerRequest = new LocalServerLaunchRequest(
-                                request, request.ServerAccessPassword);
-                        else
-                            _pendingLoginRequest = request;
-                        _isConnecting = true;
-                        AccountPassword.SetValue(string.Empty.AsSpan());
-                        ServerAccessPassword.SetValue(string.Empty.AsSpan());
-                        _status = restoreLocalServer
-                            ? "Восстановление локальной игры..."
-                            : $"Подключение к {request.Host}:{request.Port}...";
-                    }
-                    catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
-                    {
-                        _status = $"Не удалось начать вход: {exception.Message}";
-                    }
-                }
-
-                if (!_isConnecting && _hasRememberedSession
-                    && ImGui.Button("УДАЛИТЬ СОХРАНЁННУЮ СЕССИЮ"u8))
-                {
-                    try
-                    {
-                        RememberedSessions.Clear(selectedProfile.Id);
-                        ClearRememberedFields();
-                        _status = "Сохранённая сессия удалена с этого устройства.";
+                        SaveNickname(playerName);
+                        _pendingLocalServerRequest = new LocalServerLaunchRequest(playerName, _allowInvitedPlayers);
+                        _isStarting = true;
+                        _status = "Запуск локального сохранения...";
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {
-                        _status = $"Не удалось удалить сохранённую сессию: {exception.Message}";
+                        _status = $"Не удалось сохранить ник игрока: {exception.Message}";
                     }
                 }
-
             }
 
             ImGui.Separator();
-            if (!_isConnecting && ImGui.Button("ОДИНОЧНАЯ ИГРА / ЗАПУСТИТЬ СЕРВЕР"u8))
-                _showLocalServerWindow = true;
-            ImGui.TextWrapped(_status);
+            ImGui.Text("ПРИСОЕДИНИТЬСЯ К ДРУГУ ЧЕРЕЗ PORTHOLE"u8);
             ImGui.TextWrapped(
-                "Пароль аккаунта передаётся только внутри защищённого канала; сервер хранит PBKDF2-хэш и соль. " +
-                "Закрытый ключ устройства не покидает устройство. На другом устройстве используйте тот же аккаунт.");
-        }
-        ImGui.End();
-        DrawLocalServerWindow(viewportWidth, viewportHeight);
-    }
-
-    private static void DrawLocalServerWindow(int viewportWidth, int viewportHeight)
-    {
-        if (!_showLocalServerWindow)
-            return;
-
-        float width = Math.Min(520, Math.Max(420, viewportWidth - 48));
-        ImGui.SetNextWindowPos(new float2(Math.Max(12, (viewportWidth - width) * 0.5f), Math.Max(12, (viewportHeight - 260) * 0.5f)), ImGuiCond.Always);
-        ImGui.SetNextWindowSize(new float2(width, 260), ImGuiCond.Always);
-        if (ImGui.Begin("STARFORGE / LOCAL SERVER"u8))
-        {
-            ImGui.Text("ОДИНОЧНАЯ ИГРА"u8);
-            ImGui.TextWrapped("Клиент запустит локальный серверный процесс и подключится к нему через 127.0.0.1. При первом запуске отметьте регистрацию аккаунта на основном экране."u8);
-            DrawInput(ServerAccessPasswordLabel, "Пароль локального сервера"u8.ToArray(), LocalServerPassword, ImGuiInputTextFlags.Password);
-            if (_isConnecting)
-                ImGui.Text("ЗАПУСК СЕРВЕРА И ПОДКЛЮЧЕНИЕ..."u8);
-            else if (ImGui.Button("СОЗДАТЬ ЛОКАЛЬНУЮ ИГРУ"u8))
+                "Сначала друг должен расшарить TCP 7777 в Porthole, а вы должны принять его приглашение. " +
+                "Введите локальный порт, который Porthole открыл на этом компьютере (не публичный адрес хоста). " +
+                "Обеим сторонам нужна одна редакция Porthole; Steam и Standalone между собой несовместимы.");
+            DrawInput(PortholePortLabel, PortholePortHint, PortholePort);
+            if (!_isStarting && ImGui.Button("ПОДКЛЮЧИТЬСЯ К ДРУГУ"u8))
             {
-                try
+                string playerName = PlayerName.ToString().Trim();
+                string portText = PortholePort.ToString().Trim();
+                if (playerName.Length is < 2 or > 24 || playerName.Any(char.IsControl))
                 {
-                    PlayerProfile profile = Profiles.GetOrCreatePrimaryProfile();
-
-                    string serverPassword = LocalServerPassword.ToString();
-                    if (serverPassword.Length is < 10 or > 128 || serverPassword.Any(char.IsControl))
-                        throw new InvalidOperationException("Пароль локального сервера должен содержать 10–128 символов без управляющих символов.");
-                    ClientLoginRequest request = CreateLoginRequest(profile, hostOverride: "127.0.0.1", portOverride: 7777) with
-                    {
-                        ServerAccessPassword = serverPassword
-                    };
-                    _pendingLocalServerRequest = new LocalServerLaunchRequest(request, serverPassword);
-                    _isConnecting = true;
-                    AccountPassword.SetValue(string.Empty.AsSpan());
-                    LocalServerPassword.SetValue(string.Empty.AsSpan());
-                    _showLocalServerWindow = false;
-                    _status = "Запуск локального сервера...";
+                    _status = "Имя пилота должно содержать от 2 до 24 символов.";
                 }
-                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+                else if (!int.TryParse(
+                    portText,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out int port) || port is < 1 or > 65535)
                 {
-                    _status = $"Не удалось запустить одиночную игру: {exception.Message}";
+                    _status = "Укажите локальный TCP-порт Porthole от 1 до 65535.";
+                }
+                else
+                {
+                    _pendingGuestConnectRequest = new LocalGuestConnectRequest(playerName, port);
+                    _isStarting = true;
+                    _status = "Подключение к приглашённой игре через Porthole...";
                 }
             }
-            ImGui.SameLine();
-            if (!_isConnecting && ImGui.Button("ОТМЕНА"u8))
-                _showLocalServerWindow = false;
+
+            ImGui.Separator();
+            ImGui.Text("ПУБЛИКАЦИЯ В ОНЛАЙН"u8);
+            ImGui.TextWrapped(
+                "Для будущей публикации локального сохранения будет использован этот же ник. Удалённая игра будет доступна только через Steam. Пока Steamworks ticket validation не подключена, внешние серверы закрыты.");
+
+            ImGui.Separator();
+            ImGui.TextWrapped(_status);
         }
         ImGui.End();
-    }
-
-    public static bool TryCloseTopmostPanel()
-    {
-        if (!_showLocalServerWindow)
-            return false;
-        _showLocalServerWindow = false;
-        return true;
-    }
-
-    public static bool TryTakeLocalServerRequest(out LocalServerLaunchRequest? request)
-    {
-        request = _pendingLocalServerRequest;
-        _pendingLocalServerRequest = null;
-        if (request is not null)
-            _activeLoginRequest = request.Login;
-        return request is not null;
-    }
-
-    public static bool TryTakeLoginRequest(out ClientLoginRequest? request)
-    {
-        request = _pendingLoginRequest;
-        _pendingLoginRequest = null;
-        if (request is not null)
-            _activeLoginRequest = request;
-        return request is not null;
-    }
-
-    public static void ReportLoginSucceeded(ClientLoginRequest request, bool isLocalServer)
-    {
-        _isConnecting = false;
-        _activeLoginRequest = null;
-        bool saved = false;
-        try
-        {
-            if (request.RememberSession)
-            {
-                RememberedSessions.Save(request.ProfileId, new RememberedLogin(
-                    request.Host,
-                    request.Port,
-                    request.AccountName,
-                    request.AccountPassword,
-                    request.ServerAccessPassword,
-                    isLocalServer));
-                saved = true;
-                _status = $"Вход в аккаунт «{request.AccountName}» выполнен. Сессия сохранена на этом устройстве.";
-            }
-            else
-            {
-                RememberedSessions.Clear(request.ProfileId);
-                _status = $"Вход в аккаунт «{request.AccountName}» выполнен.";
-            }
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or CryptographicException
-                or InvalidDataException or ArgumentException)
-        {
-            _status = $"Вход выполнен, но не удалось сохранить сессию: {exception.Message}";
-        }
-
-        _hasRememberedSession = saved;
-        _rememberedSessionStartsLocalServer = saved && isLocalServer;
-    }
-
-    public static void ReportLoginFailure(string message)
-    {
-        _isConnecting = false;
-        _activeLoginRequest = null;
-        _status = $"Ошибка входа: {message}";
-    }
-
-    private static ClientLoginRequest CreateLoginRequest(
-        PlayerProfile profile,
-        string? hostOverride = null,
-        int? portOverride = null)
-    {
-        string host = (hostOverride ?? Host.ToString()).Trim();
-        if (string.IsNullOrWhiteSpace(host) || host.Length > 253 || host.Any(char.IsWhiteSpace))
-            throw new InvalidOperationException("Введите корректное DNS-имя или IP-адрес сервера.");
-
-        string accountName = AccountName.ToString().Trim();
-        string accountPassword = AccountPassword.ToString();
-        string serverAccessPassword = ServerAccessPassword.ToString();
-
-        if (accountName.Length is < 3 or > 24
-            || accountName[0] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
-            || accountName[^1] is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')
-            || accountName.Any(character =>
-                !(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.')))
-            throw new InvalidOperationException("Имя аккаунта: 3–24 латинских буквы, цифры, точка, дефис или подчёркивание.");
-        if (string.IsNullOrEmpty(accountPassword))
-            throw new InvalidOperationException("Введите пароль учётной записи.");
-        if (_registerAccount && (accountPassword.Length is < 4 or > 128))
-            throw new InvalidOperationException("Пароль при регистрации должен содержать от 4 до 128 символов.");
-
-        return new ClientLoginRequest(
-            host,
-            portOverride ?? _port,
-            profile.Id,
-            accountName,
-            accountPassword,
-            _registerAccount,
-            serverAccessPassword,
-            true);
     }
 
     private static void EnsureInitialized()
@@ -302,51 +126,106 @@ public static class LoginMenuUi
         if (_initialized)
             return;
 
-        PlayerProfile primary = Profiles.GetOrCreatePrimaryProfile();
-
         _initialized = true;
-        LoadRememberedLogin(primary);
-    }
-
-    private static void LoadRememberedLogin(PlayerProfile profile)
-    {
-        RememberedLogin? saved = RememberedSessions.Load(profile.Id);
-        if (saved is null)
+        try
         {
-            ClearRememberedFields();
+            string nicknamePath = Path.Combine(
+                LocalServerProcess.GetLocalSaveDirectory(),
+                "online-nickname.txt");
+            if (!File.Exists(nicknamePath))
+                return;
 
-            _status = "Введите данные аккаунта. Сохранённой сессии нет.";
-            return;
+            string saved = File.ReadAllText(nicknamePath).Trim();
+            if (saved.Length is >= 2 and <= 24 && !saved.Any(char.IsControl))
+                PlayerName.SetValue(saved.AsSpan());
         }
-
-        Host.SetValue(saved.Host.AsSpan());
-        _port = saved.Port;
-        AccountName.SetValue(saved.UserName.AsSpan());
-        AccountPassword.SetValue(saved.AccountPassword.AsSpan());
-        ServerAccessPassword.SetValue(saved.ServerAccessPassword.AsSpan());
-        LocalServerPassword.SetValue(saved.ServerAccessPassword.AsSpan());
-        _registerAccount = false;
-
-        _hasRememberedSession = true;
-        _rememberedSessionStartsLocalServer = saved.StartLocalServer;
-        _status = $"Сессия «{saved.UserName}» восстановлена. Нажмите «Войти в игру».";
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _status = $"Не удалось загрузить сохранённый ник: {exception.Message}";
+        }
     }
 
-    private static void ClearRememberedFields()
+    private static void SaveNickname(string nickname)
     {
-        AccountName.SetValue(string.Empty.AsSpan());
-        AccountPassword.SetValue(string.Empty.AsSpan());
-        ServerAccessPassword.SetValue(string.Empty.AsSpan());
-        LocalServerPassword.SetValue(string.Empty.AsSpan());
-        _hasRememberedSession = false;
-        _rememberedSessionStartsLocalServer = false;
+        if (nickname.Length is < 2 or > 24 || nickname.Any(char.IsControl))
+            throw new ArgumentException("Ник должен содержать от 2 до 24 символов.", nameof(nickname));
+
+        string directory = LocalServerProcess.GetLocalSaveDirectory();
+        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        string path = Path.Combine(directory, "online-nickname.txt");
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(nickname);
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough,
+                UnixCreateMode = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+                    ? UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    : null
+            };
+
+            using (var stream = new FileStream(temporary, options))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
     }
 
-    private static unsafe void DrawInput(
-        byte[] label,
-        byte[] hint,
-        ImInputString value,
-        ImGuiInputTextFlags flags = default)
+    public static bool TryCloseTopmostPanel() => false;
+
+    public static bool TryTakeLocalServerRequest(out LocalServerLaunchRequest? request)
+    {
+        request = _pendingLocalServerRequest;
+        _pendingLocalServerRequest = null;
+        return request is not null;
+    }
+
+    public static bool TryTakeLocalGuestConnectRequest(out LocalGuestConnectRequest? request)
+    {
+        request = _pendingGuestConnectRequest;
+        _pendingGuestConnectRequest = null;
+        return request is not null;
+    }
+
+    public static void ReportLocalGameStarted(string playerName)
+    {
+        _isStarting = false;
+        _status = $"Локальное сохранение загружено. Имя пилота: {playerName}. Автосохранение включено.";
+    }
+
+    public static void ReportGuestGameStarted(string playerName)
+    {
+        _isStarting = false;
+        _status = $"Подключено к приглашённой игре через Porthole. Имя пилота: {playerName}.";
+    }
+
+    public static void ReportLoginFailure(string message)
+    {
+        _isStarting = false;
+        _status = $"Не удалось подключиться к игре: {message}";
+    }
+
+    private static unsafe void DrawInput(byte[] label, byte[] hint, ImInputString value)
     {
         fixed (byte* labelPointer = label)
         fixed (byte* hintPointer = hint)
@@ -357,7 +236,7 @@ public static class LoginMenuUi
                 hintPointer,
                 bufferPointer,
                 (nuint)value.Capacity,
-                flags,
+                default,
                 0,
                 null))
             {

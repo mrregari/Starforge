@@ -174,109 +174,21 @@ static unsafe void Run(string[] args)
         }
     );
 
-    // Сцена стройки корабля создаёт куб; один и тот же куб рисуется для каждого блока.
+    // Вне главного меню сетевое подключение пока недоступно: онлайн-аутентификация будет только через Steam.
+    if (args.Length != 0)
+        throw new ArgumentException("Сетевой запуск станет доступен после интеграции Steam-аутентификации. Локальная игра запускается из главного меню.");
+
     var content = ContentLoader.Load();
-    var profileStore = new PlayerProfileStore();
-    bool isLoginMenu = args.Length == 0;
+    bool isLoginMenu = true;
     TcpGameClient? networkClient = null;
 
-    if (!isLoginMenu)
-    {
-        string? host = null;
-        int port = 7777;
-        Guid? profileId = null;
-        bool authFromStdin = false;
-
-        for (int i = 0; i < args.Length; i++)
-        {
-            switch (args[i])
-            {
-                case "--connect":
-                    if (host is not null || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                        throw new ArgumentException("Использование: Starforge.Client --connect <host> [port] [--profile <guid>]");
-                    host = args[++i];
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                    {
-                        if (!int.TryParse(args[i + 1], out port) || port is < 1 or > 65535)
-                            throw new ArgumentException("Порт должен быть числом от 1 до 65535.");
-                        i++;
-                    }
-                    break;
-
-                case "--profile":
-                    if (profileId.HasValue || i + 1 >= args.Length
-                        || !Guid.TryParse(args[++i], out Guid parsedProfileId)
-                        || parsedProfileId == Guid.Empty)
-                        throw new ArgumentException("После --profile требуется корректный GUID профиля.");
-                    profileId = parsedProfileId;
-                    break;
-
-                case "--auth-stdin":
-                    if (authFromStdin)
-                        throw new ArgumentException("Параметр --auth-stdin можно указать только один раз.");
-                    authFromStdin = true;
-                    break;
-
-                default:
-                    throw new ArgumentException(
-                        "Использование: Starforge.Client --connect <host> [port] --profile <guid> --auth-stdin");
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(host))
-            throw new ArgumentException("Для подключения требуется --connect <host>.");
-
-        PlayerProfile profile = profileId.HasValue
-            ? profileStore.GetProfiles().FirstOrDefault(candidate => candidate.Id == profileId.Value)
-                ?? throw new ArgumentException("Указанный локальный профиль не найден.")
-            : profileStore.GetOrCreatePrimaryProfile();
-
-        try
-        {
-            if (!authFromStdin)
-                throw new ArgumentException("Для сетевого входа требуется защищённый канал учётных данных --auth-stdin.");
-
-            string? credentialLine = Console.In.ReadLine();
-            if (string.IsNullOrWhiteSpace(credentialLine) || credentialLine.Length > 4096)
-                throw new InvalidOperationException("Лаунчер не передал данные учётной записи.");
-
-            ClientLoginCredentials credentials = JsonSerializer.Deserialize<ClientLoginCredentials>(
-                credentialLine,
-                new JsonSerializerOptions(JsonSerializerDefaults.Web))
-                ?? throw new InvalidDataException("Лаунчер передал некорректные данные учётной записи.");
-
-            string playerKeyPath = profileStore.GetPrivateKeyPath(profile.Id);
-
-            // Сначала выполняется OPAQUE-проверка пароля доступа (если она включена на сервере),
-            // затем защищённый транспорт используется для входа в аккаунт и проверки ключа устройства.
-            networkClient = TcpGameClient.ConnectAsync(
-                host,
-                port,
-                content.Hash,
-                playerKeyPath: playerKeyPath,
-                userName: credentials.UserName,
-                password: credentials.Password,
-                registerAccount: credentials.RegisterAccount,
-                serverAccessPassword: credentials.ServerAccessPassword)
-                .GetAwaiter().GetResult();
-
-            Console.WriteLine($"Авторизация успешна: {credentials.UserName}.");
-        }
-        catch (Exception exception)
-        {
-            Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
-            throw;
-        }
-    }
-
-    // Dispose order matters: release the client connection before stopping its local server.
+    // Локальное сохранение использует выделенный loopback-сервер и не требует аккаунта.
     using var localServerProcess = new LocalServerProcessOwner();
     using var activeConnection = new ClientConnectionLifetime(networkClient);
     var scene = new ShipBuilderScene(content.Blocks, networkClient);
-    Task<TcpGameClient>? interactiveLoginTask = null;
-    string? interactiveLoginAccount = null;
-    ClientLoginRequest? interactiveLoginRequest = null;
-    bool interactiveLoginStartsLocalServer = false;
+    Task<TcpGameClient>? localGameTask = null;
+    string? localPlayerName = null;
+    bool isLocalServerConnection = false;
     scene.GetCubeGeometry(out var cubeVertexData, out var cubeIndexData);
 
     var cubeVertices = new Vertex[cubeVertexData.Length / 6];
@@ -940,22 +852,19 @@ static unsafe void Run(string[] args)
     {
         Glfw.PollEvents();
 
-        // Авторизация из меню выполняется в том же процессе и использует уже созданное окно.
-        // Сетевое подключение идёт в фоне, чтобы не блокировать цикл отрисовки Vulkan/ImGui.
+        // Локальная игра запускает отдельный сервер, привязанный только к loopback.
+        // Учётная запись, пароль и ключ устройства для локального сохранения не используются.
         if (isLoginMenu
-            && interactiveLoginTask is null
+            && localGameTask is null
             && LoginMenuUi.TryTakeLocalServerRequest(out LocalServerLaunchRequest? localRequest)
             && localRequest is not null)
         {
             try
             {
-                localServerProcess.Stop();
-                LocalServerProcess serverProcess = localServerProcess.Start(localRequest.ServerPassword);
-                ClientLoginRequest localLogin = localRequest.Login;
-                interactiveLoginRequest = localLogin;
-                interactiveLoginStartsLocalServer = true;
-                interactiveLoginAccount = localLogin.AccountName;
-                interactiveLoginTask = Task.Run(() =>
+                isLocalServerConnection = true;
+                LocalServerProcess serverProcess = localServerProcess.Start(localRequest.AllowInvitedPlayers);
+                localPlayerName = localRequest.PlayerName;
+                localGameTask = Task.Run(() =>
                 {
                     Exception? lastError = null;
                     for (int attempt = 0; attempt < 40; attempt++)
@@ -964,12 +873,9 @@ static unsafe void Run(string[] args)
                             throw new InvalidOperationException("Локальный сервер завершился до подключения.");
                         try
                         {
-                            return TcpGameClient.ConnectAsync(
-                                localLogin.Host, localLogin.Port, content.Hash,
-                                playerKeyPath: profileStore.GetPrivateKeyPath(localLogin.ProfileId),
-                                userName: localLogin.AccountName, password: localLogin.AccountPassword,
-                                registerAccount: localLogin.RegisterAccount,
-                                serverAccessPassword: localLogin.ServerAccessPassword).GetAwaiter().GetResult();
+                            return TcpGameClient.ConnectLocalOfflineAsync(
+                                "127.0.0.1", 7777, content.Hash, localRequest.PlayerName)
+                                .GetAwaiter().GetResult();
                         }
                         catch (System.Net.Sockets.SocketException exception)
                             when (exception.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
@@ -978,7 +884,9 @@ static unsafe void Run(string[] args)
                             Thread.Sleep(500);
                         }
                     }
-                    throw new InvalidOperationException("Не удалось подключиться к локальному серверу после 20 секунд ожидания.", lastError);
+
+                    throw new InvalidOperationException(
+                        "Не удалось подключиться к локальному сохранению после 20 секунд ожидания.", lastError);
                 });
             }
             catch (Exception exception)
@@ -989,50 +897,55 @@ static unsafe void Run(string[] args)
         }
 
         if (isLoginMenu
-            && interactiveLoginTask is null
-            && LoginMenuUi.TryTakeLoginRequest(out ClientLoginRequest? loginRequest)
-            && loginRequest is not null)
-        {
-            interactiveLoginRequest = loginRequest;
-            interactiveLoginStartsLocalServer = false;
-            interactiveLoginAccount = loginRequest.AccountName;
-            interactiveLoginTask = Task.Run(() => TcpGameClient.ConnectAsync(
-                loginRequest.Host,
-                loginRequest.Port,
-                content.Hash,
-                playerKeyPath: profileStore.GetPrivateKeyPath(loginRequest.ProfileId),
-                userName: loginRequest.AccountName,
-                password: loginRequest.AccountPassword,
-                registerAccount: loginRequest.RegisterAccount,
-                serverAccessPassword: loginRequest.ServerAccessPassword));
-        }
-
-        if (interactiveLoginTask is { IsCompleted: true })
+            && localGameTask is null
+            && LoginMenuUi.TryTakeLocalGuestConnectRequest(out LocalGuestConnectRequest? guestRequest)
+            && guestRequest is not null)
         {
             try
             {
-                networkClient = interactiveLoginTask.GetAwaiter().GetResult();
-                activeConnection.Set(networkClient);
-                scene.AttachNetworkClient(networkClient, isLocalServer: localServerProcess.Current is not null);
-                isLoginMenu = false;
-                LoginMenuUi.ReportLoginSucceeded(
-                    interactiveLoginRequest
-                        ?? throw new InvalidOperationException("Не удалось восстановить параметры авторизации."),
-                    interactiveLoginStartsLocalServer);
-                Console.WriteLine($"Авторизация успешна: {interactiveLoginAccount}.");
+                isLocalServerConnection = false;
+                localPlayerName = guestRequest.PlayerName;
+                localGameTask = Task.Run(() =>
+                    TcpGameClient.ConnectLocalGuestAsync(
+                        "127.0.0.1",
+                        guestRequest.Port,
+                        content.Hash,
+                        guestRequest.PlayerName).GetAwaiter().GetResult());
             }
             catch (Exception exception)
             {
                 LoginMenuUi.ReportLoginFailure(exception.Message);
-                Console.Error.WriteLine($"Ошибка входа: {exception.Message}");
-                localServerProcess.Stop();
+            }
+        }
+
+        if (localGameTask is { IsCompleted: true })
+        {
+            try
+            {
+                networkClient = localGameTask.GetAwaiter().GetResult();
+                activeConnection.Set(networkClient);
+                scene.AttachNetworkClient(networkClient, isLocalServer: isLocalServerConnection);
+                isLoginMenu = false;
+                string connectedPlayerName = localPlayerName
+                    ?? throw new InvalidOperationException("Имя подключённого пилота потеряно.");
+                if (isLocalServerConnection)
+                    LoginMenuUi.ReportLocalGameStarted(connectedPlayerName);
+                else
+                    LoginMenuUi.ReportGuestGameStarted(connectedPlayerName);
+                Console.WriteLine($"Подключение завершено. Пилот: {connectedPlayerName}.");
+            }
+            catch (Exception exception)
+            {
+                LoginMenuUi.ReportLoginFailure(exception.Message);
+                Console.Error.WriteLine($"Ошибка подключения: {exception.Message}");
+                if (isLocalServerConnection)
+                    localServerProcess.Stop();
             }
             finally
             {
-                interactiveLoginTask = null;
-                interactiveLoginAccount = null;
-                interactiveLoginRequest = null;
-                interactiveLoginStartsLocalServer = false;
+                localGameTask = null;
+                localPlayerName = null;
+                isLocalServerConnection = false;
             }
         }
 
@@ -1303,9 +1216,9 @@ static unsafe void Run(string[] args)
     }
 
     // Если окно закрыли во время подключения, освобождаем клиент, когда handshake завершится.
-    if (interactiveLoginTask is not null)
+    if (localGameTask is not null)
     {
-        _ = interactiveLoginTask.ContinueWith(
+        _ = localGameTask.ContinueWith(
             completed =>
             {
                 if (completed.Status == TaskStatus.RanToCompletion)

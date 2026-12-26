@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Engine;
 using GameShared.Content;
 using GameShared.Networking;
@@ -12,6 +11,35 @@ using Starforge.Server.World;
 using Starforge.Server.Diagnostics;
 using Starforge.Server.Debugging;
 
+bool localOfflineMode = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
+bool localGuestConnectionsEnabled = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_GUESTS"), "1", StringComparison.Ordinal);
+if (!localOfflineMode)
+{
+    throw new InvalidOperationException(
+        "Удалённый режим Server отключён до интеграции Steam ticket validation. Запускайте локальное сохранение через главное меню клиента.");
+}
+
+string? configuredBindAddress = Environment.GetEnvironmentVariable("STARFORGE_BIND_ADDRESS");
+IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
+    ? IPAddress.Loopback
+    : IPAddress.Parse(configuredBindAddress);
+if (!IPAddress.IsLoopback(bindAddress))
+    throw new InvalidOperationException("Локальный offline-сервер обязан слушать только loopback.");
+
+string? configuredLocalPlayerId = Environment.GetEnvironmentVariable("STARFORGE_LOCAL_PLAYER_ID");
+if (!Guid.TryParse(configuredLocalPlayerId, out Guid localOfflinePlayerId) || localOfflinePlayerId == Guid.Empty)
+    throw new InvalidOperationException("Для локального сохранения требуется корректный STARFORGE_LOCAL_PLAYER_ID.");
+
+if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD")))
+{
+    throw new InvalidOperationException(
+        "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
+}
+
+// Fail closed before loading content or touching data directories: a manual standalone
+// Server launch must never migrate or create any save data while remote networking is disabled.
 var content = ContentLoader.Load();
 Console.WriteLine($"Сервер использует контент SHA-256: {content.Hash}");
 
@@ -22,50 +50,9 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
-// Публичный сервер может автоматически получать и обновлять доверенный CA-сертификат через ACME.
-// Для закрытого localhost/LAN сервера без публичного DNS используется OPAQUE-пароль доступа.
-AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
-using var tlsCertificateProvider = new TlsServerCertificateProvider(
-    dataDirectory,
-    allowExpiredForRenewal: acmeOptions is not null,
-    legacyPfxPath: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH"),
-    legacyPfxPassword: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD"));
-
-AcmeCertificateManager? acmeCertificateManager = null;
-using var acmeRenewalCancellation = new CancellationTokenSource();
-Task? acmeRenewalTask = null;
-
-if (acmeOptions is not null)
-{
-    acmeCertificateManager = new AcmeCertificateManager(dataDirectory, acmeOptions, tlsCertificateProvider);
-    await acmeCertificateManager.InitializeAsync();
-    Console.WriteLine($"TLS ACME включён для {acmeOptions.Domain}. " +
-        $"Сертификат действует до {tlsCertificateProvider.CurrentCertificate.NotAfter.ToUniversalTime():u}.");
-    acmeRenewalTask = acmeCertificateManager.RunRenewalLoopAsync(acmeRenewalCancellation.Token);
-}
-else
-{
-    Console.WriteLine("TLS локального сервера включён. Для закрытого доступа задайте STARFORGE_SERVER_ACCESS_PASSWORD.");
-}
-
-string identityRegistryPath = Environment.GetEnvironmentVariable("STARFORGE_PLAYER_REGISTRY_PATH")
-    ?? Path.Combine(dataDirectory, "players", "identity-registry.json");
-var identityRegistry = new PlayerIdentityRegistry(identityRegistryPath);
-string accountRegistryPath = Path.Combine(dataDirectory, "players", "accounts.json");
-var accountRegistry = new PlayerAccountRegistry(accountRegistryPath);
-Console.WriteLine($"Реестр ключей устройств: {identityRegistryPath}");
-Console.WriteLine($"Реестр учётных записей: {accountRegistryPath}");
-
-string? serverAccessPassword = Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD");
-ServerAccessPasswordService? serverAccessPasswordService =
-    string.IsNullOrEmpty(serverAccessPassword)
-        ? null
-        : ServerAccessPasswordService.CreateOrLoad(dataDirectory, serverAccessPassword);
-
-Console.WriteLine(
-    serverAccessPasswordService is null
-        ? "Пароль доступа к серверу отключён: клиентам требуется доверенный TLS-сертификат (CA)."
-        : "Включён закрытый доступ: пароль проверяется через OPAQUE, отпечаток TLS-сертификата не требуется.");
+// Online identity registries are intentionally not loaded by the production server.
+// The upcoming Steam integration will own the online identity mapping; local offline saves
+// use their save-slot PlayerId and do not require account or device-key registries.
 
 IReadOnlySet<Guid> developerPlayerIds;
 try
@@ -121,10 +108,11 @@ finally
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
-string? configuredBindAddress = Environment.GetEnvironmentVariable("STARFORGE_BIND_ADDRESS");
-IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
-    ? IPAddress.Any
-    : IPAddress.Parse(configuredBindAddress);
+Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
+Console.WriteLine(
+    localGuestConnectionsEnabled
+        ? "Приём приглашённых игроков включён: делитесь только TCP-портом 7777 через Porthole."
+        : "Приём приглашённых игроков выключен.");
 
 var networkServer = new TcpGameServer(
     bindAddress,
@@ -132,17 +120,21 @@ var networkServer = new TcpGameServer(
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),
-    identityRegistry,
-    accountRegistry,
-    snapshotStore,
-    tlsCertificateProvider.CurrentCertificate,
-    builderRoomStore,
-    tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
+    identityRegistry: null,
+    accountRegistry: null,
+    snapshotStore: snapshotStore,
+    builderRoomStore: builderRoomStore,
     developerPlayerIds: developerPlayerIds,
-    serverAccessPasswordService: serverAccessPasswordService,
     allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
-        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal));
+        && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
+    allowLocalOfflineConnections: localOfflineMode,
+    localOfflinePlayerId: localOfflinePlayerId,
+    allowLocalGuestConnections: localGuestConnectionsEnabled);
 networkServer.Start();
+Console.WriteLine(
+    localGuestConnectionsEnabled
+        ? "Приём приглашённых игроков включён: делитесь только TCP-портом 7777 через Porthole."
+        : "Приём приглашённых игроков выключен.");
 
 var loop = new FixedStepLoop();
 var sw = Stopwatch.StartNew();
@@ -219,12 +211,6 @@ if (parentControlTask is not null)
     await parentControlTask;
 
 Console.WriteLine("Сервер остановлен.");
-acmeRenewalCancellation.Cancel();
-if (acmeRenewalTask is not null)
-{
-    try { await acmeRenewalTask; }
-    catch (OperationCanceledException) { }
-}
 await networkServer.DisposeAsync();
 snapshotStore.Dispose();
 builderRoomStore.Dispose();
