@@ -245,19 +245,7 @@ public sealed class LocalServerProcess : IDisposable
     private static string? ResolveLegacyDeviceKeyPath(string legacyProfilesDirectory)
     {
         string manifestPath = Path.Combine(legacyProfilesDirectory, "profiles.json");
-        string markerPath = Path.Combine(legacyProfilesDirectory, "last-session-profile");
-        Guid? selectedProfileId = null;
-
-        if (File.Exists(markerPath))
-        {
-            if (!Guid.TryParseExact(File.ReadAllText(markerPath).Trim(), "N", out Guid markedId)
-                || markedId == Guid.Empty)
-            {
-                throw new InvalidDataException("Старый маркер последнего профиля повреждён.");
-            }
-
-            selectedProfileId = markedId;
-        }
+        Guid[] profileIds = [];
 
         if (File.Exists(manifestPath))
         {
@@ -275,7 +263,7 @@ public sealed class LocalServerProcess : IDisposable
                     throw new InvalidDataException("Старый манифест профилей имеет неподдерживаемый формат.");
                 }
 
-                Guid[] profileIds = profiles.EnumerateArray()
+                profileIds = profiles.EnumerateArray()
                     .Where(profile => profile.ValueKind == JsonValueKind.Object
                         && profile.TryGetProperty("id", out JsonElement id)
                         && id.ValueKind == JsonValueKind.String
@@ -283,25 +271,26 @@ public sealed class LocalServerProcess : IDisposable
                         && parsedId != Guid.Empty)
                     .Select(profile => Guid.Parse(profile.GetProperty("id").GetString()!))
                     .ToArray();
-
-                if (selectedProfileId.HasValue)
-                {
-                    if (!profileIds.Contains(selectedProfileId.Value))
-                        throw new InvalidDataException("Последний профиль отсутствует в старом манифесте.");
-                }
-                else if (profileIds.Length == 1)
-                {
-                    selectedProfileId = profileIds[0];
-                }
-                else if (profileIds.Length > 1)
-                {
-                    throw new InvalidDataException(
-                        "В старой установке несколько профилей, но нет маркера последнего использованного профиля. Невозможно безопасно определить владельца локального сохранения.");
-                }
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(manifestBytes);
+            }
+        }
+
+        // If several old profiles existed, prefer the unique one whose encrypted remembered
+        // session actually launched this local server. A more recent remote login is not enough.
+        Guid? selectedProfileId = TryGetUniqueLegacyLocalSessionProfileId(legacyProfilesDirectory);
+        if (profileIds.Length == 1)
+        {
+            selectedProfileId ??= profileIds[0];
+        }
+        else if (profileIds.Length > 1)
+        {
+            if (!selectedProfileId.HasValue || !profileIds.Contains(selectedProfileId.Value))
+            {
+                throw new InvalidDataException(
+                    "В старой установке несколько профилей, но нет единственной локальной сессии, чтобы безопасно определить владельца сохранения.");
             }
         }
 
@@ -325,6 +314,35 @@ public sealed class LocalServerProcess : IDisposable
             : Path.GetFullPath(configuredLegacyKey);
 
         return File.Exists(legacyKeyPath) ? legacyKeyPath : null;
+    }
+
+    private static Guid? TryGetUniqueLegacyLocalSessionProfileId(string legacyProfilesDirectory)
+    {
+        if (!Directory.Exists(legacyProfilesDirectory))
+            return null;
+
+        string[] profileDirectories = Directory.GetDirectories(legacyProfilesDirectory);
+        if (profileDirectories.Length > 64)
+            throw new InvalidDataException("Старый каталог локальных профилей превышает допустимое число записей.");
+
+        var localProfileIds = new List<Guid>();
+        foreach (string profileDirectory in profileDirectories)
+        {
+            string directoryName = Path.GetFileName(profileDirectory);
+            if (!Guid.TryParseExact(directoryName, "N", out Guid profileId) || profileId == Guid.Empty)
+                continue;
+
+            if (TryDecryptLegacyLocalRememberedUserName(profileId, profileDirectory) is not null)
+                localProfileIds.Add(profileId);
+        }
+
+        if (localProfileIds.Count > 1)
+        {
+            throw new InvalidDataException(
+                "Найдено несколько старых локальных сессий на разных профилях. Невозможно безопасно выбрать единственный ключ владельца сохранения.");
+        }
+
+        return localProfileIds.Count == 1 ? localProfileIds[0] : null;
     }
 
     private static string? TryLoadLegacyRememberedUserName(string legacyProfilesDirectory)
