@@ -157,6 +157,9 @@ public sealed class MultiplayerNetworkIntegrationTests
             "porthole pilot");
 
         Assert.Equal(originalGuestPlayerId, reconnectedGuest.PlayerId);
+        using var reconnectTimeout = new CancellationTokenSource(NetworkTimeout);
+        while (restartedServer.ConnectedClientCount != 1)
+            await Task.Delay(20, reconnectTimeout.Token);
         Assert.Equal(1, restartedServer.ConnectedClientCount);
     }
 
