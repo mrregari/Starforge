@@ -21,7 +21,7 @@ public sealed class DedicatedServerProcessIntegrationTests
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(15);
 
     [Fact]
-    public async Task ServerProcess_AcceptsLocalOfflineHostAndShutsDownCleanly()
+    public async Task ServerProcess_AcceptsHostAndSevenGuestsOverRealTcp()
     {
         string dataDirectory = Path.Combine(
             Path.GetTempPath(),
@@ -71,7 +71,7 @@ public sealed class DedicatedServerProcessIntegrationTests
             }
 
             startInfo.Environment["STARFORGE_LOCAL_OFFLINE"] = "1";
-            startInfo.Environment["STARFORGE_LOCAL_GUESTS"] = "0";
+            startInfo.Environment["STARFORGE_LOCAL_GUESTS"] = "1";
             startInfo.Environment["STARFORGE_BIND_ADDRESS"] = IPAddress.Loopback.ToString();
             startInfo.Environment["STARFORGE_PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             startInfo.Environment["STARFORGE_LOCAL_PLAYER_ID"] = saveOwner.ToString("D");
@@ -85,7 +85,7 @@ public sealed class DedicatedServerProcessIntegrationTests
             stderrPump = DrainAsync(server.StandardError, output, "stderr");
 
             GameContent content = ContentLoader.Load();
-            using TcpGameClient client = await ConnectWhenReadyAsync(
+            using TcpGameClient host = await ConnectWhenReadyAsync(
                 server,
                 IPAddress.Loopback.ToString(),
                 port,
@@ -93,20 +93,54 @@ public sealed class DedicatedServerProcessIntegrationTests
                 "Process Host",
                 output);
 
-            Assert.Equal(saveOwner, client.PlayerId);
+            Assert.Equal(saveOwner, host.PlayerId);
 
-            ServerMessage world = await ReadMessageAsync(
-                client, NetworkMessageTypes.WorldSnapshot, server, output);
-            Assert.NotNull(world.Blocks);
-            Assert.NotEmpty(world.Blocks!);
+            var guests = new List<TcpGameClient>();
+            try
+            {
+                for (int index = 1; index <= 7; index++)
+                {
+                    TcpGameClient guest = await TcpGameClient.ConnectLocalGuestAsync(
+                        IPAddress.Loopback.ToString(),
+                        port,
+                        content.Hash,
+                        $"Process Guest {index}");
+                    guests.Add(guest);
+                }
 
-            ServerMessage entities = await ReadMessageAsync(
-                client, NetworkMessageTypes.EntitySnapshot, server, output);
-            Assert.NotNull(entities.Entities);
-            Assert.NotEmpty(entities.Entities!);
+                Assert.Equal(7, guests.Count);
+                Assert.Equal(8, guests.Select(guest => guest.PlayerId).Append(host.PlayerId).Distinct().Count());
+                Assert.All(guests, guest => Assert.NotEqual(saveOwner, guest.PlayerId));
 
-            // Closing the client first exercises the normal disconnect-save path.
-            client.Dispose();
+                ServerMessage world = await ReadMessageAsync(
+                    host, NetworkMessageTypes.WorldSnapshot, server, output);
+                Assert.NotNull(world.Blocks);
+                Assert.NotEmpty(world.Blocks!);
+
+                ServerMessage entities = await ReadMessageAsync(
+                    host, NetworkMessageTypes.EntitySnapshot, server, output);
+                Assert.NotNull(entities.Entities);
+                Assert.NotEmpty(entities.Entities!);
+
+                // At least one invited client must also receive the production server's
+                // private Builder/world snapshots, not only an accepted handshake.
+                ServerMessage guestWorld = await ReadMessageAsync(
+                    guests[0], NetworkMessageTypes.WorldSnapshot, server, output);
+                Assert.NotNull(guestWorld.Blocks);
+                Assert.NotEmpty(guestWorld.Blocks!);
+                ServerMessage guestEntities = await ReadMessageAsync(
+                    guests[0], NetworkMessageTypes.EntitySnapshot, server, output);
+                Assert.NotNull(guestEntities.Entities);
+                Assert.NotEmpty(guestEntities.Entities!);
+            }
+            finally
+            {
+                foreach (TcpGameClient guest in guests)
+                    guest.Dispose();
+            }
+
+            // Closing the host first exercises the normal disconnect-save path.
+            host.Dispose();
             await server.StandardInput.WriteLineAsync("shutdown");
             using var shutdownTimeout = new CancellationTokenSource(ShutdownTimeout);
             await server.WaitForExitAsync(shutdownTimeout.Token);
