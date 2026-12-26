@@ -82,6 +82,19 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task ServerWithOnlineLoginDisabled_RejectsLegacyAccountAuthentication()
+    {
+        await using RunningServer server = RunningServer.Start(allowLegacyAccountAuthentication: false);
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
     public async Task SectorChat_BroadcastsMessagesBetweenEightAuthenticatedPlayers()
     {
         await using RunningServer server = RunningServer.Start();
@@ -2700,7 +2713,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             ECDsa? developerKey,
             bool withWeaponModule,
             bool withMiningModule,
-            Guid localOfflinePlayerId = default)
+            Guid localOfflinePlayerId = default,
+            bool allowLegacyAccountAuthentication = true)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -2736,7 +2750,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 developerPlayerIds: developerPlayerIds,
                 allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
                 localOfflinePlayerId: localOfflinePlayerId,
-                allowLegacyAccountAuthentication: localOfflinePlayerId == Guid.Empty);
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -2760,15 +2774,31 @@ public sealed class MultiplayerNetworkIntegrationTests
             bool withPropulsionModules = false,
             ECDsa? developerKey = null,
             bool withWeaponModule = false,
-            bool withMiningModule = false) =>
-            new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule, withMiningModule);
+            bool withMiningModule = false,
+            bool allowLegacyAccountAuthentication = true) =>
+            new(
+                ContentLoader.Load(),
+                persistenceDirectory,
+                withPropulsionModules,
+                developerKey,
+                withWeaponModule,
+                withMiningModule,
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
 
         public static RunningServer StartLocalOffline(Guid playerId)
         {
             if (playerId == Guid.Empty)
                 throw new ArgumentException("Локальное сохранение требует постоянного PlayerId.", nameof(playerId));
 
-            return new(ContentLoader.Load(), null, false, null, false, false, playerId);
+            return new(
+                ContentLoader.Load(),
+                null,
+                false,
+                null,
+                false,
+                false,
+                localOfflinePlayerId: playerId,
+                allowLegacyAccountAuthentication: false);
         }
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
