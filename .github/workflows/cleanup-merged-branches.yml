@@ -52,6 +52,9 @@ jobs:
             echo "::error::Default branch ref ${default_ref} was not fetched."
             exit 1
           }
+          # The default-branch SHA is used by the ancestor check below. Deletions
+          # lease this ref too, so a force-push cannot make that check stale.
+          default_sha="$(git rev-parse "${default_ref}^{commit}")"
 
           dry_run=false
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "true" ]]; then
@@ -107,8 +110,28 @@ jobs:
                   continue
                 fi
 
-                if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
-                  echo "::error::Could not delete duplicate ${branch}; its tip may have changed or the Actions token lacks contents:write."
+                if ! git fetch --quiet origin "+refs/heads/${duplicate_keeper}:refs/remotes/origin/${duplicate_keeper}"; then
+                  echo "KEEP ${branch}: duplicate keeper ${duplicate_keeper} could not be refreshed"
+                  ((skipped+=1))
+                  continue
+                fi
+
+                current_keeper_sha="$(git rev-parse "refs/remotes/origin/${duplicate_keeper}^{commit}")"
+                if [[ "${current_keeper_sha}" != "${keeper_sha}" ]]; then
+                  echo "KEEP ${branch}: duplicate keeper ${duplicate_keeper} changed during cleanup"
+                  ((skipped+=1))
+                  continue
+                fi
+
+                # Atomic update with leases on both refs: keep the canonical branch
+                # at the exact same SHA while deleting only its duplicate alias.
+                if ! git push --atomic \
+                  --force-with-lease="refs/heads/${branch}:${listed_sha}" \
+                  --force-with-lease="refs/heads/${duplicate_keeper}:${keeper_sha}" \
+                  origin \
+                  ":refs/heads/${branch}" \
+                  "refs/remotes/origin/${duplicate_keeper}:refs/heads/${duplicate_keeper}"; then
+                  echo "::error::Could not atomically delete duplicate ${branch}; one of the refs changed or the Actions token lacks contents:write."
                   exit 1
                 fi
                 echo "DELETED duplicate ${branch}; kept ${duplicate_keeper} (${listed_sha})"
@@ -129,10 +152,15 @@ jobs:
               continue
             fi
 
-            # Atomic compare-and-delete: the remote ref is deleted only if its SHA
-            # is still exactly the one returned by the branch inventory above.
-            if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
-              echo "::error::Could not delete ${branch}; its tip may have changed or the Actions token lacks contents:write."
+            # Delete atomically only while both the branch tip and the exact
+            # default-branch version used for the ancestor check remain unchanged.
+            if ! git push --atomic \
+              --force-with-lease="refs/heads/${branch}:${listed_sha}" \
+              --force-with-lease="refs/heads/${default_branch}:${default_sha}" \
+              origin \
+              ":refs/heads/${branch}" \
+              "${default_ref}:refs/heads/${default_branch}"; then
+              echo "::error::Could not atomically delete ${branch}; its tip/default branch may have changed or the Actions token lacks contents:write."
               exit 1
             fi
             echo "DELETED ${branch} (${listed_sha})"
