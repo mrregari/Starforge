@@ -31,6 +31,44 @@ public sealed class MultiplayerNetworkIntegrationTests
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task LocalOfflineHandshake_UsesSaveOwnerWithoutAccountOrDeviceKey()
+    {
+        Guid savePlayerId = Guid.NewGuid();
+        await using RunningServer server = RunningServer.StartLocalOffline(savePlayerId);
+        using var client = new TcpClient { NoDelay = true };
+        await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port);
+        await using NetworkStream stream = client.GetStream();
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        var request = new ClientHandshake(
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            PublicKey: string.Empty,
+            UserName: "Local Pilot",
+            Password: string.Empty,
+            RegisterAccount: false,
+            LocalOffline: true);
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        string? line = await reader.ReadLineAsync(timeout.Token);
+        Assert.False(string.IsNullOrWhiteSpace(line));
+        ServerHandshakeResponse response = JsonSerializer.Deserialize<ServerHandshakeResponse>(line!, JsonOptions)
+            ?? throw new InvalidDataException("Сервер не прислал ответ локального handshake.");
+
+        Assert.True(response.Accepted, response.Message);
+        Assert.Equal(NetworkProtocol.Version, response.ProtocolVersion);
+        Assert.Equal(server.Content.Hash, response.ContentHash);
+        Assert.Equal(savePlayerId, response.PlayerId);
+        Assert.False(server.AccountExists("Local Pilot"));
+        Assert.Equal(1, server.ConnectedClientCount);
+    }
+
+    [Fact]
     public async Task SectorChat_BroadcastsMessagesBetweenEightAuthenticatedPlayers()
     {
         await using RunningServer server = RunningServer.Start();
@@ -2642,7 +2680,14 @@ public sealed class MultiplayerNetworkIntegrationTests
         private static readonly byte[] SectorTestKey =
             SHA256.HashData(Encoding.UTF8.GetBytes("Starforge sector integration test key; not for production."));
 
-        private RunningServer(GameContent content, string? persistenceDirectory, bool withPropulsionModules, ECDsa? developerKey, bool withWeaponModule, bool withMiningModule)
+        private RunningServer(
+            GameContent content,
+            string? persistenceDirectory,
+            bool withPropulsionModules,
+            ECDsa? developerKey,
+            bool withWeaponModule,
+            bool withMiningModule,
+            Guid localOfflinePlayerId = default)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -2675,7 +2720,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                 snapshotStore: sectorSnapshotStore,
                 tlsCertificate: _certificate,
                 builderRoomStore: builderRoomStore,
-                developerPlayerIds: developerPlayerIds);
+                developerPlayerIds: developerPlayerIds,
+                allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
+                localOfflinePlayerId: localOfflinePlayerId);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -2701,6 +2748,14 @@ public sealed class MultiplayerNetworkIntegrationTests
             bool withWeaponModule = false,
             bool withMiningModule = false) =>
             new(ContentLoader.Load(), persistenceDirectory, withPropulsionModules, developerKey, withWeaponModule, withMiningModule);
+
+        public static RunningServer StartLocalOffline(Guid playerId)
+        {
+            if (playerId == Guid.Empty)
+                throw new ArgumentException("Локальное сохранение требует постоянного PlayerId.", nameof(playerId));
+
+            return new(ContentLoader.Load(), null, false, null, false, false, playerId);
+        }
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
         {
