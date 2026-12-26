@@ -118,39 +118,46 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
-    public async Task LocalGuestReconnectWithSameNickname_ReusesIdentityAndRestoresAvailability()
+    public async Task LocalGuestReconnectWithSameNickname_ReusesIdentityAfterHostRestart()
     {
         Guid saveOwner = Guid.NewGuid();
-        await using RunningServer server = RunningServer.StartLocalOffline(
+        Guid originalGuestPlayerId;
+
+        await using (RunningServer firstServer = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true))
+        {
+            using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
+                IPAddress.Loopback.ToString(),
+                firstServer.EndPoint.Port,
+                firstServer.Content.Hash,
+                "Porthole Pilot");
+            originalGuestPlayerId = firstGuest.PlayerId;
+
+            InvalidOperationException duplicate = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => TcpGameClient.ConnectLocalGuestAsync(
+                    IPAddress.Loopback.ToString(),
+                    firstServer.EndPoint.Port,
+                    firstServer.Content.Hash,
+                    "porthole pilot"));
+            Assert.Contains("уже подключён", duplicate.Message.ToLowerInvariant());
+
+            firstGuest.Dispose();
+            await WaitForPlayerDisconnectAsync(firstServer);
+        }
+
+        // Guest ownership must remain reproducible after the host server process is restarted.
+        await using RunningServer restartedServer = RunningServer.StartLocalOffline(
             saveOwner,
             allowLocalGuestConnections: true);
-
-        using TcpGameClient firstGuest = await TcpGameClient.ConnectLocalGuestAsync(
-            IPAddress.Loopback.ToString(),
-            server.EndPoint.Port,
-            server.Content.Hash,
-            "Porthole Pilot");
-        Guid originalGuestPlayerId = firstGuest.PlayerId;
-
-        InvalidOperationException duplicate = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => TcpGameClient.ConnectLocalGuestAsync(
-                IPAddress.Loopback.ToString(),
-                server.EndPoint.Port,
-                server.Content.Hash,
-                "porthole pilot"));
-        Assert.Contains("уже подключён", duplicate.Message.ToLowerInvariant());
-
-        firstGuest.Dispose();
-        await WaitForPlayerDisconnectAsync(server);
-
         using TcpGameClient reconnectedGuest = await TcpGameClient.ConnectLocalGuestAsync(
             IPAddress.Loopback.ToString(),
-            server.EndPoint.Port,
-            server.Content.Hash,
+            restartedServer.EndPoint.Port,
+            restartedServer.Content.Hash,
             "porthole pilot");
 
         Assert.Equal(originalGuestPlayerId, reconnectedGuest.PlayerId);
-        Assert.Equal(1, server.ConnectedClientCount);
+        Assert.Equal(1, restartedServer.ConnectedClientCount);
     }
 
     [Fact]
