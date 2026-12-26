@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using GameShared.Security;
 using Starforge.Client;
+using Xunit;
 
 namespace Starforge.Tests;
 
