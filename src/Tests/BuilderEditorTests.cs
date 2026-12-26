@@ -211,11 +211,11 @@ public sealed class BuilderEditorTests
 
             string? commandLine = await reader.ReadLineAsync(timeout.Token);
             Assert.False(string.IsNullOrWhiteSpace(commandLine));
-            ClientBlockBatchCommand command = JsonSerializer.Deserialize<ClientBlockBatchCommand>(
-                commandLine!, jsonOptions)
-                ?? throw new InvalidDataException("Пустая команда удаления.");
+            ClientSpatialBlockRemoveCommand command =
+                JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(commandLine!, jsonOptions)
+                ?? throw new InvalidDataException("Пустая команда удаления пространственных блоков.");
             Assert.True(command.IsValid);
-            Assert.All(command.Edits!, edit => Assert.Equal((ushort)0, edit.BlockId));
+            Assert.NotEmpty(command.InstanceIds!);
 
             var rejected = new ServerMessage(
                 NetworkMessageTypes.CommandResult,
@@ -235,14 +235,36 @@ public sealed class BuilderEditorTests
         var scene = new ShipBuilderScene(registry, client);
         var input = new InputState();
 
-        var targetCell = (
-            scene.Ship.Core.X + 1,
-            scene.Ship.Core.Y,
-            scene.Ship.Core.Z);
-        SpatialBlock target = scene.Ship.EnumerateSpatialBlocks()
-            .First(block => scene.Ship.TryGetLegacyCell(block.InstanceId, out var cell)
-                && cell == targetCell);
-        var hit = FindBuilderHit(scene, new HashSet<long> { target.InstanceId });
+        // Isolate the core and add one known freeform block so the raycast target
+        // is visible and the scene uses the spatial-removal request path.
+        var starterCells = new List<(int X, int Y, int Z)>();
+        for (int z = 0; z < scene.Ship.Grid.SizeZ; z++)
+        for (int y = 0; y < scene.Ship.Grid.SizeY; y++)
+        for (int x = 0; x < scene.Ship.Grid.SizeX; x++)
+        {
+            if ((x, y, z) != scene.Ship.Core && !scene.Ship.Grid.GetBlock(x, y, z).IsAir)
+                starterCells.Add((x, y, z));
+        }
+        scene.Ship.RemoveBlocks(starterCells);
+        long coreInstanceId = scene.Ship.CoreSpatialInstanceId;
+        foreach (SpatialBlock block in scene.Ship.SpatialBlocks
+                     .Where(block => block.InstanceId != coreInstanceId)
+                     .ToArray())
+        {
+            scene.Ship.TryRemoveSpatialBlock(block.InstanceId);
+        }
+
+        ushort hullId = registry.Get("block_hull").Id;
+        Vector3 placementCenter = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Assert.True(scene.Ship.TryPlaceSpatialBlocks(
+        [
+            new SpatialBlockPlacement(
+                hullId,
+                new BlockInstanceGeometry(placementCenter, BlockDimensions.Unit, Quaternion.Identity))
+        ], out long[] placedIds));
+        long targetInstanceId = Assert.Single(placedIds);
+        var hit = FindBuilderHit(scene, new HashSet<long> { targetInstanceId });
 
         input.OnCursorPos(hit.X, hit.Y);
         input.OnMouseButton(GlfwMouseButton.Middle, GlfwButtonAction.Press);
