@@ -1,0 +1,133 @@
+name: Cleanup merged branches
+
+on:
+  # Clean up branches as soon as a PR lands on the default branch.
+  push:
+    branches:
+      - master
+  # Manual runs default to a dry-run. Set dry_run=false only when the report looks right.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only report eligible branches; do not delete them"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: cleanup-merged-branches
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Remove branches already merged into master
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Delete safely merged branches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          git fetch --force --prune origin "+refs/heads/*:refs/remotes/origin/*"
+
+          default_branch="$(gh api "repos/${REPOSITORY}" --jq '.default_branch')"
+          default_ref="refs/remotes/origin/${default_branch}"
+          git show-ref --verify --quiet "${default_ref}" || {
+            echo "::error::Default branch ref ${default_ref} was not fetched."
+            exit 1
+          }
+
+          dry_run=false
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "true" ]]; then
+            dry_run=true
+          fi
+
+          active_pr_refs="$(gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" --jq '.[] | [.head.ref, .base.ref] | @tsv')"
+          branch_rows="$(gh api --paginate "repos/${REPOSITORY}/branches?per_page=100" --jq '.[] | [.name, .commit.sha, (.protected | tostring)] | @tsv')"
+
+          deleted=0
+          skipped=0
+          candidates=0
+
+          while IFS=$'\t' read -r branch listed_sha protected; do
+            [[ -z "${branch}" ]] && continue
+
+            if [[ "${branch}" == "${default_branch}" ]]; then
+              echo "KEEP ${branch}: default branch"
+              ((skipped+=1))
+              continue
+            fi
+
+            if [[ "${protected}" == "true" ]]; then
+              echo "KEEP ${branch}: protected"
+              ((skipped+=1))
+              continue
+            fi
+
+            if printf '%s\n' "${active_pr_refs}" | awk -F '\t' -v candidate="${branch}" '$1 == candidate || $2 == candidate { found=1 } END { exit !found }'; then
+              echo "KEEP ${branch}: referenced by an open pull request"
+              ((skipped+=1))
+              continue
+            fi
+
+            if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
+              echo "KEEP ${branch}: tip is not an ancestor of ${default_branch}"
+              ((skipped+=1))
+              continue
+            fi
+
+            # Refresh the exact ref before deletion. If it moved after enumeration,
+            # keep it for a later run instead of deleting newly pushed work.
+            if ! git fetch --quiet origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+              echo "KEEP ${branch}: could not refresh branch tip"
+              ((skipped+=1))
+              continue
+            fi
+
+            current_sha="$(git rev-parse "refs/remotes/origin/${branch}^{commit}")"
+            if [[ "${current_sha}" != "${listed_sha}" ]]; then
+              echo "KEEP ${branch}: branch changed during cleanup"
+              ((skipped+=1))
+              continue
+            fi
+
+            if ! git merge-base --is-ancestor "${current_sha}" "${default_ref}"; then
+              echo "KEEP ${branch}: refreshed tip is not merged"
+              ((skipped+=1))
+              continue
+            fi
+
+            ((candidates+=1))
+            if [[ "${dry_run}" == "true" ]]; then
+              echo "DRY-RUN would delete ${branch} (${current_sha})"
+              continue
+            fi
+
+            gh api --method DELETE "repos/${REPOSITORY}/git/refs/heads/${branch}"
+            echo "DELETED ${branch} (${current_sha})"
+            ((deleted+=1))
+          done <<< "${branch_rows}"
+
+          {
+            echo "### Merged branch cleanup"
+            echo "- Default branch: ${default_branch}"
+            echo "- Mode: ${dry_run:+dry-run}"
+            echo "- Eligible branches: ${candidates}"
+            echo "- Deleted branches: ${deleted}"
+            echo "- Preserved branches: ${skipped}"
+          } >> "${GITHUB_STEP_SUMMARY}"
