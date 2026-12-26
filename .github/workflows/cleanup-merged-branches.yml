@@ -99,7 +99,7 @@ jobs:
             esac
 
             if [[ -n "${duplicate_keeper}" ]]; then
-              keeper_sha="$(printf '%s\\n' "${branch_rows}" | awk -F '\\t' -v candidate="${duplicate_keeper}" '$1 == candidate { print $2; exit }')"
+              keeper_sha="$(printf '%s\n' "${branch_rows}" | awk -F '\t' -v candidate="${duplicate_keeper}" '$1 == candidate { print $2; exit }')"
               if [[ -n "${keeper_sha}" && "${keeper_sha}" == "${listed_sha}" ]]; then
                 ((candidates+=1))
                 if [[ "${dry_run}" == "true" ]]; then
