@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using Engine;
 using GameShared.Content;
 using GameShared.Networking;
@@ -47,38 +46,9 @@ if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_A
         "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
 }
 
-// Серверный TLS остаётся транспортной основой для будущей Steam-аутентификации.
-// Локальное offline-сохранение принимает только loopback TCP и не использует этот TLS-канал.
-AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
-using var tlsCertificateProvider = new TlsServerCertificateProvider(
-    dataDirectory,
-    allowExpiredForRenewal: acmeOptions is not null,
-    legacyPfxPath: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PATH"),
-    legacyPfxPassword: Environment.GetEnvironmentVariable("STARFORGE_TLS_CERT_PASSWORD"));
-
-AcmeCertificateManager? acmeCertificateManager = null;
-using var acmeRenewalCancellation = new CancellationTokenSource();
-Task? acmeRenewalTask = null;
-
-if (acmeOptions is not null)
-{
-    acmeCertificateManager = new AcmeCertificateManager(dataDirectory, acmeOptions, tlsCertificateProvider);
-    await acmeCertificateManager.InitializeAsync();
-    Console.WriteLine($"TLS ACME включён для {acmeOptions.Domain}. " +
-        $"Сертификат действует до {tlsCertificateProvider.CurrentCertificate.NotAfter.ToUniversalTime():u}.");
-    acmeRenewalTask = acmeCertificateManager.RunRenewalLoopAsync(acmeRenewalCancellation.Token);
-}
-else
-{
-    Console.WriteLine("TLS identity подготовлена. Удалённая авторизация отключена до интеграции Steam.");
-}
-
 // Online identity registries are intentionally not loaded by the production server.
 // The upcoming Steam integration will own the online identity mapping; local offline saves
 // use their save-slot PlayerId and do not require account or device-key registries.
-
-ServerAccessPasswordService? serverAccessPasswordService = null;
-Console.WriteLine("Парольная авторизация отключена. Онлайн-вход будет доступен только после интеграции Steam ticket validation.");
 
 IReadOnlySet<Guid> developerPlayerIds;
 try
@@ -134,9 +104,6 @@ finally
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
-if (serverAccessPasswordService is not null)
-    throw new InvalidOperationException("Локальный offline-сервер не должен использовать пароль доступа.");
-
 Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
 
 var networkServer = new TcpGameServer(
@@ -148,11 +115,8 @@ var networkServer = new TcpGameServer(
     identityRegistry: null,
     accountRegistry: null,
     snapshotStore: snapshotStore,
-    tlsCertificate: tlsCertificateProvider.CurrentCertificate,
     builderRoomStore: builderRoomStore,
-    tlsCertificateContextProvider: () => tlsCertificateProvider.CurrentContext,
     developerPlayerIds: developerPlayerIds,
-    serverAccessPasswordService: serverAccessPasswordService,
     allowLocalArenaCollisionToggle: IPAddress.IsLoopback(bindAddress)
         && string.Equals(Environment.GetEnvironmentVariable("STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"), "1", StringComparison.Ordinal),
     allowLocalOfflineConnections: localOfflineMode,
@@ -234,12 +198,6 @@ if (parentControlTask is not null)
     await parentControlTask;
 
 Console.WriteLine("Сервер остановлен.");
-acmeRenewalCancellation.Cancel();
-if (acmeRenewalTask is not null)
-{
-    try { await acmeRenewalTask; }
-    catch (OperationCanceledException) { }
-}
 await networkServer.DisposeAsync();
 snapshotStore.Dispose();
 builderRoomStore.Dispose();
