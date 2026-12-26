@@ -22,6 +22,31 @@ string dataDirectory = string.IsNullOrWhiteSpace(configuredDataDirectory)
 Directory.CreateDirectory(dataDirectory);
 Console.WriteLine($"Локальные данные сервера: {dataDirectory}");
 
+bool localOfflineMode = string.Equals(
+    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
+if (!localOfflineMode)
+{
+    throw new InvalidOperationException(
+        "Удалённый режим Server отключён до интеграции Steam ticket validation. Запускайте локальное сохранение через главное меню клиента.");
+}
+
+string? configuredBindAddress = Environment.GetEnvironmentVariable("STARFORGE_BIND_ADDRESS");
+IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
+    ? IPAddress.Loopback
+    : IPAddress.Parse(configuredBindAddress);
+if (!IPAddress.IsLoopback(bindAddress))
+    throw new InvalidOperationException("Локальный offline-сервер обязан слушать только loopback.");
+
+string? configuredLocalPlayerId = Environment.GetEnvironmentVariable("STARFORGE_LOCAL_PLAYER_ID");
+if (!Guid.TryParse(configuredLocalPlayerId, out Guid localOfflinePlayerId) || localOfflinePlayerId == Guid.Empty)
+    throw new InvalidOperationException("Для локального сохранения требуется корректный STARFORGE_LOCAL_PLAYER_ID.");
+
+if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD")))
+{
+    throw new InvalidOperationException(
+        "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
+}
+
 // Серверный TLS остаётся транспортной основой для будущей Steam-аутентификации.
 // Локальное offline-сохранение принимает только loopback TCP и не использует этот TLS-канал.
 AcmeTlsOptions? acmeOptions = AcmeTlsOptions.FromEnvironment();
@@ -51,12 +76,6 @@ else
 // Online identity registries are intentionally not loaded by the production server.
 // The upcoming Steam integration will own the online identity mapping; local offline saves
 // use their save-slot PlayerId and do not require account or device-key registries.
-
-if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STARFORGE_SERVER_ACCESS_PASSWORD")))
-{
-    throw new InvalidOperationException(
-        "Парольная авторизация Starforge отключена. Онлайн-вход будет доступен только через Steam; удалите STARFORGE_SERVER_ACCESS_PASSWORD.");
-}
 
 ServerAccessPasswordService? serverAccessPasswordService = null;
 Console.WriteLine("Парольная авторизация отключена. Онлайн-вход будет доступен только после интеграции Steam ticket validation.");
@@ -115,28 +134,10 @@ finally
 }
 
 // Фабрика создаёт отдельную стартовую конструкцию для каждого вошедшего в песочницу игрока.
-string? configuredBindAddress = Environment.GetEnvironmentVariable("STARFORGE_BIND_ADDRESS");
-IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
-    ? IPAddress.Any
-    : IPAddress.Parse(configuredBindAddress);
+if (serverAccessPasswordService is not null)
+    throw new InvalidOperationException("Локальный offline-сервер не должен использовать пароль доступа.");
 
-bool localOfflineMode = string.Equals(
-    Environment.GetEnvironmentVariable("STARFORGE_LOCAL_OFFLINE"), "1", StringComparison.Ordinal);
-Guid localOfflinePlayerId = Guid.Empty;
-if (localOfflineMode)
-{
-    if (!IPAddress.IsLoopback(bindAddress))
-        throw new InvalidOperationException("Локальный offline-сервер обязан слушать только loopback.");
-
-    string? configuredLocalPlayerId = Environment.GetEnvironmentVariable("STARFORGE_LOCAL_PLAYER_ID");
-    if (!Guid.TryParse(configuredLocalPlayerId, out localOfflinePlayerId) || localOfflinePlayerId == Guid.Empty)
-        throw new InvalidOperationException("Для локального сохранения требуется корректный STARFORGE_LOCAL_PLAYER_ID.");
-
-    if (serverAccessPasswordService is not null)
-        throw new InvalidOperationException("Локальный offline-сервер не должен использовать пароль доступа.");
-
-    Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
-}
+Console.WriteLine($"Режим одиночного сохранения: offline, PlayerId={localOfflinePlayerId}.");
 
 var networkServer = new TcpGameServer(
     bindAddress,
