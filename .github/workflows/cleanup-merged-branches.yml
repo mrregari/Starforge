@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - master
+  # Pull requests run report-only against the real branch inventory.
+  pull_request:
   # Manual runs default to a dry-run. Set dry_run=false only when the report looks right.
   workflow_dispatch:
     inputs:
@@ -53,9 +55,13 @@ jobs:
             exit 1
           }
 
-          dry_run=false
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "true" ]]; then
-            dry_run=true
+          # Only push-to-master and an explicitly approved manual run may delete.
+          # Pull requests always produce a report without modifying remote refs.
+          dry_run=true
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            dry_run=false
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "false" ]]; then
+            dry_run=false
           fi
 
           active_pr_refs="$(gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" --jq '.[] | [.head.ref, .base.ref] | @tsv')"
