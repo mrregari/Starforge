@@ -12,7 +12,7 @@ public sealed class LocalServerProcess : IDisposable
     private LocalServerProcess(Process process) => _process = process;
     public bool HasExited => _process.HasExited;
 
-    public static LocalServerProcess Start()
+    public static LocalServerProcess Start(bool enableLobby = false)
     {
         string executableName = OperatingSystem.IsWindows() ? "Server.exe" : "Server";
         string directory = FindServerDirectory(executableName);
@@ -49,6 +49,7 @@ public sealed class LocalServerProcess : IDisposable
         info.Environment["STARFORGE_DATA_DIR"] = dataDirectory;
         info.Environment["STARFORGE_BIND_ADDRESS"] = IPAddress.Loopback.ToString();
         info.Environment["STARFORGE_LOCAL_OFFLINE"] = "1";
+        info.Environment["STARFORGE_LOCAL_LOBBY"] = enableLobby ? "1" : "0";
         info.Environment["STARFORGE_LOCAL_PLAYER_ID"] = localPlayerId;
         info.Environment["STARFORGE_ALLOW_LOCAL_ARENA_TOGGLE"] = "1";
         info.Environment["STARFORGE_PARENT_CONTROL"] = "1";
@@ -150,10 +151,10 @@ public sealed class LocalServerProcessOwner : IDisposable
 
     public LocalServerProcess? Current => Volatile.Read(ref _process);
 
-    public LocalServerProcess Start()
+    public LocalServerProcess Start(bool enableLobby = false)
     {
         Stop();
-        LocalServerProcess process = LocalServerProcess.Start();
+        LocalServerProcess process = LocalServerProcess.Start(enableLobby);
         Volatile.Write(ref _process, process);
         return process;
     }
