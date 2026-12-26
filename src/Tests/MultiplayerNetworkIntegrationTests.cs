@@ -69,6 +69,44 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task LocalGuestHandshake_RequiresHostOptInAndGetsDistinctIdentity()
+    {
+        Guid saveOwner = Guid.NewGuid();
+
+        await using (RunningServer closedServer = RunningServer.StartLocalOffline(saveOwner))
+        {
+            ServerHandshakeResponse rejected = await ConnectLocalGuestHandshakeAsync(closedServer, "Invited Pilot");
+            Assert.False(rejected.Accepted);
+            Assert.Contains("Режим подключения не разрешён", rejected.Message);
+        }
+
+        await using (RunningServer openServer = RunningServer.StartLocalOffline(
+            saveOwner,
+            allowLocalGuestConnections: true))
+        {
+            ServerHandshakeResponse accepted = await ConnectLocalGuestHandshakeAsync(openServer, "Invited Pilot");
+            Assert.True(accepted.Accepted, accepted.Message);
+            Assert.NotEqual(Guid.Empty, accepted.PlayerId);
+            Assert.NotEqual(saveOwner, accepted.PlayerId);
+            Assert.False(openServer.AccountExists("Invited Pilot"));
+        }
+    }
+
+    [Fact]
+    public async Task RegularServer_RejectsLocalGuestHandshake()
+    {
+        await using RunningServer server = RunningServer.Start();
+        await using TestPeer peer = await TestPeer.OpenAsync(
+            server,
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            localGuest: true);
+
+        Assert.False(peer.Handshake.Accepted);
+        Assert.Contains("Режим подключения не разрешён", peer.Handshake.Message);
+    }
+
+    [Fact]
     public async Task RegularServer_RejectsLocalOfflineHandshake()
     {
         await using RunningServer server = RunningServer.Start();
@@ -2686,6 +2724,37 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
     }
 
+    private static async Task<ServerHandshakeResponse> ConnectLocalGuestHandshakeAsync(
+        RunningServer server,
+        string displayName)
+    {
+        using var client = new TcpClient { NoDelay = true };
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        await client.ConnectAsync(server.EndPoint.Address, server.EndPoint.Port, timeout.Token);
+        using NetworkStream stream = client.GetStream();
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        var request = new ClientHandshake(
+            NetworkProtocol.Version,
+            server.Content.Hash,
+            PublicKey: string.Empty,
+            UserName: string.Empty,
+            Password: string.Empty,
+            RegisterAccount: false,
+            DisplayName: displayName,
+            LocalGuest: true);
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request, JsonOptions));
+
+        string? line = await reader.ReadLineAsync(timeout.Token);
+        Assert.False(string.IsNullOrWhiteSpace(line));
+        return JsonSerializer.Deserialize<ServerHandshakeResponse>(line!, JsonOptions)
+            ?? throw new InvalidDataException("Сервер не прислал ответ гостевого handshake.");
+    }
+
     private static async Task WaitForPlayerDisconnectAsync(RunningServer server)
     {
         using var timeout = new CancellationTokenSource(NetworkTimeout);
@@ -2715,7 +2784,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             bool withWeaponModule,
             bool withMiningModule,
             Guid localOfflinePlayerId = default,
-            bool allowLegacyAccountAuthentication = true)
+            bool allowLegacyAccountAuthentication = true,
+            bool allowLocalGuestConnections = false)
         {
             Content = content;
             _certificate = CreateServerCertificate();
@@ -2751,7 +2821,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 developerPlayerIds: developerPlayerIds,
                 allowLocalOfflineConnections: localOfflinePlayerId != Guid.Empty,
                 localOfflinePlayerId: localOfflinePlayerId,
-                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
+                allowLegacyAccountAuthentication: allowLegacyAccountAuthentication,
+                allowLocalGuestConnections: allowLocalGuestConnections);
             _server.Start();
             _simulationTask = Task.Run(RunSimulationAsync);
         }
@@ -2786,7 +2857,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 withMiningModule,
                 allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
 
-        public static RunningServer StartLocalOffline(Guid playerId)
+        public static RunningServer StartLocalOffline(Guid playerId, bool allowLocalGuestConnections = false)
         {
             if (playerId == Guid.Empty)
                 throw new ArgumentException("Локальное сохранение требует постоянного PlayerId.", nameof(playerId));
@@ -2799,7 +2870,8 @@ public sealed class MultiplayerNetworkIntegrationTests
                 false,
                 false,
                 localOfflinePlayerId: playerId,
-                allowLegacyAccountAuthentication: false);
+                allowLegacyAccountAuthentication: false,
+                allowLocalGuestConnections: allowLocalGuestConnections);
         }
 
         private static Guid RegisterDeveloperIdentity(PlayerIdentityRegistry registry, ECDsa key)
@@ -2974,7 +3046,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             string? userName = null,
             string? password = null,
             bool? registerAccount = null,
-            bool localOffline = false)
+            bool localOffline = false,
+            bool localGuest = false)
         {
             var client = new TcpClient { NoDelay = true };
             SslStream? tlsStream = null;
@@ -3013,7 +3086,9 @@ public sealed class MultiplayerNetworkIntegrationTests
                     effectiveUserName,
                     effectivePassword,
                     effectiveRegister,
-                    localOffline);
+                    localOffline,
+                    DisplayName: localGuest ? "Invited Pilot" : null,
+                    LocalGuest: localGuest);
                 CryptographicOperations.ZeroMemory(publicKey);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(handshake, JsonOptions));
 
