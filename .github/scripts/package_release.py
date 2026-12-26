@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def build_readme(kind: str, rid: str, include_server_guide: bool = False) -> str:
+def build_readme(kind: str, rid: str) -> str:
     if kind == "Game":
         launch = "Запустите Client.exe." if rid.startswith("win-") else "Запустите ./Client."
         return f"""Starforge Game ({rid})
@@ -25,12 +25,6 @@ def build_readme(kind: str, rid: str, include_server_guide: bool = False) -> str
 Удалённые серверы пока отключены. Сетевая авторизация будет доступна только после интеграции Steamworks.
 Каталоги Data и Mods входят в архив; сохраняйте их рядом с исполняемым файлом и папкой Server.
 """
-    launch = "Запустите Server.exe." if rid.startswith("win-") else "Запустите ./Server."
-    guide_note = (
-        "Полная инструкция по развёртыванию находится в docs/DEDICATED_SERVER.md внутри архива."
-        if include_server_guide
-        else "Инструкция по развёртыванию: https://github.com/mrregari/Starforge/blob/master/docs/DEDICATED_SERVER.md"
-    )
     return f"""Starforge Server ({rid})
 
 Назначение:
@@ -83,7 +77,7 @@ def main() -> None:
         for path in sorted(source.rglob("*")):
             if path.is_file():
                 archive.write(path, path.relative_to(source).as_posix())
-        archive.writestr("README.txt", build_readme(args.kind, args.rid, include_server_guide))
+        archive.writestr("README.txt", build_readme(args.kind, args.rid))
 
         if include_server_guide:
             archive.write(server_guide, "docs/DEDICATED_SERVER.md")
