@@ -3472,14 +3472,17 @@ public sealed class TcpGameServer(
         // Это не клиентская координата попадания: точку выбирает серверный raycast по текущим кораблям.
         float maximumWeaponRange = installedWeapons.Max(static weapon => weapon.Range);
         Vector3 aimPoint = shooterTransform.Position + worldDirection * maximumWeaponRange;
-        _ = TryFindNearestShipAimPoint(
-            sender,
-            shooter.Id,
-            shooterSector,
-            shooterTransform.Position,
-            worldDirection,
-            maximumWeaponRange,
-            out aimPoint);
+        if (TryFindNearestShipAimPoint(
+                sender,
+                shooter.Id,
+                shooterSector,
+                shooterTransform.Position,
+                worldDirection,
+                maximumWeaponRange,
+                out Vector3 resolvedAimPoint))
+        {
+            aimPoint = resolvedAimPoint;
+        }
 
         Vector3 localAimPoint = Vector3.Transform(aimPoint, inverseShooterWorld);
         if (!shooterStructure.TryConsumeNextWeaponFire(
