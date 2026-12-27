@@ -620,6 +620,9 @@ public sealed record ClientSpatialBlockTransformCommand(
 }
 
 /// <summary>Передаваемое состояние spatial-экземпляра в снимке мира или удалённого корабля.</summary>
+/// <summary>Авторитетная группа установленного оружейного экземпляра.</summary>
+public readonly record struct WeaponGroupState(long InstanceId, int Group);
+
 public readonly record struct SpatialBlockState(
     long InstanceId,
     ushort BlockId,
@@ -757,4 +760,5 @@ public sealed record ServerMessage(
     float BlueprintBoundsX = 0f,
     float BlueprintBoundsY = 0f,
     float BlueprintBoundsZ = 0f,
-    StationStorageState? StationStorage = null);
+    StationStorageState? StationStorage = null,
+    WeaponGroupState[]? WeaponGroups = null);
