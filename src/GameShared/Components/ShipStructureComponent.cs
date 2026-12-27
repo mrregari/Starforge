@@ -183,19 +183,16 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     /// </summary>
     public bool TryConsumeNextWeaponFire(
         int group,
-        Vector3 localAimDirection,
+        Vector3 localAimPoint,
         long timestamp,
-        out ShipWeaponInstance selectedWeapon)
+        out ShipWeaponInstance selectedWeapon,
+        out Vector3 localShotDirection)
     {
         selectedWeapon = default;
-        if (group is < 1 or > 9 || !IsFinite(localAimDirection))
+        localShotDirection = default;
+        if (group is < 1 or > 9 || !IsFinite(localAimPoint))
             return false;
 
-        float aimLengthSquared = localAimDirection.LengthSquared();
-        if (!float.IsFinite(aimLengthSquared) || aimLengthSquared < 1e-12f)
-            return false;
-
-        Vector3 aimDirection = localAimDirection / MathF.Sqrt(aimLengthSquared);
         IReadOnlyList<ShipWeaponInstance> weapons = GetWeapons();
         if (weapons.Count == 0)
             return false;
@@ -204,11 +201,19 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         {
             int index = (_nextWeaponSelectionIndex + offset) % weapons.Count;
             ShipWeaponInstance weapon = weapons[index];
-            if (weapon.Group != group
-                || Vector3.Dot(weapon.MuzzleDirection, aimDirection) + 1e-6f < weapon.MinimumAimDot)
-            {
+            if (weapon.Group != group)
                 continue;
-            }
+
+            // Every weapon converges from its own muzzle to the authoritative aim point.
+            // This preserves the central reticle even when the module is offset from the ship origin.
+            Vector3 muzzleToAimPoint = localAimPoint - weapon.MuzzlePosition;
+            float aimLengthSquared = muzzleToAimPoint.LengthSquared();
+            if (!float.IsFinite(aimLengthSquared) || aimLengthSquared < 1e-12f)
+                continue;
+
+            Vector3 candidateDirection = muzzleToAimPoint / MathF.Sqrt(aimLengthSquared);
+            if (Vector3.Dot(weapon.MuzzleDirection, candidateDirection) + 1e-6f < weapon.MinimumAimDot)
+                continue;
 
             if (_weaponReadyAtTimestamp.TryGetValue(weapon.InstanceId, out long readyAt)
                 && timestamp < readyAt)
@@ -225,6 +230,7 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             _weaponReadyAtTimestamp[weapon.InstanceId] = nextReady;
             _nextWeaponSelectionIndex = (index + 1) % weapons.Count;
             selectedWeapon = weapon;
+            localShotDirection = candidateDirection;
             return true;
         }
 
