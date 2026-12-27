@@ -3479,17 +3479,16 @@ public sealed class TcpGameServer(
         // Это не клиентская координата попадания: точку выбирает серверный raycast по текущим кораблям.
         float maximumWeaponRange = installedWeapons.Max(static weapon => weapon.Range);
         Vector3 aimPoint = shooterTransform.Position + worldDirection * maximumWeaponRange;
-        if (TryFindNearestShipAimPoint(
-                sender,
-                shooter.Id,
-                shooterSector,
-                shooterTransform.Position,
-                worldDirection,
-                maximumWeaponRange,
-                out Vector3 resolvedAimPoint))
-        {
+        bool aimPointResolved = TryFindNearestShipAimPoint(
+            sender,
+            shooter.Id,
+            shooterSector,
+            shooterTransform.Position,
+            worldDirection,
+            maximumWeaponRange,
+            out Vector3 resolvedAimPoint);
+        if (aimPointResolved)
             aimPoint = resolvedAimPoint;
-        }
 
         Vector3 localAimPoint = Vector3.Transform(aimPoint, inverseShooterWorld);
         if (!shooterStructure.TryConsumeNextWeaponFire(
@@ -3597,7 +3596,8 @@ public sealed class TcpGameServer(
 
         if (bestTarget is null || bestStructure is null)
         {
-            message = "Промах: в пределах дальности нет корабля на линии огня.";
+            message =
+                $"Промах: в пределах дальности нет корабля на линии огня. [aimResolved={aimPointResolved}; aimPoint={aimPoint}; muzzle={authoritativeOrigin}; shotDirection={worldDirection}; range={weapon.Range:0.##}]";
             return false;
         }
 
