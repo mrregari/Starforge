@@ -208,8 +208,12 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
             // This preserves the central reticle even when the module is offset from the ship origin.
             Vector3 muzzleToAimPoint = localAimPoint - weapon.MuzzlePosition;
             float aimLengthSquared = muzzleToAimPoint.LengthSquared();
-            if (!float.IsFinite(aimLengthSquared) || aimLengthSquared < 1e-12f)
+            if (!float.IsFinite(aimLengthSquared)
+                || aimLengthSquared < 1e-12f
+                || aimLengthSquared > weapon.Range * weapon.Range)
+            {
                 continue;
+            }
 
             Vector3 candidateDirection = muzzleToAimPoint / MathF.Sqrt(aimLengthSquared);
             if (Vector3.Dot(weapon.MuzzleDirection, candidateDirection) + 1e-6f < weapon.MinimumAimDot)
