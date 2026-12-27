@@ -4427,6 +4427,7 @@ public sealed class TcpGameServer(
             Revision: connection.Revision,
             Blocks: blocks.ToArray(),
             SpatialBlocks: CaptureSpatialBlocks(world),
+            WeaponGroups: CaptureWeaponGroups(world),
             GridSizeX: world.Grid.SizeX,
             GridSizeY: world.Grid.SizeY,
             GridSizeZ: world.Grid.SizeZ,
@@ -4461,6 +4462,7 @@ public sealed class TcpGameServer(
             Revision: connection.Revision,
             Blocks: changes.ToArray(),
             SpatialBlocks: CaptureSpatialBlocks(world),
+            WeaponGroups: CaptureWeaponGroups(world),
             GridSizeX: world.Grid.SizeX,
             GridSizeY: world.Grid.SizeY,
             GridSizeZ: world.Grid.SizeZ,
@@ -4478,6 +4480,11 @@ public sealed class TcpGameServer(
         world.SpatialBlocks
             .Where(block => !world.IsLegacySpatialBlock(block.InstanceId))
             .Select(SpatialBlockState.From)
+            .ToArray();
+
+    private static WeaponGroupState[] CaptureWeaponGroups(BlockStructure world) =>
+        new ShipStructureComponent(world).GetWeapons()
+            .Select(weapon => new WeaponGroupState(weapon.InstanceId, weapon.Group))
             .ToArray();
 
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
