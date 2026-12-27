@@ -336,6 +336,8 @@ public static class ShipBuilderUi
             }
 
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
+            if (scene.BuilderRemovalPending)
+                ImGui.Text("DELETE  WAITING FOR SERVER CONFIRMATION"u8);
             ImGui.Text($"SPATIAL BLOCKS  {scene.SelectedSpatialBlockCount}");
             ImGui.Text($"CLIPBOARD       {(scene.HasClipboard ? "READY" : "EMPTY")}");
             ImGui.Text($"GHOST PREVIEW   {(scene.GhostPreviewCount == 0 ? "—" : scene.GhostPreviewValid ? "VALID" : "BLOCKED")}");

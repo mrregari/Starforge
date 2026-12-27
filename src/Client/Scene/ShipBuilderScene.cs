@@ -210,6 +210,8 @@ public sealed class ShipBuilderScene
     private ClipboardBlock[]? _clipboard;
     private readonly Dictionary<long, PendingMove> _pendingMoves = [];
     private readonly Dictionary<long, PendingRotation> _pendingRotations = [];
+    private readonly Dictionary<long, PendingRemoval> _pendingRemovals = [];
+    private long _pendingRemovalRequestId;
     private readonly HashSet<long> _pendingBuilderHistory = [];
     private readonly HashSet<long> _pendingBlockReplacements = [];
     private readonly HashSet<long> _pendingBlockMirrors = [];
@@ -239,6 +241,9 @@ public sealed class ShipBuilderScene
         (int X, int Y, int Z) Pivot,
         BlockRotationAxis Axis,
         int QuarterTurns);
+    private sealed record PendingRemoval(
+        (int X, int Y, int Z)[] SelectedLegacyCells,
+        long[] SelectedSpatialIds);
 
     private sealed record BlueprintOperationResult(
         IReadOnlyList<ShipBlueprintFileEntry>? Entries,
@@ -988,6 +993,7 @@ public sealed class ShipBuilderScene
 
     public IReadOnlyList<BlockDefinition> BuildableBlocks => _registry.Buildable;
     public int SelectedBlockCount => _selectedBlocks.Count + _selectedSpatialBlocks.Count;
+    public bool BuilderRemovalPending => _pendingRemovalRequestId != 0;
     public int SelectedSpatialBlockCount => _selectedSpatialBlocks.Count;
     public bool HasSpatialTarget => IsSpatialTargetActive;
     public bool HasClipboard => _clipboard is { Length: > 0 } || _spatialClipboard is { Length: > 0 };
@@ -1909,6 +1915,14 @@ public sealed class ShipBuilderScene
         {
             if (message.Type == NetworkMessageTypes.ConnectionClosed)
             {
+                if (_pendingRemovalRequestId != 0)
+                {
+                    _pendingRemovalRequestId = 0;
+                    _pendingRemovals.Clear();
+                    Console.WriteLine(
+                        "Удаление не подтверждено: соединение с сервером потеряно. Выделение сохранено.");
+                }
+
                 _pendingWeaponRequests.Clear();
                 _pendingMiningRequests.Clear();
                 _pendingChatRequests.Clear();
@@ -2003,6 +2017,30 @@ public sealed class ShipBuilderScene
                         _blueprintImportExpectedRevision = -1;
                         _blueprintImportCommittedRevision = null;
                         _blueprintStatus = $"Сервер не применил чертёж: {message.Message}";
+                    }
+                }
+
+                if (_pendingRemovals.Remove(message.RequestId, out PendingRemoval? pendingRemoval))
+                {
+                    if (_pendingRemovalRequestId == message.RequestId)
+                        _pendingRemovalRequestId = 0;
+
+                    if (message.Accepted)
+                    {
+                        // Do not clear a newer selection the player made while the
+                        // server was processing this delete transaction.
+                        bool selectionUnchanged =
+                            _selectedBlocks.SetEquals(pendingRemoval.SelectedLegacyCells)
+                            && _selectedSpatialBlocks.SetEquals(pendingRemoval.SelectedSpatialIds);
+                        if (selectionUnchanged)
+                            ClearSelection();
+
+                        Console.WriteLine($"Сервер подтвердил удаление: {message.Message}");
+                    }
+                    else
+                    {
+                        Console.WriteLine(
+                            $"Сервер отклонил удаление: {message.Message}. Текущее выделение сохранено.");
                     }
                 }
 
@@ -5125,6 +5163,12 @@ public sealed class ShipBuilderScene
             return;
         }
 
+        if (_networkClient is not null && _pendingRemovalRequestId != 0)
+        {
+            Console.WriteLine("Предыдущее удаление ещё проверяется сервером.");
+            return;
+        }
+
         BlockEdit[] edits = _selectedBlocks
             .Where(cell => cell != Ship.Core && !Ship.Grid.GetBlock(cell.X, cell.Y, cell.Z).IsAir)
             .Select(cell => new BlockEdit(cell.X, cell.Y, cell.Z, 0))
@@ -5141,45 +5185,47 @@ public sealed class ShipBuilderScene
             return;
         }
 
-        int removed = 0;
         if (_networkClient is not null)
         {
-            bool queued = legacyCells.Length > 0 && spatialIds.Length > 0
-                ? _networkClient.SendRemoveMixedBlocks(legacyCells, spatialIds)
-                : legacyCells.Length > 0
-                    ? _networkClient.SendBatchEdits(edits)
-                    : _networkClient.SendRemoveSpatialBlocks(spatialIds);
+            bool queued;
+            long requestId;
+            if (legacyCells.Length > 0 && spatialIds.Length > 0)
+                queued = _networkClient.SendRemoveMixedBlocks(legacyCells, spatialIds, out requestId);
+            else if (legacyCells.Length > 0)
+                queued = _networkClient.SendBatchEdits(edits, out requestId);
+            else
+                queued = _networkClient.SendRemoveSpatialBlocks(spatialIds, out requestId);
+
             if (!queued)
             {
                 Console.WriteLine("Не удалось отправить удаление выбранных блоков на сервер.");
                 return;
             }
 
-            // Сетевой сервер остаётся источником истины; результат будет подтверждён CommandResult.
-            removed = requested;
-        }
-        else
-        {
-            bool changed = Ship.TryExecuteBuilderEdit(() =>
-            {
-                removed = Ship.RemoveMixedBlocks(legacyCells, spatialIds);
-                return removed >= requested;
-            });
-            if (!changed)
-            {
-                removed = 0;
-                Console.WriteLine("Удаление отклонено: блоки изменились или структура потеряет допустимую связность.");
-                return;
-            }
-
-            PrintStats();
+            _pendingRemovals[requestId] = new PendingRemoval(
+                _selectedBlocks.ToArray(),
+                _selectedSpatialBlocks.ToArray());
+            _pendingRemovalRequestId = requestId;
+            Console.WriteLine(
+                $"Удаление отправлено на сервер ({requested} блок(ов)); выделение останется до подтверждения.");
+            return;
         }
 
-        if (removed > 0)
+        int removed = 0;
+        bool changed = Ship.TryExecuteBuilderEdit(() =>
         {
-            ClearSelection();
-            Console.WriteLine($"Удаление отправлено/выполнено: {removed} блок(ов), включая отсоединённые части.");
+            removed = Ship.RemoveMixedBlocks(legacyCells, spatialIds);
+            return removed >= requested;
+        });
+        if (!changed)
+        {
+            Console.WriteLine("Удаление отклонено: блоки изменились или структура потеряет допустимую связность.");
+            return;
         }
+
+        PrintStats();
+        ClearSelection();
+        Console.WriteLine($"Удаление выполнено: {removed} блок(ов), включая отсоединённые части.");
     }
 
     private BlockEdit[] BuildPasteEditsAt(int anchorX, int anchorY, int anchorZ)

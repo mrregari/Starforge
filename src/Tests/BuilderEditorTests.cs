@@ -1,4 +1,7 @@
 using System.Numerics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using Brutal.GlfwApi;
 using Engine.Camera;
@@ -10,6 +13,7 @@ using GameShared.Content;
 using GameShared.Components;
 using GameShared.Networking;
 using Starforge.Client;
+using Starforge.Client.Networking;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -165,6 +169,138 @@ public sealed class BuilderEditorTests
         input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
         scene.Update(input, 1f / 60f);
         Assert.False(scene.Ship.TryGetSpatialBlock(placedIds[2], out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShipBuilderScene_ChangesSelectionOnlyAfterServerRemovalResult(bool accepted)
+    {
+        GameContent gameContent = ContentLoader.Load();
+        BlockRegistry registry = gameContent.Blocks;
+        Guid playerId = Guid.NewGuid();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        Task rejectRemovalAsync = Task.Run(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using TcpClient peer = await listener.AcceptTcpClientAsync(timeout.Token);
+            await using NetworkStream stream = peer.GetStream();
+            using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true)
+            {
+                AutoFlush = true
+            };
+
+            string? handshakeLine = await reader.ReadLineAsync(timeout.Token);
+            Assert.False(string.IsNullOrWhiteSpace(handshakeLine));
+            ClientHandshake handshake = JsonSerializer.Deserialize<ClientHandshake>(handshakeLine!, jsonOptions)
+                ?? throw new InvalidDataException("Пустой тестовый handshake.");
+            Assert.True(handshake.LocalOffline);
+
+            var handshakeResponse = new ServerHandshakeResponse(
+                Accepted: true,
+                ProtocolVersion: NetworkProtocol.Version,
+                ContentHash: gameContent.Hash,
+                Message: "Local test",
+                PlayerId: playerId);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(handshakeResponse, jsonOptions));
+
+            ClientSpatialBlockRemoveCommand? command = null;
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                string? commandLine = await reader.ReadLineAsync(timeout.Token);
+                Assert.False(string.IsNullOrWhiteSpace(commandLine));
+
+                using JsonDocument message = JsonDocument.Parse(commandLine!);
+                string? messageType = message.RootElement.TryGetProperty("type", out JsonElement typeElement)
+                    ? typeElement.GetString()
+                    : null;
+                if (messageType != NetworkMessageTypes.RemoveSpatialBlocks)
+                    continue;
+
+                command = JsonSerializer.Deserialize<ClientSpatialBlockRemoveCommand>(
+                    commandLine!, jsonOptions);
+                break;
+            }
+
+            Assert.NotNull(command);
+            Assert.True(command!.IsValid);
+            Assert.NotEmpty(command.InstanceIds!);
+
+            var rejected = new ServerMessage(
+                NetworkMessageTypes.CommandResult,
+                RequestId: command.RequestId,
+                Accepted: accepted,
+                Message: accepted
+                    ? "Тестовое удаление подтверждено."
+                    : "Тестовое отклонение: геометрия уже изменилась.");
+            await writer.WriteLineAsync(JsonSerializer.Serialize(rejected, jsonOptions));
+        });
+
+        using TcpGameClient client = await TcpGameClient.ConnectLocalOfflineAsync(
+            IPAddress.Loopback.ToString(),
+            port,
+            gameContent.Hash,
+            "Removal Test");
+        var scene = new ShipBuilderScene(registry, client);
+        var input = new InputState();
+
+        // Isolate the core and add one known freeform block so the raycast target
+        // is visible and the scene uses the spatial-removal request path.
+        var starterCells = new List<(int X, int Y, int Z)>();
+        for (int z = 0; z < scene.Ship.Grid.SizeZ; z++)
+        for (int y = 0; y < scene.Ship.Grid.SizeY; y++)
+        for (int x = 0; x < scene.Ship.Grid.SizeX; x++)
+        {
+            if ((x, y, z) != scene.Ship.Core && !scene.Ship.Grid.GetBlock(x, y, z).IsAir)
+                starterCells.Add((x, y, z));
+        }
+        scene.Ship.RemoveBlocks(starterCells);
+        long coreInstanceId = scene.Ship.CoreSpatialInstanceId;
+        foreach (SpatialBlock block in scene.Ship.SpatialBlocks
+                     .Where(block => block.InstanceId != coreInstanceId)
+                     .ToArray())
+        {
+            scene.Ship.TryRemoveSpatialBlock(block.InstanceId);
+        }
+
+        ushort hullId = registry.Get("block_hull").Id;
+        Vector3 placementCenter = scene.Ship.CellToLocal(
+            scene.Ship.Core.X + 1, scene.Ship.Core.Y, scene.Ship.Core.Z);
+        Assert.True(scene.Ship.TryPlaceSpatialBlocks(
+        [
+            new SpatialBlockPlacement(
+                hullId,
+                new BlockInstanceGeometry(placementCenter, BlockDimensions.Unit, Quaternion.Identity))
+        ], out long[] placedIds));
+        long targetInstanceId = Assert.Single(placedIds);
+        var hit = FindBuilderHit(scene, new HashSet<long> { targetInstanceId });
+
+        input.OnCursorPos(hit.X, hit.Y);
+        input.OnMouseButton(GlfwMouseButton.Middle, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f, 1280f, 720f);
+        Assert.Equal(1, scene.SelectedBlockCount);
+
+        scene.SetBuilderTool(ShipBuilderTool.Remove);
+        input.OnMouseButton(GlfwMouseButton.Left, GlfwButtonAction.Press);
+        scene.Update(input, 1f / 60f, 1280f, 720f);
+
+        Assert.True(scene.BuilderRemovalPending);
+        Assert.Equal(1, scene.SelectedBlockCount);
+
+        await rejectRemovalAsync;
+        using var resultTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (scene.BuilderRemovalPending)
+        {
+            scene.Update(input, 1f / 60f, 1280f, 720f);
+            await Task.Delay(10, resultTimeout.Token);
+        }
+
+        Assert.Equal(accepted ? 0 : 1, scene.SelectedBlockCount);
     }
 
     [Fact]
