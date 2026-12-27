@@ -132,10 +132,10 @@ public sealed class ShipWeaponTests
 
         Assert.True(legacyCommand.IsValid);
         Assert.True(spatialCommand.IsValid);
-        Assert.False(spatialCommand with { Group = 10 }.IsValid);
-        Assert.False(legacyCommand with { LegacyCells = [new BlockCell(4, 4, 4), new BlockCell(4, 4, 4)] }.IsValid);
-        Assert.False(legacyCommand with { LegacyCells = [], SpatialInstanceIds = [] }.IsValid);
-        Assert.False(spatialCommand with { SpatialInstanceIds = [17, 17] }.IsValid);
+        Assert.False((spatialCommand with { Group = 10 }).IsValid);
+        Assert.False((legacyCommand with { LegacyCells = [new BlockCell(4, 4, 4), new BlockCell(4, 4, 4)] }).IsValid);
+        Assert.False((legacyCommand with { LegacyCells = [], SpatialInstanceIds = [] }).IsValid);
+        Assert.False((spatialCommand with { SpatialInstanceIds = [17, 17] }).IsValid);
     }
 
     [Fact]
