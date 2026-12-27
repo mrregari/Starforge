@@ -662,15 +662,16 @@ public sealed class TcpGameClient : IDisposable
 
     /// <summary>Назначает выбранные установленные модули оружия в одну группу 1–9.</summary>
     public bool SendSetWeaponGroup(
-        IReadOnlyList<long> instanceIds,
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds,
         int group,
         out long requestId)
     {
         requestId = 0;
         if (_shutdown.IsCancellationRequested
-            || instanceIds is null
-            || instanceIds.Count == 0
-            || instanceIds.Count > BlockStructure.MaximumBatchPlacementCount
+            || legacyCells is null
+            || spatialInstanceIds is null
+            || legacyCells.Count + spatialInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount
             || group is < 1 or > 9)
         {
             return false;
@@ -680,7 +681,8 @@ public sealed class TcpGameClient : IDisposable
         var command = new ClientWeaponGroupAssignmentCommand(
             NetworkMessageTypes.SetWeaponGroup,
             requestId,
-            instanceIds.Distinct().ToArray(),
+            legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).Distinct().ToArray(),
+            spatialInstanceIds.Distinct().ToArray(),
             group);
         if (command.IsValid && _outgoing.Writer.TryWrite(command))
             return true;
