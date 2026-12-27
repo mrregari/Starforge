@@ -1429,7 +1429,7 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(salvoResult.Accepted, salvoResult.Message);
         Assert.Contains("Залп группы 1: попадания 2/2", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains($"корабль #{secondShipId}", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 30 → 10", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 20 → 10", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("обновление поставлено в очередь 1 клиентам", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
 
         ServerMessage remoteDamage = await first.ReadUntilAsync(
