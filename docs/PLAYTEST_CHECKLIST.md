@@ -4,13 +4,23 @@
 
 ## Какую сборку тестировать
 
-Для полного прогона сначала должны попасть в `master` runtime PR #239, #241 и #242 и пройти CI уже на общей версии. PR #240 меняет только обслуживание веток и не влияет на игровой клиент. Сборки PR независимы друг от друга: артефакт из PR #242 сам по себе не содержит изменения Porthole из PR #239, и наоборот.
+Все необходимые runtime PR уже слиты в master. Текущая версия: `938e8cb5b4cdcba6a3734388e4ceed9afa212f1e`.
 
-В GitHub Actions открой успешный workflow `.NET` на нужном commit и скачай артефакт:
-- `Starforge-Client-linux-x64` для Linux;
-- `Starforge-Client-win-x64` для Windows.
+Быстрый CI [workflow .NET #1128](https://github.com/mrregari/Starforge/actions/runs/52124472970) прошёл:
+- 30/30 логических групп тестов;
+- 722/722 отдельных проверки, 0 failed / 0 skipped;
+- артефакты `Starforge-Client-linux-x64`, `Starforge-Client-win-x64` и `Starforge-TestResults`.
 
-Это self-contained клиент: на тестовом компьютере не требуется устанавливать .NET SDK или runtime. Для отдельного сервера используются самостоятельные артефакты `Starforge-Server-linux-x64` и `Starforge-Server-win-x64` из workflow `Release builds`.
+**Важно:** `Starforge-Client-*` — только self-contained demo-client. Он не является полным пакетом локальной игры с отдельным процессом Server. Для полноценной локальной проверки нужен `Game` bundle с вложенным Server.
+
+Чтобы получить полный Game/Server build без публикации GitHub Release:
+1. Открой GitHub Actions → **Release builds**.
+2. Нажми **Run workflow**, выбери ветку `master`.
+3. Оставь поле `release_tag` пустым и запусти workflow.
+4. После успешной сборки скачай `Starforge-Game-linux-x64` для локальной игры на Linux/Bazzite. Пакет содержит Client и bundled Server.
+5. Для отдельного внешнего сервера скачай `Starforge-Server-linux-x64`.
+
+После PR #244 Release workflow запускается только по тегу или вручную; PR и обычные push в master не запускают тяжёлую релизную сборку. При ручном запуске с пустым `release_tag` создаются только workflow artifacts, GitHub Release не публикуется.
 
 Не проверяй новую версию на единственной копии важного сохранения. Создай отдельное тестовое локальное сохранение или заранее скопируй каталог Starforge SinglePlayer.
 
@@ -57,7 +67,7 @@
 
 ## 5. Совместная игра через Porthole
 
-Это приватная игра через порт-шэринг, а не публичный сервер и не Steam-аутентификация. Не открывай порт напрямую всему интернету.
+Это приватная игра через порт-шэринг, а не публичный сервер и не Steam-аутентификация. Не открывай порт напрямую всему интернету. Автоматический CI уже проверяет production Server как отдельный OS-процесс с 8 одновременными подключениями, но этот тест не проверяет сам Porthole и сеть между двумя физическими компьютерами.
 
 - [ ] Хост включает **Allow invited players through Porthole** до запуска локального сохранения.
 - [ ] Хост делится TCP-портом 7777 через Porthole Standalone.
