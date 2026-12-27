@@ -3243,25 +3243,41 @@ public sealed class TcpGameServer(
         {
             if (!command.IsValid)
             {
-                message = "Запрос группы оружия содержит некорректный список экземпляров или номер группы.";
+                message = "Запрос группы оружия содержит некорректный список ячеек/экземпляров или номер группы.";
             }
             else if (sender.IsBuilderMode)
             {
                 accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
                 {
-                    long[] instanceIds = command.InstanceIds!;
-                    foreach (long instanceId in instanceIds)
+                    var weaponInstanceIds = new HashSet<long>();
+
+                    foreach (BlockCell cell in command.LegacyCells!)
                     {
-                        if (!sender.BuilderWorld.TryGetSpatialBlock(instanceId, out SpatialBlock block)
-                            || !sender.BuilderWorld.IsSpatialBlockConnected(instanceId)
-                            || sender.BuilderWorld.Registry.Find(block.Block.Id)?.Weapon is null)
+                        if (!sender.BuilderWorld.TryGetLegacySpatialBlock(
+                                cell.X, cell.Y, cell.Z, out SpatialBlock block)
+                            || !sender.BuilderWorld.IsSpatialBlockConnected(block.InstanceId)
+                            || sender.BuilderWorld.Registry.Find(block.Block.Id)?.Weapon is null
+                            || !weaponInstanceIds.Add(block.InstanceId))
                         {
-                            message = "Группа не назначена: выделение содержит отсутствующий, отсоединённый или неоружейный блок.";
+                            message = "Группа не назначена: одна из ячеек не содержит подключённого оружейного модуля.";
                             return false;
                         }
                     }
 
-                    foreach (long instanceId in instanceIds)
+                    foreach (long instanceId in command.SpatialInstanceIds!)
+                    {
+                        if (sender.BuilderWorld.IsLegacySpatialBlock(instanceId)
+                            || !sender.BuilderWorld.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                            || !sender.BuilderWorld.IsSpatialBlockConnected(instanceId)
+                            || sender.BuilderWorld.Registry.Find(block.Block.Id)?.Weapon is null
+                            || !weaponInstanceIds.Add(instanceId))
+                        {
+                            message = "Группа не назначена: один из OBB-экземпляров отсутствует, отсоединён или не является оружием.";
+                            return false;
+                        }
+                    }
+
+                    foreach (long instanceId in weaponInstanceIds)
                     {
                         if (!sender.BuilderWorld.SetSpatialBlockParameter(
                                 instanceId,
@@ -3273,7 +3289,7 @@ public sealed class TcpGameServer(
                         }
                     }
 
-                    message = $"Группа {command.Group} назначена для {instanceIds.Length} оружейных модулей.";
+                    message = $"Группа {command.Group} назначена для {weaponInstanceIds.Count} оружейных модулей.";
                     return true;
                 });
             }
@@ -4484,7 +4500,18 @@ public sealed class TcpGameServer(
 
     private static WeaponGroupState[] CaptureWeaponGroups(BlockStructure world) =>
         new ShipStructureComponent(world).GetWeapons()
-            .Select(weapon => new WeaponGroupState(weapon.InstanceId, weapon.Group))
+            .Select(weapon =>
+            {
+                if (world.TryGetLegacyCell(weapon.InstanceId, out var cell))
+                {
+                    return new WeaponGroupState(
+                        weapon.InstanceId,
+                        weapon.Group,
+                        new BlockCell(cell.X, cell.Y, cell.Z));
+                }
+
+                return new WeaponGroupState(weapon.InstanceId, weapon.Group);
+            })
             .ToArray();
 
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>
