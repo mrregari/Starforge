@@ -90,20 +90,20 @@ public sealed class ShipWeaponTests
         {
             Assert.True(ship.TryConsumeNextWeaponFire(
                 group: 1,
-                localAimPoint: new Vector3(0f, 0f, -1000f),
+                localAimPoint: new Vector3(0f, 0f, -50f),
                 timestamp: now,
                 out ShipWeaponInstance weapon,
                 out Vector3 localShotDirection));
 
             Assert.True(firedIds.Add(weapon.InstanceId));
             Vector3 expectedDirection =
-                Vector3.Normalize(new Vector3(0f, 0f, -1000f) - weapon.MuzzlePosition);
+                Vector3.Normalize(new Vector3(0f, 0f, -50f) - weapon.MuzzlePosition);
             Assert.True(Vector3.Distance(expectedDirection, localShotDirection) < 1e-5f);
         }
 
         Assert.False(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimPoint: new Vector3(0f, 0f, -1000f),
+            localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: now,
             out _,
             out _));
@@ -111,7 +111,7 @@ public sealed class ShipWeaponTests
         long halfSecondLater = now + Stopwatch.Frequency / 2;
         Assert.True(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimPoint: new Vector3(0f, 0f, -1000f),
+            localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: halfSecondLater,
             out ShipWeaponInstance readyWeapon,
             out _));
@@ -128,14 +128,14 @@ public sealed class ShipWeaponTests
 
         Assert.False(ship.TryConsumeNextWeaponFire(
             group: 9,
-            localAimPoint: new Vector3(0f, 0f, -1000f),
+            localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: now,
             out _,
             out _));
 
         Assert.True(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimPoint: new Vector3(1000f, 0f, 0f),
+            localAimPoint: new Vector3(50f, 0f, 0f),
             timestamp: now,
             out _,
             out _));
