@@ -3403,7 +3403,14 @@ public sealed class TcpGameServer(
                 continue;
             }
 
-            Vector3 worldHitPoint = Vector3.Transform(hit.Point, targetWorld);
+            // BlockStructure.Raycast returns the point in grid coordinates (origin at
+            // Grid.Size / 2), while the ECS target matrix expects structure-local coordinates.
+            Vector3 gridCenter = new(
+                targetStructure.Structure.Grid.SizeX * 0.5f,
+                targetStructure.Structure.Grid.SizeY * 0.5f,
+                targetStructure.Structure.Grid.SizeZ * 0.5f);
+            Vector3 structureLocalHitPoint = hit.Point - gridCenter;
+            Vector3 worldHitPoint = Vector3.Transform(structureLocalHitPoint, targetWorld);
             float worldDistance = Vector3.Distance(rayOrigin, worldHitPoint);
             if (!float.IsFinite(worldDistance)
                 || worldDistance < 0f
@@ -3564,7 +3571,12 @@ public sealed class TcpGameServer(
                 continue;
             }
 
-            Vector3 worldHitPoint = Vector3.Transform(hit.Point, targetWorld);
+            Vector3 gridCenter = new(
+                targetStructure.Structure.Grid.SizeX * 0.5f,
+                targetStructure.Structure.Grid.SizeY * 0.5f,
+                targetStructure.Structure.Grid.SizeZ * 0.5f);
+            Vector3 structureLocalHitPoint = hit.Point - gridCenter;
+            Vector3 worldHitPoint = Vector3.Transform(structureLocalHitPoint, targetWorld);
             float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
             if (!float.IsFinite(worldDistance)
                 || worldDistance < 0f
