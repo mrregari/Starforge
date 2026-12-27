@@ -478,7 +478,7 @@ public sealed class TcpGameClient : IDisposable
 
     /// <summary>Отправляет серверу атомарную замену типа смешанной группы блоков.</summary>
     public bool SendReplaceBlockTypes(
-        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<BlockCell> legacyCells,
         IReadOnlyList<long> spatialInstanceIds,
         ushort replacementBlockId,
         out long requestId)
@@ -681,7 +681,7 @@ public sealed class TcpGameClient : IDisposable
         var command = new ClientWeaponGroupAssignmentCommand(
             NetworkMessageTypes.SetWeaponGroup,
             requestId,
-            legacyCells.Select(cell => new BlockCell(cell.X, cell.Y, cell.Z)).Distinct().ToArray(),
+            legacyCells.Distinct().ToArray(),
             spatialInstanceIds.Distinct().ToArray(),
             group);
         if (command.IsValid && _outgoing.Writer.TryWrite(command))
