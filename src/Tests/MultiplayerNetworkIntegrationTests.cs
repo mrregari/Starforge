@@ -1203,6 +1203,24 @@ public sealed class MultiplayerNetworkIntegrationTests
         RemoteShipState baselineTarget =
             Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
 
+        // A client cannot fire a module that is not assigned to the requested group.
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9100,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0,
+            WeaponGroup: 2));
+        ServerMessage unavailableGroup = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9100,
+            NetworkTimeout);
+        Assert.False(unavailableGroup.Accepted);
+        Assert.Contains("группе 2", unavailableGroup.Message, StringComparison.OrdinalIgnoreCase);
+
         await first.SendAsync(new ClientCommand(
             NetworkMessageTypes.DamageBlock,
             RequestId: 9101,
