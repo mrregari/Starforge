@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 44;
+    public const int Version = 45;
 }
 
 public static class NetworkMessageTypes
@@ -29,6 +29,7 @@ public static class NetworkMessageTypes
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string RemoveMixedBlocks = "removeMixedBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
+    public const string SetWeaponGroup = "setWeaponGroup";
     public const string UndoBuilderEdit = "undoBuilderEdit";
     public const string RedoBuilderEdit = "redoBuilderEdit";
     public const string WorldSnapshot = "worldSnapshot";
@@ -90,6 +91,22 @@ public sealed record ClientBuilderHistoryCommand(string Type, long RequestId)
 {
     public bool IsValid => RequestId > 0
         && (Type == NetworkMessageTypes.UndoBuilderEdit || Type == NetworkMessageTypes.RedoBuilderEdit);
+}
+
+/// <summary>Назначает группу 1–9 выбранным оружейным экземплярам в личной верфи.</summary>
+public sealed record ClientWeaponGroupAssignmentCommand(
+    string Type,
+    long RequestId,
+    long[]? InstanceIds,
+    int Group)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.SetWeaponGroup
+        && RequestId > 0
+        && Group is >= 1 and <= 9
+        && InstanceIds is { Length: > 0 and <= BlockStructure.MaximumBatchPlacementCount }
+        && InstanceIds.All(id => id > 0)
+        && InstanceIds.Distinct().Count() == InstanceIds.Length;
 }
 
 /// <summary>Запрос полного снимка геометрии видимого корабля для восстановления delta-базы.</summary>
