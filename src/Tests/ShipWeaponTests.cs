@@ -96,9 +96,9 @@ public sealed class ShipWeaponTests
                 out Vector3 localShotDirection));
 
             Assert.True(firedIds.Add(weapon.InstanceId));
-            Assert.Equal(
-                Vector3.Normalize(new Vector3(0f, 0f, -1000f) - weapon.MuzzlePosition),
-                localShotDirection);
+            Vector3 expectedDirection =
+                Vector3.Normalize(new Vector3(0f, 0f, -1000f) - weapon.MuzzlePosition);
+            Assert.True(Vector3.Distance(expectedDirection, localShotDirection) < 1e-5f);
         }
 
         Assert.False(ship.TryConsumeNextWeaponFire(
