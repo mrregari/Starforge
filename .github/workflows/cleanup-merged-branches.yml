@@ -1,0 +1,290 @@
+name: Cleanup merged branches
+
+on:
+  # Clean up branches as soon as a PR lands on the default branch.
+  push:
+    branches:
+      - master
+  # Pull requests run report-only against the real branch inventory.
+  pull_request:
+  # Manual runs default to a dry-run. Set dry_run=false only when the report looks right.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only report eligible branches; do not delete them"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: cleanup-merged-branches
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Remove merged and duplicate branch refs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Delete safely merged branches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          git fetch --force --prune origin "+refs/heads/*:refs/remotes/origin/*"
+
+          default_branch="$(gh api "repos/${REPOSITORY}" --jq '.default_branch')"
+          default_ref="refs/remotes/origin/${default_branch}"
+          git show-ref --verify --quiet "${default_ref}" || {
+            echo "::error::Default branch ref ${default_ref} was not fetched."
+            exit 1
+          }
+
+          # Only push-to-master and an explicitly approved manual run may delete.
+          # Pull requests always produce a report without modifying remote refs.
+          dry_run=true
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            dry_run=false
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "false" ]]; then
+            dry_run=false
+          fi
+
+          active_pr_refs="$(gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" --jq '.[] | [.head.ref, .base.ref] | @tsv')"
+          # Closed merged PR metadata allows safe cleanup of squash/rebase branches whose
+          # original commits are not ancestors of master. The exact branch SHA must match
+          # the merged PR head SHA, and the PR merge commit must still be in current master.
+          merged_pr_refs="$(gh api --paginate "repos/${REPOSITORY}/pulls?state=closed&per_page=100" --jq '.[] | select(.merged_at != null) | [.head.ref, .head.sha, .base.ref, (.merge_commit_sha // ""), (.head.repo.full_name // "")] | @tsv')"
+          branch_rows="$(gh api --paginate "repos/${REPOSITORY}/branches?per_page=100" --jq '.[] | [.name, .commit.sha, (.protected | tostring)] | @tsv')"
+
+          deleted=0
+          skipped=0
+          candidates=0
+          candidate_report=""
+
+          while IFS=$'\t' read -r branch listed_sha protected; do
+            [[ -z "${branch}" ]] && continue
+
+            if [[ "${branch}" == "${default_branch}" ]]; then
+              echo "KEEP ${branch}: default branch"
+              ((skipped+=1))
+              continue
+            fi
+
+            if [[ "${protected}" == "true" ]]; then
+              echo "KEEP ${branch}: protected"
+              ((skipped+=1))
+              continue
+            fi
+
+            if printf '%s\n' "${active_pr_refs}" | awk -F '\t' -v candidate="${branch}" '$1 == candidate || $2 == candidate { found=1 } END { exit !found }'; then
+              echo "KEEP ${branch}: referenced by an open pull request"
+              ((skipped+=1))
+              continue
+            fi
+
+            # Two historical ref pairs point to the exact same unmerged commit.
+            # Remove only the redundant alias; the keeper ref retains every commit.
+            # Keep canonical refs until their identical -rebased aliases are removed.
+            # This avoids deleting the keeper first when its tip is already merged into master.
+            duplicate_alias=""
+            case "${branch}" in
+              "feature/builder-bulk-replacement")
+                duplicate_alias="feature/builder-bulk-replacement-rebased"
+                ;;
+              "feature/builder-clipboard-mirror")
+                duplicate_alias="feature/builder-clipboard-mirror-rebased"
+                ;;
+              "feature/builder-group-mirror")
+                duplicate_alias="feature/builder-group-mirror-rebased"
+                ;;
+              "feature/builder-mirror-placement")
+                duplicate_alias="feature/builder-mirror-placement-rebased"
+                ;;
+              "feature/builder-selection-filters")
+                duplicate_alias="feature/builder-selection-filters-rebased"
+                ;;
+              "refactor/blueprint-upload-session")
+                duplicate_alias="refactor/blueprint-import-preparation-service"
+                ;;
+            esac
+
+            if [[ -n "${duplicate_alias}" ]]; then
+              alias_sha="$(printf '%s\n' "${branch_rows}" | awk -F '\t' -v candidate="${duplicate_alias}" '$1 == candidate { print $2; exit }')"
+              if [[ -n "${alias_sha}" && "${alias_sha}" == "${listed_sha}" ]]; then
+                echo "KEEP ${branch}: identical duplicate alias ${duplicate_alias} will be removed instead"
+                ((skipped+=1))
+                continue
+              fi
+            fi
+
+            duplicate_keeper=""
+            case "${branch}" in
+              "feature/builder-bulk-replacement-rebased")
+                duplicate_keeper="feature/builder-bulk-replacement"
+                ;;
+              "feature/builder-clipboard-mirror-rebased")
+                duplicate_keeper="feature/builder-clipboard-mirror"
+                ;;
+              "feature/builder-group-mirror-rebased")
+                duplicate_keeper="feature/builder-group-mirror"
+                ;;
+              "feature/builder-mirror-placement-rebased")
+                duplicate_keeper="feature/builder-mirror-placement"
+                ;;
+              "feature/builder-selection-filters-rebased")
+                duplicate_keeper="feature/builder-selection-filters"
+                ;;
+              "refactor/blueprint-import-preparation-service")
+                duplicate_keeper="refactor/blueprint-upload-session"
+                ;;
+            esac
+
+            if [[ -n "${duplicate_keeper}" ]]; then
+              keeper_sha="$(printf '%s\n' "${branch_rows}" | awk -F '\t' -v candidate="${duplicate_keeper}" '$1 == candidate { print $2; exit }')"
+              if [[ -n "${keeper_sha}" && "${keeper_sha}" == "${listed_sha}" ]]; then
+                ((candidates+=1))
+                candidate_report+="- \`${branch}\` -> keep \`${duplicate_keeper}\` (identical SHA \`${listed_sha}\`)\\n"
+                if [[ "${dry_run}" == "true" ]]; then
+                  echo "DRY-RUN would delete duplicate ${branch}; identical tip retained as ${duplicate_keeper} (${listed_sha})"
+                  continue
+                fi
+
+                if ! git fetch --quiet origin "+refs/heads/${duplicate_keeper}:refs/remotes/origin/${duplicate_keeper}"; then
+                  echo "KEEP ${branch}: duplicate keeper ${duplicate_keeper} could not be refreshed"
+                  ((skipped+=1))
+                  continue
+                fi
+
+                current_keeper_sha="$(git rev-parse "refs/remotes/origin/${duplicate_keeper}^{commit}")"
+                if [[ "${current_keeper_sha}" != "${keeper_sha}" ]]; then
+                  echo "KEEP ${branch}: duplicate keeper ${duplicate_keeper} changed during cleanup"
+                  ((skipped+=1))
+                  continue
+                fi
+
+                # Atomic update with leases on both refs: keep the canonical branch
+                # at the exact same SHA while deleting only its duplicate alias.
+                if ! git push --atomic \
+                  --force-with-lease="refs/heads/${branch}:${listed_sha}" \
+                  --force-with-lease="refs/heads/${duplicate_keeper}:${keeper_sha}" \
+                  origin \
+                  ":refs/heads/${branch}" \
+                  "refs/remotes/origin/${duplicate_keeper}:refs/heads/${duplicate_keeper}"; then
+                  echo "::error::Could not atomically delete duplicate ${branch}; one of the refs changed or the Actions token lacks contents:write."
+                  exit 1
+                fi
+                echo "DELETED duplicate ${branch}; kept ${duplicate_keeper} (${listed_sha})"
+                ((deleted+=1))
+                continue
+              fi
+            fi
+
+            if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
+              merged_pr_merge_sha="$(printf '%s\n' "${merged_pr_refs}" | awk -F '\t' \
+                -v candidate="${branch}" \
+                -v candidate_sha="${listed_sha}" \
+                -v expected_base="${default_branch}" \
+                -v expected_repo="${REPOSITORY}" \
+                '$1 == candidate && $2 == candidate_sha && $3 == expected_base && $5 == expected_repo { print $4; exit }')"
+
+              if [[ -z "${merged_pr_merge_sha}" ]]; then
+                echo "KEEP ${branch}: tip is not in ${default_branch} and no merged PR matches this exact branch SHA"
+                ((skipped+=1))
+                continue
+              fi
+
+              ((candidates+=1))
+              candidate_report+="- \`${branch}\` (merged PR head \`${listed_sha}\`; merge commit \`${merged_pr_merge_sha}\`)\\n"
+              if [[ "${dry_run}" == "true" ]]; then
+                echo "DRY-RUN would delete squash/rebase-merged branch ${branch} (PR head ${listed_sha}, merge commit ${merged_pr_merge_sha})"
+                continue
+              fi
+
+              # Re-fetch master immediately before checking the merged PR commit.
+              if ! git fetch --quiet origin "+refs/heads/${default_branch}:${default_ref}"; then
+                echo "KEEP ${branch}: could not refresh ${default_branch} before merged-PR check"
+                ((skipped+=1))
+                continue
+              fi
+              if ! git merge-base --is-ancestor "${merged_pr_merge_sha}" "${default_ref}"; then
+                echo "KEEP ${branch}: merged PR commit ${merged_pr_merge_sha} is no longer in ${default_branch}"
+                ((skipped+=1))
+                continue
+              fi
+
+              # The source branch SHA is still protected by a compare-and-delete lease.
+              if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
+                echo "::error::Could not delete squash/rebase-merged branch ${branch}; its tip may have changed or the Actions token lacks contents:write."
+                exit 1
+              fi
+              echo "DELETED squash/rebase-merged branch ${branch} (PR head ${listed_sha}, merge commit ${merged_pr_merge_sha})"
+              ((deleted+=1))
+              continue
+            fi
+
+            ((candidates+=1))
+            candidate_report+="- \`${branch}\` (merged in \`${default_branch}\`, SHA \`${listed_sha}\`)\\n"
+            if [[ "${dry_run}" == "true" ]]; then
+              echo "DRY-RUN would delete ${branch} (${listed_sha})"
+              continue
+            fi
+
+            # Re-fetch the default branch immediately before deletion so a force-push
+            # between the inventory and the merge-base check cannot use stale ancestry.
+            if ! git fetch --quiet origin "+refs/heads/${default_branch}:${default_ref}"; then
+              echo "KEEP ${branch}: could not refresh ${default_branch} before deletion"
+              ((skipped+=1))
+              continue
+            fi
+            if ! git merge-base --is-ancestor "${listed_sha}" "${default_ref}"; then
+              echo "KEEP ${branch}: tip is no longer an ancestor of ${default_branch}"
+              ((skipped+=1))
+              continue
+            fi
+
+            # Atomic compare-and-delete: the remote branch is deleted only if its
+            # SHA is still exactly the value returned by the branch inventory.
+            if ! git push --force-with-lease="refs/heads/${branch}:${listed_sha}" origin ":refs/heads/${branch}"; then
+              echo "::error::Could not delete ${branch}; its tip may have changed or the Actions token lacks contents:write."
+              exit 1
+            fi
+            echo "DELETED ${branch} (${listed_sha})"
+            ((deleted+=1))
+          done <<< "${branch_rows}"
+
+          mode=delete
+          if [[ "${dry_run}" == "true" ]]; then
+            mode=dry-run
+          fi
+
+          {
+            echo "### Merged branch cleanup"
+            echo "- Default branch: ${default_branch}"
+            echo "- Mode: ${mode}"
+            echo "- Eligible branches: ${candidates}"
+            echo "- Deleted branches: ${deleted}"
+            echo "- Preserved branches: ${skipped}"
+            if [[ -n "${candidate_report}" ]]; then
+              echo
+              echo "### Candidate branch refs"
+              printf '%b' "${candidate_report}"
+            else
+              echo
+              echo "No branch refs eligible for cleanup."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
