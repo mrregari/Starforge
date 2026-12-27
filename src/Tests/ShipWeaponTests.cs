@@ -90,29 +90,36 @@ public sealed class ShipWeaponTests
         {
             Assert.True(ship.TryConsumeNextWeaponFire(
                 group: 1,
-                localAimDirection: -Vector3.UnitZ,
+                localAimPoint: new Vector3(0f, 0f, -1000f),
                 timestamp: now,
-                out ShipWeaponInstance weapon));
+                out ShipWeaponInstance weapon,
+                out Vector3 localShotDirection));
+
             Assert.True(firedIds.Add(weapon.InstanceId));
+            Assert.Equal(
+                Vector3.Normalize(new Vector3(0f, 0f, -1000f) - weapon.MuzzlePosition),
+                localShotDirection);
         }
 
         Assert.False(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimDirection: -Vector3.UnitZ,
+            localAimPoint: new Vector3(0f, 0f, -1000f),
             timestamp: now,
+            out _,
             out _));
 
         long halfSecondLater = now + Stopwatch.Frequency / 2;
         Assert.True(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimDirection: -Vector3.UnitZ,
+            localAimPoint: new Vector3(0f, 0f, -1000f),
             timestamp: halfSecondLater,
-            out ShipWeaponInstance readyWeapon));
+            out ShipWeaponInstance readyWeapon,
+            out _));
         Assert.Contains(readyWeapon.InstanceId, firedIds);
     }
 
     [Fact]
-    public void WeaponGroupsAndMuzzleAngleAreValidatedBeforeCooldownIsReserved()
+    public void WeaponGroupsAreValidatedBeforeCooldownIsReserved()
     {
         GameContent content = ContentLoader.Load();
         BlockStructure structure = StarterShipFactory.Create(content.Blocks);
@@ -121,15 +128,16 @@ public sealed class ShipWeaponTests
 
         Assert.False(ship.TryConsumeNextWeaponFire(
             group: 9,
-            localAimDirection: -Vector3.UnitZ,
+            localAimPoint: new Vector3(0f, 0f, -1000f),
             timestamp: now,
+            out _,
             out _));
 
-        // The prototype's 180-degree legacy/test tolerance accepts the current free-aim prototype.
         Assert.True(ship.TryConsumeNextWeaponFire(
             group: 1,
-            localAimDirection: Vector3.UnitX,
+            localAimPoint: new Vector3(1000f, 0f, 0f),
             timestamp: now,
+            out _,
             out _));
     }
 }
