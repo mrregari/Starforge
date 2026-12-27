@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using Engine;
@@ -27,6 +28,19 @@ IPAddress bindAddress = string.IsNullOrWhiteSpace(configuredBindAddress)
     : IPAddress.Parse(configuredBindAddress);
 if (!IPAddress.IsLoopback(bindAddress))
     throw new InvalidOperationException("Локальный offline-сервер обязан слушать только loopback.");
+
+string? configuredPort = Environment.GetEnvironmentVariable("STARFORGE_PORT");
+int listenPort = 7777;
+if (!string.IsNullOrWhiteSpace(configuredPort)
+    && (!int.TryParse(
+        configuredPort,
+        NumberStyles.None,
+        CultureInfo.InvariantCulture,
+        out listenPort)
+        || listenPort is < 1 or > 65535))
+{
+    throw new InvalidOperationException("STARFORGE_PORT должен быть TCP-портом от 1 до 65535.");
+}
 
 string? configuredLocalPlayerId = Environment.GetEnvironmentVariable("STARFORGE_LOCAL_PLAYER_ID");
 if (!Guid.TryParse(configuredLocalPlayerId, out Guid localOfflinePlayerId) || localOfflinePlayerId == Guid.Empty)
@@ -116,7 +130,7 @@ Console.WriteLine(
 
 var networkServer = new TcpGameServer(
     bindAddress,
-    7777,
+    listenPort,
     content,
     () => StarterShipFactory.Create(content.Blocks),
     GalaxyRegistry.CreateDevelopmentRegistry(),

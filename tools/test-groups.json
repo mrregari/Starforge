@@ -39,7 +39,8 @@
         "MultiplayerNetworkIntegrationTests",
         "RemoteShipGeometrySynchronizerTests",
         "BlockReplacementProtocolTests",
-        "BlockMirrorProtocolTests"
+        "BlockMirrorProtocolTests",
+        "DedicatedServerProcessIntegrationTests"
       ]
     },
     {
