@@ -1172,14 +1172,19 @@ public sealed class MultiplayerNetworkIntegrationTests
 
         long secondShipId = secondEntities.ControlledEntityId;
         ushort weaponBlockId = server.Content.Blocks.Get("block_weapon").Id;
-        SpatialBlockState weapon = Assert.Single(
-            firstWorld.SpatialBlocks!,
+        BlockState weaponBlock = Assert.Single(
+            firstWorld.Blocks!,
             block => block.BlockId == weaponBlockId);
+        WeaponGroupState weaponGroup = Assert.Single(
+            firstWorld.WeaponGroups!,
+            state => state.LegacyCell == new BlockCell(weaponBlock.X, weaponBlock.Y, weaponBlock.Z));
+        Assert.Equal(1, weaponGroup.Group);
 
         await first.SendAsync(new ClientWeaponGroupAssignmentCommand(
             NetworkMessageTypes.SetWeaponGroup,
             RequestId: 9200,
-            InstanceIds: [weapon.InstanceId],
+            LegacyCells: [new BlockCell(weaponBlock.X, weaponBlock.Y, weaponBlock.Z)],
+            SpatialInstanceIds: [],
             Group: 4));
 
         ServerMessage assignment = await first.ReadUntilAsync(
