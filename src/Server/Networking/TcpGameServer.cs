@@ -3346,6 +3346,80 @@ public sealed class TcpGameServer(
         return false;
     }
 
+    private bool TryFindNearestShipAimPoint(
+        ClientConnection sender,
+        long shooterEntityId,
+        SectorId shooterSector,
+        Vector3 rayOrigin,
+        Vector3 rayDirection,
+        float maximumRange,
+        out Vector3 aimPoint)
+    {
+        aimPoint = default;
+        float bestDistance = float.PositiveInfinity;
+
+        foreach (Entity candidate in sender.Entities.Query<TransformComponent, ShipStructureComponent>())
+        {
+            if (candidate.Id == shooterEntityId
+                || !sender.Runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != shooterSector
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? targetTransform)
+                || targetTransform is null
+                || !candidate.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? targetStructure)
+                || targetStructure is null)
+            {
+                continue;
+            }
+
+            ClientConnection? targetOwner = _clients.Values.FirstOrDefault(connection =>
+                ReferenceEquals(connection.Runtime, sender.Runtime)
+                && connection.ControlledEntityId == candidate.Id);
+            if (targetOwner?.IsBuilderMode == true)
+                continue;
+
+            Matrix4x4 targetWorld =
+                Matrix4x4.CreateScale(targetTransform.Scale)
+                * Matrix4x4.CreateFromQuaternion(targetTransform.Rotation)
+                * Matrix4x4.CreateTranslation(targetTransform.Position);
+            if (!Matrix4x4.Invert(targetWorld, out Matrix4x4 inverseTargetWorld))
+                continue;
+
+            Vector3 localOrigin = Vector3.Transform(rayOrigin, inverseTargetWorld);
+            Vector3 localDirectionRaw = Vector3.TransformNormal(rayDirection, inverseTargetWorld);
+            float localDirectionLength = localDirectionRaw.Length();
+            if (!IsFinite(localOrigin)
+                || !IsFinite(localDirectionRaw)
+                || !float.IsFinite(localDirectionLength)
+                || localDirectionLength < 1e-8f)
+            {
+                continue;
+            }
+
+            Vector3 localDirection = localDirectionRaw / localDirectionLength;
+            float localReach = maximumRange * localDirectionLength;
+            if (!targetStructure.Structure.Raycast(
+                localOrigin, localDirection, localReach, out BlockRaycastHit hit))
+            {
+                continue;
+            }
+
+            Vector3 worldHitPoint = Vector3.Transform(hit.Point, targetWorld);
+            float worldDistance = Vector3.Distance(rayOrigin, worldHitPoint);
+            if (!float.IsFinite(worldDistance)
+                || worldDistance < 0f
+                || worldDistance > maximumRange
+                || worldDistance >= bestDistance)
+            {
+                continue;
+            }
+
+            bestDistance = worldDistance;
+            aimPoint = worldHitPoint;
+        }
+
+        return float.IsFinite(bestDistance);
+    }
+
     private bool TryApplyShipWeaponHit(
         ClientConnection sender,
         Vector3 clientRayOrigin,
@@ -3384,25 +3458,53 @@ public sealed class TcpGameServer(
         }
 
         worldDirection = Vector3.Normalize(worldDirection);
-        Vector3 localAimDirection = Vector3.Transform(
+        Matrix4x4 shooterWorld =
+            Matrix4x4.CreateScale(shooterTransform.Scale)
+            * Matrix4x4.CreateFromQuaternion(shooterTransform.Rotation)
+            * Matrix4x4.CreateTranslation(shooterTransform.Position);
+        if (!Matrix4x4.Invert(shooterWorld, out Matrix4x4 inverseShooterWorld))
+        {
+            message = "Выстрел отклонён: некорректная трансформация корабля.";
+            return false;
+        }
+
+        // Сначала сервер определяет точку, на которую указывает центральный прицел.
+        // Это не клиентская координата попадания: точку выбирает серверный raycast по текущим кораблям.
+        float maximumWeaponRange = installedWeapons.Max(static weapon => weapon.Range);
+        Vector3 aimPoint = shooterTransform.Position + worldDirection * maximumWeaponRange;
+        _ = TryFindNearestShipAimPoint(
+            sender,
+            shooter.Id,
+            shooterSector,
+            shooterTransform.Position,
             worldDirection,
-            Quaternion.Inverse(shooterTransform.Rotation));
+            maximumWeaponRange,
+            out aimPoint);
+
+        Vector3 localAimPoint = Vector3.Transform(aimPoint, inverseShooterWorld);
         if (!shooterStructure.TryConsumeNextWeaponFire(
                 weaponGroup,
-                localAimDirection,
+                localAimPoint,
                 Stopwatch.GetTimestamp(),
-                out ShipWeaponInstance weapon))
+                out ShipWeaponInstance weapon,
+                out Vector3 localShotDirection))
         {
             message = $"Выстрел отклонён: в группе {weaponGroup} нет готового орудия, направленного в пределах его угла наведения.";
             return false;
         }
 
-        // Положение дула берётся из фактической геометрии установленного блока,
-        // а не из клиентского луча. Клиент передаёт только направление прицела.
-        Matrix4x4 shooterWorld =
-            Matrix4x4.CreateScale(shooterTransform.Scale)
-            * Matrix4x4.CreateFromQuaternion(shooterTransform.Rotation)
-            * Matrix4x4.CreateTranslation(shooterTransform.Position);
+        // Выстрел начинается в реальной точке дула и сходится с выбранной сервером точкой прицела.
+        Vector3 worldShotDirection = Vector3.TransformNormal(localShotDirection, shooterWorld);
+        float shotDirectionLengthSquared = worldShotDirection.LengthSquared();
+        if (!IsFinite(worldShotDirection)
+            || !float.IsFinite(shotDirectionLengthSquared)
+            || shotDirectionLengthSquared < 1e-12f)
+        {
+            message = "Выстрел отклонён: невозможно вычислить мировое направление орудия.";
+            return false;
+        }
+
+        worldDirection = worldShotDirection / MathF.Sqrt(shotDirectionLengthSquared);
         Vector3 authoritativeOrigin = Vector3.Transform(weapon.MuzzlePosition, shooterWorld);
 
         Entity? bestTarget = null;
