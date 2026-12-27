@@ -8,3 +8,12 @@ components:
       maxHealth: "20"
       color: "0.85,0.25,0.25"
       sortOrder: "40"
+  - type: shipWeapon
+    properties:
+      damage: "10"
+      range: "100"
+      shotsPerSecond: "2"
+      muzzleDirection: "0,0,-1"
+      muzzleOffset: "0,0,0"
+      aimToleranceDegrees: "180"
+      group: "1"
