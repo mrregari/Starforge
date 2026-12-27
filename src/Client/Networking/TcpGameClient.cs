@@ -1072,13 +1072,19 @@ public sealed class TcpGameClient : IDisposable
         return false;
     }
 
-    /// <summary>Отправляет луч выстрела в игровой мир; сервер сам выбирает и повреждает блок.</summary>
+    /// <summary>Отправляет луч выстрела из выбранной группы; сервер выбирает конкретное готовое орудие.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction) =>
-        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0);
+        SendDamage(origin, direction, weaponGroup: 1);
+
+    public bool SendDamage(Vector3 origin, Vector3 direction, int weaponGroup) =>
+        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0, out _, weaponGroup);
 
     /// <summary>Отправляет выстрел и возвращает RequestId для сопоставления ответа сервера с HUD.</summary>
     public bool SendDamage(Vector3 origin, Vector3 direction, out long requestId) =>
-        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0, out requestId);
+        SendDamage(origin, direction, weaponGroup: 1, out requestId);
+
+    public bool SendDamage(Vector3 origin, Vector3 direction, int weaponGroup, out long requestId) =>
+        TrySend(NetworkMessageTypes.DamageBlock, origin, direction, 0, out requestId, weaponGroup);
 
     /// <summary>Отправляет серверу новое состояние органов управления кораблём.</summary>
     public bool SendShipInput(ShipControlState input)
@@ -1124,13 +1130,15 @@ public sealed class TcpGameClient : IDisposable
         Vector3 origin,
         Vector3 direction,
         ushort blockId,
-        out long requestId)
+        out long requestId,
+        int weaponGroup = 1)
     {
         requestId = 0;
         if (_shutdown.IsCancellationRequested
             || !IsFinite(origin)
             || !IsFinite(direction)
-            || direction.LengthSquared() < 1e-8f)
+            || direction.LengthSquared() < 1e-8f
+            || (type == NetworkMessageTypes.DamageBlock && weaponGroup is < 1 or > 9))
             return false;
 
         requestId = Interlocked.Increment(ref _nextRequestId);
@@ -1139,7 +1147,8 @@ public sealed class TcpGameClient : IDisposable
             requestId,
             origin.X, origin.Y, origin.Z,
             direction.X, direction.Y, direction.Z,
-            blockId);
+            blockId,
+            weaponGroup);
         if (_outgoing.Writer.TryWrite(command))
             return true;
 
