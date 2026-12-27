@@ -218,7 +218,7 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
-    private readonly HashSet<long> _pendingWeaponGroupAssignments = [];
+    private readonly Dictionary<long, (long[] InstanceIds, int Group)> _pendingWeaponGroupAssignments = [];
     private string _weaponGroupAssignmentStatus = string.Empty;
     private int _activeWeaponGroup = 1;
     private readonly HashSet<long> _pendingMiningRequests = [];
@@ -428,6 +428,7 @@ public sealed class ShipBuilderScene
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public int ActiveWeaponGroup => _activeWeaponGroup;
     public int SelectedWeaponModuleCount => GetSelectedWeaponInstanceIds().Length;
+    public string SelectedWeaponGroupsSummary => BuildSelectedWeaponGroupsSummary();
     public bool CanAssignSelectedWeaponGroup =>
         Mode == ClientGameMode.Builder
         && SelectedWeaponModuleCount > 0
@@ -2078,10 +2079,22 @@ public sealed class ShipBuilderScene
                 if (_pendingChatRequests.Remove(message.RequestId) && !message.Accepted)
                     AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
 
-                if (_pendingWeaponGroupAssignments.Remove(message.RequestId))
-                    _weaponGroupAssignmentStatus = message.Accepted
-                        ? message.Message
-                        : $"Отклонено сервером: {message.Message}";
+                if (_pendingWeaponGroupAssignments.Remove(message.RequestId, out var weaponGroupAssignment))
+                {
+                    if (message.Accepted)
+                    {
+                        foreach (long instanceId in weaponGroupAssignment.InstanceIds)
+                            _ = Ship.SetSpatialBlockParameter(
+                                instanceId,
+                                ShipStructureComponent.ShipWeaponGroupParameterName,
+                                ParameterValue.Number(weaponGroupAssignment.Group));
+                        _weaponGroupAssignmentStatus = message.Message;
+                    }
+                    else
+                    {
+                        _weaponGroupAssignmentStatus = $"Отклонено сервером: {message.Message}";
+                    }
+                }
 
                 if (_pendingWeaponRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
@@ -2366,6 +2379,33 @@ public sealed class ShipBuilderScene
             {
                 Console.WriteLine("Снимок мира не применён: свободные блоки пересекаются или не связаны с ядром.");
                 continue;
+            }
+
+            foreach (WeaponGroupState weaponGroup in message.WeaponGroups ?? [])
+            {
+                if (weaponGroup.InstanceId <= 0
+                    || weaponGroup.Group is < 1 or > 9
+                    || !Ship.TryGetSpatialBlock(weaponGroup.InstanceId, out SpatialBlock weaponBlock)
+                    || !Ship.IsSpatialBlockConnected(weaponGroup.InstanceId)
+                    || _registry.Find(weaponBlock.Block.Id)?.Weapon is null)
+                {
+                    continue;
+                }
+
+                if (Ship.TryGetSpatialBlockParameter(
+                        weaponGroup.InstanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        out ParameterValue currentGroup)
+                    && currentGroup.Type == ParameterType.Number
+                    && currentGroup.AsNumber() == weaponGroup.Group)
+                {
+                    continue;
+                }
+
+                _ = Ship.SetSpatialBlockParameter(
+                    weaponGroup.InstanceId,
+                    ShipStructureComponent.ShipWeaponGroupParameterName,
+                    ParameterValue.Number(weaponGroup.Group));
             }
 
             _worldRevision = message.Revision;
@@ -3054,7 +3094,7 @@ public sealed class ShipBuilderScene
                 return;
             }
 
-            _pendingWeaponGroupAssignments.Add(requestId);
+            _pendingWeaponGroupAssignments.Add(requestId, (instanceIds, group));
             _weaponGroupAssignmentStatus = $"Ожидается подтверждение сервера: группа {group}...";
             return;
         }
@@ -3089,6 +3129,43 @@ public sealed class ShipBuilderScene
                 && _registry.Find(block.Block.Id)?.Weapon is not null)
             .Order()
             .ToArray();
+    }
+
+    private string BuildSelectedWeaponGroupsSummary()
+    {
+        long[] instanceIds = GetSelectedWeaponInstanceIds();
+        if (instanceIds.Length == 0)
+            return "—";
+
+        var counts = new SortedDictionary<int, int>();
+        foreach (long instanceId in instanceIds)
+        {
+            int group = 1;
+            if (Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                && _registry.Find(block.Block.Id)?.Weapon is { } profile)
+            {
+                group = profile.Group;
+                if (Ship.TryGetSpatialBlockParameter(
+                        instanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        out ParameterValue groupOverride)
+                    && groupOverride.Type == ParameterType.Number)
+                {
+                    double configuredGroup = groupOverride.AsNumber();
+                    if (double.IsFinite(configuredGroup)
+                        && configuredGroup >= 1d
+                        && configuredGroup <= 9d
+                        && configuredGroup == Math.Truncate(configuredGroup))
+                    {
+                        group = (int)configuredGroup;
+                    }
+                }
+            }
+
+            counts[group] = counts.GetValueOrDefault(group) + 1;
+        }
+
+        return string.Join("  ", counts.Select(pair => $"G{pair.Key} × {pair.Value}"));
     }
 
     /// <summary>Заменяет тип всего текущего выделения на выбранный в каталоге блок.</summary>
