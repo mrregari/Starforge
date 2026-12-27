@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Numerics;
 using Engine.Entities;
+using Engine.Parameters;
 using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
+using Starforge.Server.World;
 using Xunit;
 
 namespace Starforge.Tests;
@@ -75,6 +77,40 @@ public sealed class ShipWeaponTests
             Assert.True(float.IsFinite(weapon.MuzzlePosition.Y));
             Assert.True(float.IsFinite(weapon.MuzzlePosition.Z));
         });
+    }
+
+    [Fact]
+    public void WeaponGroupOverridesArePerInstanceAndPersistWhenPublishedAndSaved()
+    {
+        GameContent content = ContentLoader.Load();
+        BlockStructure builder = StarterShipFactory.Create(content.Blocks);
+        var ship = new ShipStructureComponent(builder);
+        ShipWeaponInstance selected = ship.GetWeapons()[0];
+
+        Assert.True(builder.SetSpatialBlockParameter(
+            selected.InstanceId,
+            ShipStructureComponent.ShipWeaponGroupParameterName,
+            ParameterValue.Number(4)));
+
+        IReadOnlyList<ShipWeaponInstance> reassigned = ship.GetWeapons();
+        Assert.Equal(4, Assert.Single(reassigned, weapon => weapon.InstanceId == selected.InstanceId).Group);
+        Assert.Equal(3, reassigned.Count(weapon => weapon.Group == 1));
+
+        var published = new BlockStructure(
+            "published",
+            builder.Grid.SizeX,
+            builder.Grid.SizeY,
+            builder.Grid.SizeZ,
+            content.Blocks);
+        Assert.True(published.TryReplaceContentsFrom(builder));
+        Assert.Equal(4, Assert.Single(new ShipStructureComponent(published).GetWeapons(),
+            weapon => weapon.InstanceId == selected.InstanceId).Group);
+
+        ShipStructureSnapshot snapshot = SectorSnapshotService.CaptureBuilderRoom(builder);
+        BlockStructure restored = SectorSnapshotService.RestoreBuilderRoom(snapshot, content.Blocks, "restored");
+        IReadOnlyList<ShipWeaponInstance> restoredWeapons = new ShipStructureComponent(restored).GetWeapons();
+        Assert.Single(restoredWeapons, weapon => weapon.Group == 4);
+        Assert.Equal(3, restoredWeapons.Count(weapon => weapon.Group == 1));
     }
 
     [Fact]
