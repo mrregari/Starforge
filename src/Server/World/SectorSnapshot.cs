@@ -87,7 +87,8 @@ public readonly record struct SpatialBlockSnapshot(
     Vector3Snapshot Center,
     Vector3Snapshot Size,
     QuaternionSnapshot Orientation,
-    BlockShapeKind? ShapeOverride = null);
+    BlockShapeKind? ShapeOverride = null,
+    BlockParameterSnapshot[]? Parameters = null);
 
 public sealed record BlockParameterSnapshot(string Name, ParameterType Type, double Number = 0, string? Text = null, Vector3Snapshot? Vector = null, bool Boolean = false);
 
@@ -108,7 +109,8 @@ public static class SectorSnapshotService
     public const int TenthVersion = 10;
     public const int EleventhVersion = 11;
     public const int TwelfthVersion = 12;
-    public const int CurrentVersion = TwelfthVersion;
+    public const int ThirteenthVersion = 13;
+    public const int CurrentVersion = ThirteenthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -694,6 +696,11 @@ public static class SectorSnapshotService
 
             BlockDefinition definition = structure.Registry.Find(spatial.Block.Id)
                 ?? throw new InvalidDataException($"Неизвестный тип freeform-блока {spatial.Block.Id}.");
+            BlockParameterSnapshot[]? parameters = null;
+            if (structure.TryGetSpatialBlockParameters(spatial.InstanceId, out ParameterSet parameterSet))
+                parameters = parameterSet.Names.Order(StringComparer.Ordinal)
+                    .Select(name => ToParameterSnapshot(name, parameterSet.Get(name))).ToArray();
+
             spatialBlocks.Add(new SpatialBlockSnapshot(
                 spatial.InstanceId,
                 definition.PrototypeId,
@@ -701,7 +708,8 @@ public static class SectorSnapshotService
                 Vector3Snapshot.From(spatial.Geometry.Center),
                 Vector3Snapshot.From(spatial.Geometry.Dimensions.Value),
                 QuaternionSnapshot.From(spatial.Geometry.Orientation),
-                spatial.ShapeOverride));
+                spatial.ShapeOverride,
+                parameters));
         }
 
         if (blocks.Count + spatialBlocks.Count > BlockStructure.MaximumSpatialBlockCount)
@@ -756,6 +764,17 @@ public static class SectorSnapshotService
 
             if (!structure.TryReplaceSpatialBlocks(spatialBlocks))
                 throw new InvalidDataException("Не удалось восстановить freeform-блоки: пересечение, недопустимая геометрия или потеря связи с ядром.");
+
+            foreach (SpatialBlockSnapshot saved in spatialSnapshots)
+            {
+                if (saved.Parameters is not { } parameters)
+                    continue;
+
+                foreach (BlockParameterSnapshot parameter in parameters)
+                    if (!structure.SetSpatialBlockParameter(
+                            saved.InstanceId, parameter.Name, FromParameterSnapshot(parameter)))
+                        throw new InvalidDataException("Не удалось восстановить параметры freeform-блока.");
+            }
         }
 
         structure.Refresh();
@@ -899,6 +918,17 @@ public static class SectorSnapshotService
 
         if (!validation.TryReplaceSpatialBlocks(spatialBlocks))
             throw new InvalidDataException("Freeform-блоки содержат пересечения или не соединены с ядром корабля.");
+
+        foreach (SpatialBlockSnapshot saved in spatialSnapshots)
+        {
+            if (saved.Parameters is not { } parameters)
+                continue;
+
+            foreach (BlockParameterSnapshot parameter in parameters)
+                if (!validation.SetSpatialBlockParameter(
+                        saved.InstanceId, parameter.Name, FromParameterSnapshot(parameter)))
+                    throw new InvalidDataException("Не удалось проверить параметры freeform-блока.");
+        }
     }
 
     private static void ValidateStructure(ShipStructureSnapshot snapshot, long entityId, int version)
@@ -969,6 +999,17 @@ public static class SectorSnapshotService
             float rotationLength = rotation.LengthSquared();
             if (!float.IsFinite(rotationLength) || rotationLength < 1e-12f)
                 throw new InvalidDataException($"Сущность {entityId} содержит некорректную ориентацию freeform-блока.");
+
+            if (spatial.Parameters is { } parameters)
+            {
+                if (version < ThirteenthVersion)
+                    throw new InvalidDataException("Старая версия снимка содержит параметры freeform-блоков из будущего формата.");
+                if (parameters.Length > 128
+                    || parameters.Select(parameter => parameter.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Length)
+                    throw new InvalidDataException("Снимок содержит слишком много или повторяющиеся параметры freeform-блока.");
+                foreach (BlockParameterSnapshot parameter in parameters)
+                    ValidateParameter(parameter);
+            }
         }
     }
 
