@@ -11,16 +11,13 @@
 - 722/722 отдельных проверки, 0 failed / 0 skipped;
 - артефакты `Starforge-Client-linux-x64`, `Starforge-Client-win-x64` и `Starforge-TestResults`.
 
-**Важно:** `Starforge-Client-*` — только self-contained demo-client. Он не является полным пакетом локальной игры с отдельным процессом Server. Для полноценной локальной проверки нужен `Game` bundle с вложенным Server.
+**Для полной локальной игры скачай Game bundle из [Release builds #515](https://github.com/mrregari/Starforge/actions/runs/52086097057):**
+- `Starforge-Game-linux-x64` — полный Linux Game, Client + bundled Server; это нужный пакет для теста на Bazzite.
+- `Starforge-Server-linux-x64` — отдельный Dedicated Server для внешнего хоста.
 
-Чтобы получить полный Game/Server build без публикации GitHub Release:
-1. Открой GitHub Actions → **Release builds**.
-2. Нажми **Run workflow**, выбери ветку `master`.
-3. Оставь поле `release_tag` пустым и запусти workflow.
-4. После успешной сборки скачай `Starforge-Game-linux-x64` для локальной игры на Linux/Bazzite. Пакет содержит Client и bundled Server.
-5. Для отдельного внешнего сервера скачай `Starforge-Server-linux-x64`.
+Run #515 собран на commit `4699222`. После него PR #244 изменил только триггеры Release workflow и не менял игровой код, поэтому runtime-содержимое Game/Server артефактов совпадает с текущим master `938e8cb`.
 
-После PR #244 Release workflow запускается только по тегу или вручную; PR и обычные push в master не запускают тяжёлую релизную сборку. При ручном запуске с пустым `release_tag` создаются только workflow artifacts, GitHub Release не публикуется.
+Для последующих изменений игрового кода полный Game/Server package нужно будет собирать вручную: GitHub Actions → **Release builds** → **Run workflow** → branch `master` → оставить `release_tag` пустым. Это создаёт workflow artifacts, но не публикует GitHub Release.
 
 Не проверяй новую версию на единственной копии важного сохранения. Создай отдельное тестовое локальное сохранение или заранее скопируй каталог Starforge SinglePlayer.
 
