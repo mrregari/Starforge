@@ -453,9 +453,10 @@ public static class SectorSnapshotService
             && snapshot.Version != NinthVersion
             && snapshot.Version != TenthVersion
             && snapshot.Version != EleventhVersion
-            && snapshot.Version != TwelfthVersion)
+            && snapshot.Version != TwelfthVersion
+            && snapshot.Version != ThirteenthVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{TwelfthVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{ThirteenthVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
