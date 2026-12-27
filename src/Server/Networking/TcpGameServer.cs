@@ -50,9 +50,6 @@ public sealed class TcpGameServer(
     bool allowLocalGuestConnections = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
-    private const float WeaponRange = 100f;
-    private const float WeaponDamage = 10f;
-    private const string WeaponPrototype = "block_weapon";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -3300,10 +3297,17 @@ public sealed class TcpGameServer(
             // Origin клиента используется только как sanity check. Фактическое начало луча
             // берётся из Transform принадлежащего игроку корабля, чтобы нельзя было стрелять
             // из произвольной точки мира.
+            if (command.WeaponGroup is < 1 or > 9)
+            {
+                message = "Выстрел отклонён: группа вооружения должна быть в диапазоне 1..9.";
+                return false;
+            }
+
             return TryApplyShipWeaponHit(
                 sender,
                 origin,
                 Vector3.Normalize(direction),
+                command.WeaponGroup,
                 out message);
         }
 
@@ -3346,6 +3350,7 @@ public sealed class TcpGameServer(
         ClientConnection sender,
         Vector3 clientRayOrigin,
         Vector3 worldDirection,
+        int weaponGroup,
         out string message)
     {
 
@@ -3361,9 +3366,10 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        if (!HasModule(shooterStructure.Structure, WeaponPrototype))
+        IReadOnlyList<ShipWeaponInstance> installedWeapons = shooterStructure.GetWeapons();
+        if (installedWeapons.Count == 0)
         {
-            message = "Выстрел отклонён: на корабле нет установленного оружия.";
+            message = "Выстрел отклонён: на корабле нет подключённых исправных оружейных модулей.";
             return false;
         }
 
@@ -3377,9 +3383,27 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        // Камера может находиться позади корабля, но не определяет точку появления выстрела.
-        Vector3 authoritativeOrigin = shooterTransform.Position;
         worldDirection = Vector3.Normalize(worldDirection);
+        Vector3 localAimDirection = Vector3.Transform(
+            worldDirection,
+            Quaternion.Inverse(shooterTransform.Rotation));
+        if (!shooterStructure.TryConsumeNextWeaponFire(
+                weaponGroup,
+                localAimDirection,
+                Stopwatch.GetTimestamp(),
+                out ShipWeaponInstance weapon))
+        {
+            message = $"Выстрел отклонён: в группе {weaponGroup} нет готового орудия, направленного в пределах его угла наведения.";
+            return false;
+        }
+
+        // Положение дула берётся из фактической геометрии установленного блока,
+        // а не из клиентского луча. Клиент передаёт только направление прицела.
+        Matrix4x4 shooterWorld =
+            Matrix4x4.CreateScale(shooterTransform.Scale)
+            * Matrix4x4.CreateFromQuaternion(shooterTransform.Rotation)
+            * Matrix4x4.CreateTranslation(shooterTransform.Position);
+        Vector3 authoritativeOrigin = Vector3.Transform(weapon.MuzzlePosition, shooterWorld);
 
         Entity? bestTarget = null;
         ClientConnection? bestTargetOwner = null;
@@ -3428,7 +3452,7 @@ public sealed class TcpGameServer(
             }
 
             Vector3 localDirection = localDirectionRaw / localDirectionLength;
-            float localReach = WeaponRange * localDirectionLength;
+            float localReach = weapon.Range * localDirectionLength;
             if (!targetStructure.Structure.Raycast(
                 localOrigin, localDirection, localReach, out BlockRaycastHit hit))
             {
@@ -3439,7 +3463,7 @@ public sealed class TcpGameServer(
             float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
             if (!float.IsFinite(worldDistance)
                 || worldDistance < 0f
-                || worldDistance > WeaponRange
+                || worldDistance > weapon.Range
                 || worldDistance >= bestDistance)
             {
                 continue;
@@ -3465,7 +3489,7 @@ public sealed class TcpGameServer(
             bestLocalOrigin,
             bestLocalDirection,
             bestLocalReach,
-            WeaponDamage,
+            weapon.Damage,
             out BlockRaycastHit damagedHit);
         if (outcome == DamageOutcome.None)
         {
@@ -3518,25 +3542,10 @@ public sealed class TcpGameServer(
         string hitMessage = outcome == DamageOutcome.Destroyed
             ? $"Попадание в корабль #{bestTarget.Id}: уничтожен блок «{definition?.Name ?? "неизвестный блок"}»."
             : $"Попадание в корабль #{bestTarget.Id}: повреждён блок «{definition?.Name ?? "неизвестный блок"}».";
-        message = $"{hitMessage} Прочность {previousHealth} → {currentHealth}; обновление поставлено в очередь {replicatedClients} клиентам.";
+        message = $"{hitMessage} Группа {weaponGroup}, модуль #{weapon.InstanceId}, прочность {previousHealth} → {currentHealth}; обновление поставлено в очередь {replicatedClients} клиентам.";
         return true;
     }
 
-    private static bool HasModule(BlockStructure structure, string prototypeId)
-    {
-        if (!structure.Registry.TryGet(prototypeId, out BlockDefinition module))
-            return false;
-
-        for (int z = 0; z < structure.Grid.SizeZ; z++)
-        for (int y = 0; y < structure.Grid.SizeY; y++)
-        for (int x = 0; x < structure.Grid.SizeX; x++)
-        {
-            if (structure.Grid.GetBlock(x, y, z).Id == module.Id)
-                return true;
-        }
-
-        return structure.EnumerateSpatialBlocks().Any(block => block.Block.Id == module.Id);
-    }
 
     private ServerMessage CreateEntitySnapshot(
         ClientConnection connection,
