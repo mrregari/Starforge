@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 43;
+    public const int Version = 44;
 }
 
 public static class NetworkMessageTypes
@@ -257,7 +257,8 @@ public sealed record ClientCommand(
     float DirectionX,
     float DirectionY,
     float DirectionZ,
-    ushort BlockId);
+    ushort BlockId,
+    int WeaponGroup = 1);
 
 /// <summary>Одно изменение ячейки: BlockId=0 означает удаление, ненулевой Id — установку.</summary>
 public readonly record struct BlockEdit(int X, int Y, int Z, ushort BlockId);
