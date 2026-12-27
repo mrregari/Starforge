@@ -339,6 +339,7 @@ public static class ShipBuilderUi
             {
                 ImGui.Separator();
                 ImGui.Text($"WEAPON MODULES SELECTED  {scene.SelectedWeaponModuleCount}");
+                ImGui.Text($"CURRENT GROUPS  {scene.SelectedWeaponGroupsSummary}");
                 ImGui.Text("ASSIGN SELECTED WEAPONS TO GROUP"u8);
                 for (int group = 1; group <= 9; group++)
                 {
