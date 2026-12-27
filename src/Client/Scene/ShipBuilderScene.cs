@@ -380,14 +380,15 @@ public sealed class ShipBuilderScene
             _weaponCountStructure = Ship;
             _weaponCountGeometryRevision = revision;
             _cachedWeaponModuleCount = 0;
-            if (!_registry.TryGet(WeaponPrototype, out BlockDefinition weapon))
+            if (!_registry.All.Any(definition => definition.Weapon is not null))
                 return 0;
 
             for (int z = 0; z < Ship.Grid.SizeZ; z++)
             for (int y = 0; y < Ship.Grid.SizeY; y++)
             for (int x = 0; x < Ship.Grid.SizeX; x++)
             {
-                if (Ship.Grid.GetBlock(x, y, z).Id == weapon.Id)
+                Block block = Ship.Grid.GetBlock(x, y, z);
+                if (!block.IsAir && _registry.Find(block.Id)?.Weapon is not null)
                     _cachedWeaponModuleCount++;
             }
 
@@ -397,7 +398,7 @@ public sealed class ShipBuilderScene
                 if (Ship.IsLegacySpatialBlock(block.InstanceId))
                     continue;
 
-                if (block.Block.Id == weapon.Id)
+                if (_registry.Find(block.Block.Id)?.Weapon is not null)
                     _cachedWeaponModuleCount++;
             }
 
