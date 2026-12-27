@@ -478,7 +478,7 @@ public sealed class TcpGameClient : IDisposable
 
     /// <summary>Отправляет серверу атомарную замену типа смешанной группы блоков.</summary>
     public bool SendReplaceBlockTypes(
-        IReadOnlyList<BlockCell> legacyCells,
+        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
         IReadOnlyList<long> spatialInstanceIds,
         ushort replacementBlockId,
         out long requestId)
@@ -662,7 +662,7 @@ public sealed class TcpGameClient : IDisposable
 
     /// <summary>Назначает выбранные установленные модули оружия в одну группу 1–9.</summary>
     public bool SendSetWeaponGroup(
-        IReadOnlyList<(int X, int Y, int Z)> legacyCells,
+        IReadOnlyList<BlockCell> legacyCells,
         IReadOnlyList<long> spatialInstanceIds,
         int group,
         out long requestId)
