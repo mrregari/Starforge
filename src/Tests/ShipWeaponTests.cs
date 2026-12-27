@@ -5,6 +5,7 @@ using Engine.Parameters;
 using Engine.Structures;
 using GameShared.Components;
 using GameShared.Content;
+using GameShared.Networking;
 using Starforge.Server.World;
 using Xunit;
 
@@ -111,6 +112,30 @@ public sealed class ShipWeaponTests
         IReadOnlyList<ShipWeaponInstance> restoredWeapons = new ShipStructureComponent(restored).GetWeapons();
         Assert.Single(restoredWeapons, weapon => weapon.Group == 4);
         Assert.Equal(3, restoredWeapons.Count(weapon => weapon.Group == 1));
+    }
+
+    [Fact]
+    public void WeaponGroupAssignmentCommandValidatesGridAndSpatialTargets()
+    {
+        var legacyCommand = new ClientWeaponGroupAssignmentCommand(
+            NetworkMessageTypes.SetWeaponGroup,
+            RequestId: 10,
+            LegacyCells: [new BlockCell(4, 4, 4)],
+            SpatialInstanceIds: [],
+            Group: 3);
+        var spatialCommand = new ClientWeaponGroupAssignmentCommand(
+            NetworkMessageTypes.SetWeaponGroup,
+            RequestId: 11,
+            LegacyCells: [],
+            SpatialInstanceIds: [17, 18],
+            Group: 8);
+
+        Assert.True(legacyCommand.IsValid);
+        Assert.True(spatialCommand.IsValid);
+        Assert.False(spatialCommand with { Group = 10 }.IsValid);
+        Assert.False(legacyCommand with { LegacyCells = [new BlockCell(4, 4, 4), new BlockCell(4, 4, 4)] }.IsValid);
+        Assert.False(legacyCommand with { LegacyCells = [], SpatialInstanceIds = [] }.IsValid);
+        Assert.False(spatialCommand with { SpatialInstanceIds = [17, 17] }.IsValid);
     }
 
     [Fact]
