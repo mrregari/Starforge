@@ -335,6 +335,23 @@ public static class ShipBuilderUi
                 ImGui.Text("Grid entries become spatial when reflection changes grid alignment, shape, or rotation."u8);
             }
 
+            if (scene.SelectedWeaponModuleCount > 0)
+            {
+                ImGui.Separator();
+                ImGui.Text($"WEAPON MODULES SELECTED  {scene.SelectedWeaponModuleCount}");
+                ImGui.Text("ASSIGN SELECTED WEAPONS TO GROUP"u8);
+                for (int group = 1; group <= 9; group++)
+                {
+                    if (group > 1)
+                        ImGui.SameLine();
+                    if (ImGui.Button($"G{group}##weapon-group-assignment-{group}"))
+                        scene.AssignSelectedWeaponGroup(group);
+                }
+
+                if (!string.IsNullOrWhiteSpace(scene.WeaponGroupAssignmentStatus))
+                    ImGui.TextWrapped(scene.WeaponGroupAssignmentStatus);
+            }
+
             ImGui.Text($"SELECTED GROUP  {scene.SelectedBlockCount}");
             if (scene.BuilderRemovalPending)
                 ImGui.Text("DELETE  WAITING FOR SERVER CONFIRMATION"u8);
