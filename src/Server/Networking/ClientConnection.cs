@@ -33,7 +33,7 @@ internal sealed class ClientConnection : IDisposable
     private readonly BlueprintImportSessionState _blueprintImportState = new();
     private readonly TokenBucket _messageBudget = new(120d, 240d);
     private readonly TokenBucket _builderEditBudget = new(8d, 16d);
-    private readonly TokenBucket _damageBudget = new(2d, 4d);
+    private readonly TokenBucket _damageBudget = new(12d, 24d);
     private readonly TokenBucket _miningBudget = new(0.5d, 2d);
     private readonly TokenBucket _stationTransferBudget = new(0.5d, 2d);
     private readonly TokenBucket _stationRepairBudget = new(0.25d, 1d);
