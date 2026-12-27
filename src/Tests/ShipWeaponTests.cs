@@ -78,44 +78,43 @@ public sealed class ShipWeaponTests
     }
 
     [Fact]
-    public void WeaponCooldownIsTrackedPerInstalledModuleAndSelectedRoundRobin()
+    public void WeaponSalvoConsumesAllReadyModulesFromTheSelectedGroup()
     {
         GameContent content = ContentLoader.Load();
         BlockStructure structure = StarterShipFactory.Create(content.Blocks);
         var ship = new ShipStructureComponent(structure);
         long now = Stopwatch.GetTimestamp();
-        var firedIds = new HashSet<long>();
 
-        for (int shot = 0; shot < 4; shot++)
-        {
-            Assert.True(ship.TryConsumeNextWeaponFire(
-                group: 1,
-                localAimPoint: new Vector3(0f, 0f, -50f),
-                timestamp: now,
-                out ShipWeaponInstance weapon,
-                out Vector3 localShotDirection));
-
-            Assert.True(firedIds.Add(weapon.InstanceId));
-            Vector3 expectedDirection =
-                Vector3.Normalize(new Vector3(0f, 0f, -50f) - weapon.MuzzlePosition);
-            Assert.True(Vector3.Distance(expectedDirection, localShotDirection) < 1e-5f);
-        }
-
-        Assert.False(ship.TryConsumeNextWeaponFire(
+        Assert.True(ship.TryConsumeWeaponSalvo(
             group: 1,
             localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: now,
-            out _,
-            out _));
+            out ShipWeaponShot[] salvo));
+
+        Assert.Equal(4, salvo.Length);
+        Assert.Equal(4, salvo.Select(shot => shot.Weapon.InstanceId).Distinct().Count());
+        Assert.All(salvo, shot =>
+        {
+            Vector3 expectedDirection =
+                Vector3.Normalize(new Vector3(0f, 0f, -50f) - shot.Weapon.MuzzlePosition);
+            Assert.True(Vector3.Distance(expectedDirection, shot.LocalDirection) < 1e-5f);
+            Assert.Equal(1, shot.Weapon.Group);
+        });
+
+        Assert.False(ship.TryConsumeWeaponSalvo(
+            group: 1,
+            localAimPoint: new Vector3(0f, 0f, -50f),
+            timestamp: now,
+            out ShipWeaponShot[] coolingSalvo));
+        Assert.Empty(coolingSalvo);
 
         long halfSecondLater = now + Stopwatch.Frequency / 2;
-        Assert.True(ship.TryConsumeNextWeaponFire(
+        Assert.True(ship.TryConsumeWeaponSalvo(
             group: 1,
             localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: halfSecondLater,
-            out ShipWeaponInstance readyWeapon,
-            out _));
-        Assert.Contains(readyWeapon.InstanceId, firedIds);
+            out ShipWeaponShot[] reloadedSalvo));
+        Assert.Equal(4, reloadedSalvo.Length);
     }
 
     [Fact]
@@ -126,18 +125,18 @@ public sealed class ShipWeaponTests
         var ship = new ShipStructureComponent(structure);
         long now = Stopwatch.GetTimestamp();
 
-        Assert.False(ship.TryConsumeNextWeaponFire(
+        Assert.False(ship.TryConsumeWeaponSalvo(
             group: 9,
             localAimPoint: new Vector3(0f, 0f, -50f),
             timestamp: now,
-            out _,
-            out _));
+            out ShipWeaponShot[] invalidSalvo));
+        Assert.Empty(invalidSalvo);
 
-        Assert.True(ship.TryConsumeNextWeaponFire(
+        Assert.True(ship.TryConsumeWeaponSalvo(
             group: 1,
             localAimPoint: new Vector3(50f, 0f, 0f),
             timestamp: now,
-            out _,
-            out _));
+            out ShipWeaponShot[] validSalvo));
+        Assert.NotEmpty(validSalvo);
     }
 }
