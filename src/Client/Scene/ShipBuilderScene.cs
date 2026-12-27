@@ -218,6 +218,8 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
+    private readonly HashSet<long> _pendingWeaponGroupAssignments = [];
+    private string _weaponGroupAssignmentStatus = string.Empty;
     private int _activeWeaponGroup = 1;
     private readonly HashSet<long> _pendingMiningRequests = [];
     private readonly HashSet<long> _pendingChatRequests = [];
@@ -425,6 +427,12 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public int ActiveWeaponGroup => _activeWeaponGroup;
+    public int SelectedWeaponModuleCount => GetSelectedWeaponInstanceIds().Length;
+    public bool CanAssignSelectedWeaponGroup =>
+        Mode == ClientGameMode.Builder
+        && SelectedWeaponModuleCount > 0
+        && _pendingWeaponGroupAssignments.Count == 0;
+    public string WeaponGroupAssignmentStatus => _weaponGroupAssignmentStatus;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
     public string CombatFeedbackText => HasCombatFeedback ? _combatFeedbackText : string.Empty;
     public bool CombatFeedbackAccepted => _combatFeedbackAccepted;
@@ -2070,6 +2078,11 @@ public sealed class ShipBuilderScene
                 if (_pendingChatRequests.Remove(message.RequestId) && !message.Accepted)
                     AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
 
+                if (_pendingWeaponGroupAssignments.Remove(message.RequestId))
+                    _weaponGroupAssignmentStatus = message.Accepted
+                        ? message.Message
+                        : $"Отклонено сервером: {message.Message}";
+
                 if (_pendingWeaponRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 if (_pendingMiningRequests.Remove(message.RequestId))
@@ -3012,6 +3025,70 @@ public sealed class ShipBuilderScene
             $"Фильтр {filter}: выделено блоков {SelectedBlockCount} "
             + $"(legacy: {_selectedBlocks.Count}, spatial: {_selectedSpatialBlocks.Count}).");
         return true;
+    }
+
+    /// <summary>Назначает выбранным оружейным модулям индивидуальную группу 1–9.</summary>
+    public void AssignSelectedWeaponGroup(int group)
+    {
+        if (Mode != ClientGameMode.Builder || group is < 1 or > 9)
+            return;
+
+        if (_pendingWeaponGroupAssignments.Count > 0)
+        {
+            _weaponGroupAssignmentStatus = "Дождитесь подтверждения предыдущего изменения группы.";
+            return;
+        }
+
+        long[] instanceIds = GetSelectedWeaponInstanceIds();
+        if (instanceIds.Length == 0)
+        {
+            _weaponGroupAssignmentStatus = "В выделении нет подключённых оружейных модулей.";
+            return;
+        }
+
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendSetWeaponGroup(instanceIds, group, out long requestId))
+            {
+                _weaponGroupAssignmentStatus = "Не удалось отправить команду назначения группы.";
+                return;
+            }
+
+            _pendingWeaponGroupAssignments.Add(requestId);
+            _weaponGroupAssignmentStatus = $"Ожидается подтверждение сервера: группа {group}...";
+            return;
+        }
+
+        bool accepted = Ship.TryExecuteBuilderEdit(() =>
+        {
+            foreach (long instanceId in instanceIds)
+                if (!Ship.SetSpatialBlockParameter(
+                        instanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        ParameterValue.Number(group)))
+                    return false;
+            return true;
+        });
+
+        _weaponGroupAssignmentStatus = accepted
+            ? $"Группа {group} назначена для {instanceIds.Length} модулей."
+            : "Не удалось назначить группу выбранным модулям.";
+    }
+
+    private long[] GetSelectedWeaponInstanceIds()
+    {
+        var selectedIds = new HashSet<long>(_selectedSpatialBlocks);
+        foreach (var (x, y, z) in _selectedBlocks)
+            if (Ship.TryGetLegacySpatialBlock(x, y, z, out SpatialBlock legacyBlock))
+                selectedIds.Add(legacyBlock.InstanceId);
+
+        return selectedIds
+            .Where(Ship.IsSpatialBlockConnected)
+            .Where(instanceId =>
+                Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                && _registry.Find(block.Block.Id)?.Weapon is not null)
+            .Order()
+            .ToArray();
     }
 
     /// <summary>Заменяет тип всего текущего выделения на выбранный в каталоге блок.</summary>
