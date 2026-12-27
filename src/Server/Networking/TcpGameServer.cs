@@ -57,6 +57,8 @@ public sealed class TcpGameServer(
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
     private const int MaximumConcurrentConnections = 256;
+    // One save owner plus at most seven invited players keeps the local alpha lobby at 8.
+    private const int MaximumLocalCoopGuests = 7;
     private const int MaximumConcurrentHandshakes = 32;
     private const float EntityReplicationIntervalSeconds = 1f / 20f;
     private const int MaxReplicatedShipBlockCount = 4096;
@@ -75,6 +77,8 @@ public sealed class TcpGameServer(
     private readonly SemaphoreSlim _blueprintUploadSlots = new(8, 8);
     private readonly SemaphoreSlim _serverAccessPasswordSlots = new(4, 4);
     private readonly HashSet<Guid> _onlinePlayerIds = [];
+    // Includes guests whose handshake is still loading world state, preventing concurrent overbooking.
+    private readonly HashSet<Guid> _localGuestPlayerIds = [];
     private readonly FileBuilderRoomStore? _builderRoomStore = builderRoomStore;
     private readonly bool _allowLocalArenaCollisionToggle = allowLocalArenaCollisionToggle;
     private readonly bool _allowLocalOfflineConnections = allowLocalOfflineConnections;
@@ -315,6 +319,31 @@ public sealed class TcpGameServer(
         catch (SocketException) when (cancellationToken.IsCancellationRequested) { }
     }
 
+    private static Guid CreateLocalGuestPlayerId(Guid saveOwnerId, string displayName)
+    {
+        if (saveOwnerId == Guid.Empty)
+            throw new ArgumentException("Гостевая личность требует владельца локального сохранения.", nameof(saveOwnerId));
+        if (string.IsNullOrWhiteSpace(displayName))
+            throw new ArgumentException("Гостевая личность требует ник.", nameof(displayName));
+
+        string normalizedName = displayName.Trim()
+            .Normalize(NormalizationForm.FormKC)
+            .ToUpperInvariant();
+        string identityMaterial = $"Starforge.LocalGuest.PlayerId.v1\0{saveOwnerId:N}\0{normalizedName}";
+        byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(identityMaterial));
+        try
+        {
+            Guid playerId = new(digest.AsSpan(0, 16));
+            if (playerId == Guid.Empty || playerId == saveOwnerId)
+                throw new CryptographicException("Не удалось создать отдельный PlayerId приглашённого пилота.");
+            return playerId;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(digest);
+        }
+    }
+
     private async Task HandleClientAsync(TcpClient client, long clientId, CancellationToken serverToken)
     {
         using var connectionSlot = new SemaphoreLease(_connectionSlots);
@@ -333,6 +362,7 @@ public sealed class TcpGameServer(
         Guid reservedPlayerId = Guid.Empty;
         Guid pendingChallengeId = Guid.Empty;
         bool playerIdentityReserved = false;
+        bool localGuestIdentityReserved = false;
 
         try
         {
@@ -558,10 +588,13 @@ public sealed class TcpGameServer(
                         || request.DisplayName.Any(char.IsControl))
                         throw new CryptographicException("Некорректный запрос локального offline-подключения.");
 
-                    // The host keeps the stable save owner; each invited guest receives a
-                    // fresh server-issued identity and cannot claim the host's local PlayerId.
+                    // The host keeps the stable save owner. A guest ID is deterministically
+                    // scoped to this save slot and normalized nickname, so Builder/ship ownership
+                    // survives host-server restarts. The nickname is not authentication.
                     identity = new PlayerIdentity(
-                        request.LocalGuest ? Guid.NewGuid() : _localOfflinePlayerId);
+                        request.LocalGuest
+                            ? CreateLocalGuestPlayerId(_localOfflinePlayerId, request.DisplayName)
+                            : _localOfflinePlayerId);
                     authenticatedUserName = request.DisplayName.Trim();
                 }
                 else
@@ -670,8 +703,24 @@ public sealed class TcpGameServer(
             handshakeSlot.Dispose();
 
             bool identityReserved;
+            bool localGuestCapacityExceeded = false;
+            bool localGuestAlreadyConnected = false;
             lock (_simulationLock)
-                identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
+            {
+                if (localGuestRequest && _localGuestPlayerIds.Count >= MaximumLocalCoopGuests)
+                {
+                    identityReserved = false;
+                    localGuestCapacityExceeded = true;
+                }
+                else
+                {
+                    identityReserved = _onlinePlayerIds.Add(identity.PlayerId);
+                    if (identityReserved && localGuestRequest)
+                        localGuestIdentityReserved = _localGuestPlayerIds.Add(identity.PlayerId);
+                    else if (localGuestRequest)
+                        localGuestAlreadyConnected = true;
+                }
+            }
 
             if (!identityReserved)
             {
@@ -679,7 +728,11 @@ public sealed class TcpGameServer(
                     false,
                     NetworkProtocol.Version,
                     content.Hash,
-                    "Эта учётная запись уже подключена к серверу.");
+                    localGuestCapacityExceeded
+                        ? "Локальное кооперативное лобби заполнено: максимум 8 игроков, включая хоста."
+                        : localGuestAlreadyConnected
+                            ? "Пилот с таким ником уже подключён к лобби."
+                            : "Эта учётная запись уже подключена к серверу.");
                 await writer.WriteLineAsync(JsonSerializer.Serialize(duplicate, JsonOptions));
                 return;
             }
@@ -1246,6 +1299,8 @@ public sealed class TcpGameServer(
                 else if (playerIdentityReserved)
                 {
                     _onlinePlayerIds.Remove(reservedPlayerId);
+                    if (localGuestIdentityReserved)
+                        _localGuestPlayerIds.Remove(reservedPlayerId);
                 }
             }
 
@@ -1262,7 +1317,11 @@ public sealed class TcpGameServer(
             {
                 // Не допускаем повторный вход до завершения финальной записи обеих частей состояния.
                 lock (_simulationLock)
+                {
                     _onlinePlayerIds.Remove(connection.PlayerId);
+                    if (localGuestIdentityReserved)
+                        _localGuestPlayerIds.Remove(connection.PlayerId);
+                }
             }
 
             if (connection is null)
