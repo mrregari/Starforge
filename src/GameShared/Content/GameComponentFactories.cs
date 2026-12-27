@@ -20,6 +20,7 @@ public static class GameComponentFactories
         registry.Register("transform", CreateTransform);
         registry.Register("shipBlock", CreateShipBlock);
         registry.Register("shipActuator", CreateShipActuator);
+        registry.Register("shipWeapon", CreateShipWeapon);
         registry.Register("physics", CreatePhysics);
         registry.Register("dynamicCollider", CreateDynamicCollider);
         registry.Register("shipControl", CreateShipControl);
@@ -100,6 +101,23 @@ public static class GameComponentFactories
             maxGimbalAngleDegrees,
             maxAngularMomentum,
             priority);
+    }
+
+    private static ShipWeaponComponent CreateShipWeapon(IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("shipWeapon", properties);
+        float damage = reader.Single("damage", 10f);
+        float range = reader.Single("range", 100f);
+        float shotsPerSecond = reader.Single("shotsPerSecond", 2f);
+        Vector3 muzzleDirection = reader.ReadVector3("muzzleDirection", -Vector3.UnitZ);
+        Vector3 muzzleOffset = reader.ReadVector3("muzzleOffset", Vector3.Zero);
+        float aimToleranceDegrees = reader.Single("aimToleranceDegrees", 180f);
+        int group = reader.Int32("group", 1);
+        reader.ThrowIfUnknown();
+
+        return new ShipWeaponComponent(
+            damage, range, shotsPerSecond, muzzleDirection,
+            muzzleOffset, aimToleranceDegrees, group);
     }
 
     private static DynamicColliderComponent CreateDynamicCollider(
