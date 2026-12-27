@@ -77,6 +77,7 @@ public partial class BlockStructure : SceneObject
     private long _coreSpatialInstanceId;
     private const float SpatialContactTolerance = 1e-4f;
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
+    private readonly Dictionary<long, ParameterSet> _spatialBlockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
     private SubdivisionBudgetPool _subdivisionBudget;
@@ -2252,6 +2253,52 @@ public partial class BlockStructure : SceneObject
         if (!TryGetOrCreateBlockParameters(x, y, z, out ParameterSet parameters))
             return false;
         parameters.Set(name, value);
+        _geometryRevision++;
+        return true;
+    }
+
+    /// <summary>Получает параметры установленного экземпляра по стабильному InstanceId.</summary>
+    public bool TryGetSpatialBlockParameters(long instanceId, out ParameterSet parameters)
+    {
+        parameters = null!;
+        if (TryGetLegacyCell(instanceId, out var cell))
+            return TryGetBlockParameters(cell.X, cell.Y, cell.Z, out parameters);
+
+        return _spatialWorld.TryGet(instanceId, out _)
+            && _spatialBlockParameters.TryGetValue(instanceId, out parameters!);
+    }
+
+    /// <summary>Читает параметр установленного legacy или свободного OBB-экземпляра.</summary>
+    public bool TryGetSpatialBlockParameter(long instanceId, string name, out ParameterValue value)
+    {
+        value = default;
+        return TryGetSpatialBlockParameters(instanceId, out ParameterSet parameters)
+            && parameters.TryGet(name, out value);
+    }
+
+    /// <summary>
+    /// Задаёт параметр конкретного экземпляра. Legacy-блоки используют уже существующее
+    /// хранилище по grid cell; свободные OBB-блоки — хранилище по InstanceId.
+    /// </summary>
+    public bool SetSpatialBlockParameter(long instanceId, string name, ParameterValue value)
+    {
+        if (TryGetLegacyCell(instanceId, out var cell))
+            return SetBlockParameter(cell.X, cell.Y, cell.Z, name, value);
+
+        if (!_spatialWorld.TryGet(instanceId, out _)
+            || _legacySpatialIds.Contains(instanceId))
+        {
+            return false;
+        }
+
+        if (!_spatialBlockParameters.TryGetValue(instanceId, out ParameterSet? parameters))
+        {
+            parameters = new ParameterSet();
+            _spatialBlockParameters.Add(instanceId, parameters);
+        }
+
+        parameters.Set(name, value);
+        _geometryRevision++;
         return true;
     }
 
