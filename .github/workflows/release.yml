@@ -1,10 +1,10 @@
 name: Release builds
 
 on:
+  # Heavy Game/Server packages are built only for explicit release tags
+  # or when manually requested. PRs and master pushes use the fast .NET workflow.
   push:
-    branches: [master, ci/github-release-builds]
     tags: ['**']
-  pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
