@@ -40,6 +40,23 @@ public sealed class SectorRuntime
     public EntitySystemRunner Systems { get; }
     public bool DebugArenaCollisionEnabled => _debugArenaCollisionSystem?.Enabled ?? false;
 
+    /// <summary>Проверяет луч оружия против активных статических препятствий сектора.</summary>
+    public bool TryRaycastStaticObstacle(
+        System.Numerics.Vector3 origin,
+        System.Numerics.Vector3 direction,
+        float maximumDistance,
+        out float hitDistance)
+    {
+        if (_debugArenaCollisionSystem is null)
+        {
+            hitDistance = 0f;
+            return false;
+        }
+
+        return _debugArenaCollisionSystem.TryRaycast(
+            origin, direction, maximumDistance, out hitDistance);
+    }
+
     public bool SetDebugArenaCollisionEnabled(bool enabled)
     {
         if (_debugArenaCollisionSystem is null)
