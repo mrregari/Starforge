@@ -36,6 +36,8 @@ public sealed class ShipWeaponTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(damage: 0f));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(range: float.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(shotsPerSecond: 21f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(projectileSpeed: 0f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(projectileSpeed: float.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(muzzleDirection: Vector3.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(aimToleranceDegrees: 181f));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(group: 10));
@@ -51,6 +53,7 @@ public sealed class ShipWeaponTests
         Assert.Equal(10f, weapon.Damage);
         Assert.Equal(100f, weapon.Range);
         Assert.Equal(2f, weapon.ShotsPerSecond);
+        Assert.Equal(120f, weapon.ProjectileSpeed);
         Assert.Equal(1, weapon.Group);
         Assert.Equal(-Vector3.UnitZ, weapon.MuzzleDirection);
     }
@@ -73,6 +76,7 @@ public sealed class ShipWeaponTests
             Assert.Equal(10f, weapon.Damage);
             Assert.Equal(100f, weapon.Range);
             Assert.Equal(2f, weapon.ShotsPerSecond);
+            Assert.Equal(120f, weapon.ProjectileSpeed);
             Assert.Equal(-Vector3.UnitZ, weapon.MuzzleDirection);
             Assert.True(float.IsFinite(weapon.MuzzlePosition.X));
             Assert.True(float.IsFinite(weapon.MuzzlePosition.Y));
