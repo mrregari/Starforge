@@ -17,9 +17,13 @@ public sealed class ProjectileSimulationService
 {
     private readonly List<Entity> _projectileBuffer = [];
     private readonly List<Entity> _shipBuffer = [];
+    private readonly List<Entity> _effectBuffer = [];
+    private int _activeEffectCount;
+    private bool _effectCountInitialized;
 
     public const int MaximumActiveProjectiles = 512;
     public const int MaximumProjectilesPerSalvo = 32;
+    public const int MaximumActiveCombatEffects = 256;
 
     public int CountActive(EntityManager entities)
     {
@@ -28,6 +32,29 @@ public sealed class ProjectileSimulationService
         return _projectileBuffer.Count;
     }
 
+    /// <summary>
+    /// Spawns a replicated muzzle flash. Effects are bounded and transient: they cannot
+    /// be used to create gameplay damage and are never included in sector snapshots.
+    /// </summary>
+    public bool TrySpawnMuzzleFlash(SectorRuntime runtime, Vector3 position, Quaternion rotation)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        if (!IsFinite(position) || !IsFinite(rotation))
+            return false;
+
+        EnsureEffectCount(runtime);
+        if (_activeEffectCount >= MaximumActiveCombatEffects)
+            return false;
+
+        SectorEntityLifecycleService.Spawn(runtime, "effect_muzzle_flash", entity =>
+        {
+            TransformComponent transform = entity.GetComponent<TransformComponent>();
+            transform.Position = position;
+            transform.Rotation = Quaternion.Normalize(rotation);
+        });
+        _activeEffectCount++;
+        return true;
+    }
     public ProjectileImpact[] Update(
         SectorRuntime runtime,
         float deltaSeconds,
@@ -39,6 +66,25 @@ public sealed class ProjectileSimulationService
 
         if (deltaSeconds <= 1e-6f)
             return [];
+
+        runtime.Entities.Query<TransformComponent, CombatEffectComponent>(_effectBuffer);
+        _activeEffectCount = 0;
+        foreach (Entity effectEntity in _effectBuffer)
+        {
+            if (!runtime.Entities.TryGet(effectEntity.Id, out Entity? registeredEffect)
+                || !ReferenceEquals(registeredEffect, effectEntity)
+                || !effectEntity.TryGetComponent<CombatEffectComponent>(out CombatEffectComponent? effect)
+                || effect is null)
+            {
+                continue;
+            }
+
+            if (!effect.Advance(deltaSeconds))
+                SectorEntityLifecycleService.Despawn(runtime, effectEntity.Id);
+            else
+                _activeEffectCount++;
+        }
+        _effectCountInitialized = true;
 
         runtime.Entities.Query<TransformComponent, ProjectileComponent>(_projectileBuffer);
         if (_projectileBuffer.Count == 0)
@@ -60,6 +106,8 @@ public sealed class ProjectileSimulationService
             TransformComponent projectileTransform = projectileEntity.GetComponent<TransformComponent>();
             ProjectileStep step = projectile.Advance(projectileTransform.Position, deltaSeconds);
             projectileTransform.Position = step.EndPosition;
+            if (step.Distance > 1e-5f)
+                projectileTransform.Rotation = CreateRotationFromNegativeZ(step.Direction);
 
             bool consumed = false;
             if (step.Distance > 1e-5f && step.Direction.LengthSquared() > 0.9f)
@@ -91,6 +139,10 @@ public sealed class ProjectileSimulationService
                         projectile.Damage,
                         out BlockRaycastHit damagedHit);
 
+                    SpawnImpactEffect(runtime,
+                        targetHit.WorldPosition - step.Direction * 0.06f,
+                        step.Direction);
+
                     if (outcome != DamageOutcome.None)
                     {
                         Block afterDamage = targetStructure.Structure.Grid.GetBlock(
@@ -112,7 +164,8 @@ public sealed class ProjectileSimulationService
                             target,
                             targetStructure,
                             outcome,
-                            summary));
+                            summary,
+                            targetHit.WorldPosition));
                     }
 
                     consumed = true;
@@ -121,6 +174,9 @@ public sealed class ProjectileSimulationService
                 {
                     // Static arena geometry is authoritative too: slugs cannot fly through
                     // the same panels/walls that physically stop ships.
+                    SpawnImpactEffect(runtime,
+                        step.Origin + step.Direction * obstacleDistance,
+                        step.Direction);
                     consumed = true;
                 }
             }
@@ -209,10 +265,58 @@ public sealed class ProjectileSimulationService
                 localOrigin,
                 localDirection,
                 localReach,
-                worldDistance);
+                worldDistance,
+                worldHitPoint);
         }
     }
 
+    private void EnsureEffectCount(SectorRuntime runtime)
+    {
+        if (_effectCountInitialized)
+            return;
+
+        runtime.Entities.Query<TransformComponent, CombatEffectComponent>(_effectBuffer);
+        _activeEffectCount = _effectBuffer.Count;
+        _effectCountInitialized = true;
+    }
+
+    private void SpawnImpactEffect(SectorRuntime runtime, Vector3 position, Vector3 direction)
+    {
+        if (_activeEffectCount >= MaximumActiveCombatEffects
+            || !IsFinite(position)
+            || !IsFinite(direction)
+            || direction.LengthSquared() < 1e-10f)
+        {
+            return;
+        }
+
+        Quaternion rotation = CreateRotationFromNegativeZ(direction);
+        SectorEntityLifecycleService.Spawn(runtime, "effect_projectile_impact", entity =>
+        {
+            TransformComponent transform = entity.GetComponent<TransformComponent>();
+            transform.Position = position;
+            transform.Rotation = rotation;
+        });
+        _activeEffectCount++;
+    }
+
+    private static Quaternion CreateRotationFromNegativeZ(Vector3 forward)
+    {
+        Vector3 normalizedForward = Vector3.Normalize(forward);
+        Vector3 sourceForward = -Vector3.UnitZ;
+        float dot = Math.Clamp(Vector3.Dot(sourceForward, normalizedForward), -1f, 1f);
+        if (dot >= 1f - 1e-6f)
+            return Quaternion.Identity;
+        if (dot <= -1f + 1e-6f)
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+
+        Vector3 axis = Vector3.Cross(sourceForward, normalizedForward);
+        return Quaternion.Normalize(new Quaternion(axis, 1f + dot));
+    }
+
+    private static bool IsFinite(Quaternion value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y)
+        && float.IsFinite(value.Z) && float.IsFinite(value.W);
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
@@ -220,7 +324,8 @@ public sealed class ProjectileSimulationService
         Vector3 LocalOrigin,
         Vector3 LocalDirection,
         float LocalReach,
-        float WorldDistance);
+        float WorldDistance,
+        Vector3 WorldPosition);
 }
 
 /// <summary>One projectile hit after server damage has been applied.</summary>
@@ -230,4 +335,5 @@ public sealed record ProjectileImpact(
     Entity Target,
     ShipStructureComponent Structure,
     DamageOutcome Outcome,
-    string HitSummary);
+    string HitSummary,
+    Vector3 WorldPosition);
