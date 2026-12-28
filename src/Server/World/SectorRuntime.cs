@@ -15,6 +15,7 @@ public sealed class SectorRuntime
 {
     private readonly StaticBoxCollisionSystem? _debugArenaCollisionSystem;
     public DynamicShipCollisionSystem DynamicShipCollision { get; }
+    public ProjectileSimulationService Projectiles { get; } = new();
 
     internal SectorRuntime(SectorDescriptor descriptor, GameContent content)
     {
