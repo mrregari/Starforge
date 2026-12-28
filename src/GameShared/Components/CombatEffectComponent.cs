@@ -9,7 +9,7 @@ public enum CombatEffectKind
     ProjectileImpact
 }
 
-[ComponentStatePolicy(ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState | ComponentStatePolicy.Replicated)]
+[ComponentStatePolicy(ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState)]
 public sealed class CombatEffectComponent : IComponent
 {
     public CombatEffectComponent(CombatEffectKind kind, float lifetimeSeconds)
