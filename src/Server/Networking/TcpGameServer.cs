@@ -3772,6 +3772,11 @@ public sealed class TcpGameServer(
                         muzzlePosition));
                 });
 
+            // Muzzle flash is a short-lived replicated cosmetic entity; the projectile
+            // remains the only entity with damage, velocity and collision authority.
+            _ = sender.Runtime.Projectiles.TrySpawnMuzzleFlash(
+                sender.Runtime, muzzlePosition, projectileRotation);
+
             spawnedCount++;
         }
 
