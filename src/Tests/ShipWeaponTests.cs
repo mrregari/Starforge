@@ -23,7 +23,8 @@ public sealed class ShipWeaponTests
             muzzleDirection: new Vector3(0f, 0f, -2f),
             muzzleOffset: new Vector3(0f, 0f, -0.5f),
             aimToleranceDegrees: 12f,
-            group: 4);
+            group: 4,
+            projectileSpeed: 480f);
 
         Assert.Equal(18f, weapon.Damage);
         Assert.Equal(240f, weapon.Range);
@@ -32,6 +33,7 @@ public sealed class ShipWeaponTests
         Assert.Equal(new Vector3(0f, 0f, -0.5f), weapon.MuzzleOffset);
         Assert.Equal(12f, weapon.AimToleranceDegrees);
         Assert.Equal(4, weapon.Group);
+        Assert.Equal(480f, weapon.ProjectileSpeed);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(damage: 0f));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipWeaponComponent(range: float.PositiveInfinity));
