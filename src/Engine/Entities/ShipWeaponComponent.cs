@@ -13,11 +13,13 @@ public sealed class ShipWeaponComponent : IComponent
         Vector3? muzzleDirection = null,
         Vector3? muzzleOffset = null,
         float aimToleranceDegrees = 180f,
-        int group = 1)
+        int group = 1,
+        float projectileSpeed = 120f)
     {
         ValidatePositive(damage, nameof(damage), 100_000f);
         ValidatePositive(range, nameof(range), 100_000f);
         ValidatePositive(shotsPerSecond, nameof(shotsPerSecond), 20f);
+        ValidatePositive(projectileSpeed, nameof(projectileSpeed), 5_000f);
 
         if (!float.IsFinite(aimToleranceDegrees)
             || aimToleranceDegrees is < 0f or > 180f)
@@ -47,6 +49,7 @@ public sealed class ShipWeaponComponent : IComponent
         Damage = damage;
         Range = range;
         ShotsPerSecond = shotsPerSecond;
+        ProjectileSpeed = projectileSpeed;
         MuzzleDirection = Vector3.Normalize(direction);
         MuzzleOffset = offset;
         AimToleranceDegrees = aimToleranceDegrees;
@@ -62,6 +65,9 @@ public sealed class ShipWeaponComponent : IComponent
 
     /// <summary>Максимальная частота выстрелов одного экземпляра модуля.</summary>
     public float ShotsPerSecond { get; }
+
+    /// <summary>Начальная скорость снаряда относительно дула, метров в секунду.</summary>
+    public float ProjectileSpeed { get; }
 
     /// <summary>Направление дула в локальных осях установленного блока.</summary>
     public Vector3 MuzzleDirection { get; }
