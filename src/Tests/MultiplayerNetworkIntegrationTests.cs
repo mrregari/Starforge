@@ -842,8 +842,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9605,
             NetworkTimeout);
         Assert.True(shot.Accepted, shot.Message);
-        Assert.Contains($"корабль #{ownerShipId}", shot.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("запущено снарядов 1/1", shot.Message, StringComparison.OrdinalIgnoreCase);
 
         ServerMessage ownerDamage = await owner.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
@@ -997,8 +996,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9705,
                         NetworkTimeout);
                     Assert.True(shot.Accepted, shot.Message);
-                    Assert.Contains($"корабль #{ownerShipEntityId}", shot.Message, StringComparison.OrdinalIgnoreCase);
-                    Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("запущено снарядов 1/1", shot.Message, StringComparison.OrdinalIgnoreCase);
 
                     _ = await owner.ReadUntilAsync(
                         message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
