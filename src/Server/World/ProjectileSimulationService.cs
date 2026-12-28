@@ -4,6 +4,7 @@ using Engine.Structures;
 using Engine.World;
 using GameShared.Components;
 using GameShared.Systems;
+using GameShared.World;
 
 namespace Starforge.Server.World;
 
