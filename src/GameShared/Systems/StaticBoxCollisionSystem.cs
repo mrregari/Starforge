@@ -89,17 +89,23 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
                 origin - obstacle.Broadphase.Center, inverseRotation);
             Vector3 localDirection = Vector3.Transform(direction, inverseRotation);
             Vector3 half = obstacle.Broadphase.HalfExtents;
+            float entryDistance = 0f;
+            float exitDistance = nearestDistance;
 
             if (!TryRayAxis(localOrigin.X, localDirection.X, half.X,
-                    ref nearestDistance)
+                    ref entryDistance, ref exitDistance)
                 || !TryRayAxis(localOrigin.Y, localDirection.Y, half.Y,
-                    ref nearestDistance)
+                    ref entryDistance, ref exitDistance)
                 || !TryRayAxis(localOrigin.Z, localDirection.Z, half.Z,
-                    ref nearestDistance))
+                    ref entryDistance, ref exitDistance))
             {
                 continue;
             }
 
+            if (entryDistance > nearestDistance)
+                continue;
+
+            nearestDistance = entryDistance;
             found = true;
         }
 
@@ -112,7 +118,8 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         float origin,
         float direction,
         float halfExtent,
-        ref float maximumDistance)
+        ref float entryDistance,
+        ref float exitDistance)
     {
         const float parallelEpsilon = 1e-8f;
         if (MathF.Abs(direction) <= parallelEpsilon)
@@ -126,14 +133,11 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
         if (second < 0f)
             return false;
 
-        float entry = MathF.Max(0f, first);
-        float exit = MathF.Min(maximumDistance, second);
-        if (entry > exit)
-            return false;
-
-        maximumDistance = exit;
-        return true;
+        entryDistance = MathF.Max(entryDistance, first);
+        exitDistance = MathF.Min(exitDistance, second);
+        return entryDistance <= exitDistance;
     }
+
     public int LastShipCollisionProxyCount { get; private set; }
 
     /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
