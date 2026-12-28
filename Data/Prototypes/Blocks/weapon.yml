@@ -13,6 +13,7 @@ components:
       damage: "10"
       range: "100"
       shotsPerSecond: "2"
+      projectileSpeed: "120"
       muzzleDirection: "0,0,-1"
       muzzleOffset: "0,0,0"
       aimToleranceDegrees: "180"
