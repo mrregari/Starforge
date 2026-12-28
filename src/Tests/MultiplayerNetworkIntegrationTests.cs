@@ -1236,6 +1236,18 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.True(shotResult.Accepted, shotResult.Message);
         Assert.Contains("запущено снарядов 1/1", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        ServerMessage muzzleFlash = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "effect_muzzle_flash") == true,
+            NetworkTimeout);
+        Assert.Contains(muzzleFlash.Entities!, entity => entity.PrototypeId == "effect_muzzle_flash");
+
+        ServerMessage impactFlash = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "effect_projectile_impact") == true,
+            NetworkTimeout);
+        Assert.Contains(impactFlash.Entities!, entity => entity.PrototypeId == "effect_projectile_impact");
+
         ServerMessage remoteDamage = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
                 && (
