@@ -113,11 +113,12 @@ public static class GameComponentFactories
         Vector3 muzzleOffset = reader.ReadVector3("muzzleOffset", Vector3.Zero);
         float aimToleranceDegrees = reader.Single("aimToleranceDegrees", 180f);
         int group = reader.Int32("group", 1);
+        float projectileSpeed = reader.Single("projectileSpeed", 120f);
         reader.ThrowIfUnknown();
 
         return new ShipWeaponComponent(
             damage, range, shotsPerSecond, muzzleDirection,
-            muzzleOffset, aimToleranceDegrees, group);
+            muzzleOffset, aimToleranceDegrees, group, projectileSpeed);
     }
 
     private static DynamicColliderComponent CreateDynamicCollider(
