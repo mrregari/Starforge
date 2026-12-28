@@ -2791,20 +2791,30 @@ public sealed class ShipBuilderScene
                 continue;
             }
 
+            Vector3 worldPosition = state.Position.ToVector3();
+            Quaternion worldRotation = state.Rotation.ToQuaternion();
+            if (state.PrototypeId == "projectile_slug")
+                AddProjectileTrail(worldPosition, worldRotation, viewProjection, items);
+            else if (state.PrototypeId is "effect_muzzle_flash" or "effect_projectile_impact")
+            {
+                AddCombatEffect(worldPosition, worldRotation, state.PrototypeId, viewProjection, items);
+                continue;
+            }
+
             Vector3 proxyScale = state.Scale.ToVector3();
             if (state.PrototypeId == "ship_scout")
                 proxyScale *= new Vector3(7f, 1f, 9f);
 
             var model = Matrix4x4.CreateScale(proxyScale)
-                * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
-                * Matrix4x4.CreateTranslation(state.Position.ToVector3());
+                * Matrix4x4.CreateFromQuaternion(worldRotation)
+                * Matrix4x4.CreateTranslation(worldPosition);
 
-            // Generic ECS entities use lightweight proxies; server-replicated slugs are
-            // elongated and aligned to their authoritative velocity by the projectile transform.
+            // Generic ECS entities use lightweight proxies. The projectile core is bright
+            // and its local trail is rendered separately behind the replicated transform.
             Vector4 color = state.PrototypeId switch
             {
                 "ship_scout" => new Vector4(1f, 0.62f, 0.24f, 1f),
-                "projectile_slug" => new Vector4(1f, 0.76f, 0.22f, 1f),
+                "projectile_slug" => new Vector4(1f, 0.82f, 0.28f, 1f),
                 _ => new Vector4(0.2f, 0.75f, 1f, 1f)
             };
 
@@ -2825,6 +2835,74 @@ public sealed class ShipBuilderScene
 
     }
 
+    private static void AddProjectileTrail(
+        Vector3 position,
+        Quaternion rotation,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
+        const float length = 0.95f;
+        const float width = 0.045f;
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, rotation);
+        Vector3 center = position - forward * (length * 0.58f);
+        Vector3 dimensions = new(width, width, length);
+        Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
+            * Matrix4x4.CreateFromQuaternion(rotation)
+            * Matrix4x4.CreateTranslation(center);
+
+        items.Add(new DrawItem
+        {
+            Mvp = model * viewProjection,
+            Color = new Vector4(1f, 0.3f, 0.035f, 1f),
+            LightTint = new Vector4(LightDirection, 0.25f),
+            NormalScale = GetInverseScale(dimensions),
+            MeshId = ConvexBlockMeshBuilder.GetMeshId(BlockShapeKind.Box),
+        });
+    }
+
+    private static void AddCombatEffect(
+        Vector3 position,
+        Quaternion rotation,
+        string prototypeId,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
+        bool muzzleFlash = string.Equals(prototypeId, "effect_muzzle_flash", StringComparison.Ordinal);
+        if (muzzleFlash)
+        {
+            AddCombatEffectBox(position, rotation, new Vector3(0.18f), new Vector4(1f, 0.96f, 0.68f, 1f), viewProjection, items);
+            AddCombatEffectBox(position, rotation, new Vector3(0.07f, 0.07f, 0.52f), new Vector4(1f, 0.72f, 0.18f, 1f), viewProjection, items);
+            AddCombatEffectBox(position, rotation, new Vector3(0.38f, 0.065f, 0.065f), new Vector4(1f, 0.56f, 0.09f, 1f), viewProjection, items);
+            AddCombatEffectBox(position, rotation, new Vector3(0.065f, 0.38f, 0.065f), new Vector4(1f, 0.56f, 0.09f, 1f), viewProjection, items);
+            return;
+        }
+
+        AddCombatEffectBox(position, rotation, new Vector3(0.24f), new Vector4(1f, 0.92f, 0.52f, 1f), viewProjection, items);
+        AddCombatEffectBox(position, rotation, new Vector3(0.72f, 0.065f, 0.065f), new Vector4(1f, 0.34f, 0.055f, 1f), viewProjection, items);
+        AddCombatEffectBox(position, rotation, new Vector3(0.065f, 0.72f, 0.065f), new Vector4(1f, 0.34f, 0.055f, 1f), viewProjection, items);
+        AddCombatEffectBox(position, rotation, new Vector3(0.065f, 0.065f, 0.72f), new Vector4(1f, 0.5f, 0.08f, 1f), viewProjection, items);
+    }
+
+    private static void AddCombatEffectBox(
+        Vector3 position,
+        Quaternion rotation,
+        Vector3 dimensions,
+        Vector4 color,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
+        Matrix4x4 model = Matrix4x4.CreateScale(dimensions)
+            * Matrix4x4.CreateFromQuaternion(rotation)
+            * Matrix4x4.CreateTranslation(position);
+        items.Add(new DrawItem
+        {
+            Mvp = model * viewProjection,
+            Color = color,
+            LightTint = new Vector4(LightDirection, 0.25f),
+            NormalScale = GetInverseScale(dimensions),
+            MeshId = ConvexBlockMeshBuilder.GetMeshId(BlockShapeKind.Box),
+        });
+    }
     /// <summary>
     /// Рисует все блоки структуры. Цвет берётся из прототипа блока, а яркость зависит от оставшегося здоровья:
     /// повреждённый блок темнее. Положение блока считается в системе структуры и переводится в мир её матрицей.
