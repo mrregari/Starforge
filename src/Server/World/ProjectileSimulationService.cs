@@ -164,8 +164,7 @@ public sealed class ProjectileSimulationService
                             target,
                             targetStructure,
                             outcome,
-                            summary,
-                            targetHit.WorldPosition));
+                            summary));
                     }
 
                     consumed = true;
@@ -335,5 +334,4 @@ public sealed record ProjectileImpact(
     Entity Target,
     ShipStructureComponent Structure,
     DamageOutcome Outcome,
-    string HitSummary,
-    Vector3 WorldPosition);
+    string HitSummary);
