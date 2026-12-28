@@ -50,7 +50,7 @@ public sealed class CombatEffectComponentTests
         Assert.Equal(0.18f, muzzle.RemainingLifetimeSeconds);
         Assert.Equal(0.28f, hit.RemainingLifetimeSeconds);
         Assert.Equal(
-            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.PrototypeData | ComponentStatePolicy.Replicated,
+            ComponentStatePolicy.RuntimeState | ComponentStatePolicy.PrototypeData,
             ComponentStatePolicyContract.GetRequiredPolicy<CombatEffectComponent>());
     }
 }
