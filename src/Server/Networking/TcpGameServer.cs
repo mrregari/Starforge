@@ -1393,6 +1393,16 @@ public sealed class TcpGameServer(
                 foreach (SectorRuntime runtime in _sectorRuntimes.ActiveRuntimes)
                 {
                     runtime.Systems.Update(runtime.Entities, deltaSeconds);
+
+                    // Projectile Transform is integrated by the ordinary ECS movement system.
+                    // Resolve its complete swept segment now, before entity interest deltas are built.
+                    ProjectileImpact[] projectileImpacts = runtime.Projectiles.Update(
+                        runtime,
+                        deltaSeconds,
+                        targetEntityId => IsProjectileTargetEligible(runtime, targetEntityId, connections));
+                    if (projectileImpacts.Length > 0)
+                        ProcessProjectileImpacts(runtime, projectileImpacts, connections);
+
                     collisionMetrics = collisionMetrics.Add(runtime.DynamicShipCollision);
                     runtime.Sectors.Update(runtime.Entities);
                 }
@@ -1438,6 +1448,83 @@ public sealed class TcpGameServer(
                     connection.Dispose();
                 }
             }
+        }
+    }
+
+    private static bool IsProjectileTargetEligible(
+        SectorRuntime runtime,
+        long entityId,
+        IReadOnlyList<ClientConnection> connections)
+    {
+        foreach (ClientConnection connection in connections)
+        {
+            if (ReferenceEquals(connection.Runtime, runtime)
+                && connection.ControlledEntityId == entityId
+                && connection.IsBuilderMode)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Coalesces all projectile hits against one ship during this simulation tick into one
+    /// owner delta and one observer geometry snapshot, matching the existing hitscan replication path.
+    /// </summary>
+    private void ProcessProjectileImpacts(
+        SectorRuntime runtime,
+        IReadOnlyList<ProjectileImpact> impacts,
+        IReadOnlyList<ClientConnection> connections)
+    {
+        foreach (IGrouping<long, ProjectileImpact> targetGroup in impacts.GroupBy(impact => impact.Target.Id))
+        {
+            ProjectileImpact[] targetImpacts = targetGroup.ToArray();
+            if (targetImpacts.Length == 0)
+                continue;
+
+            Entity target = targetImpacts[0].Target;
+            ShipStructureComponent targetStructure = targetImpacts[0].Structure;
+            ClientConnection? targetOwner = connections.FirstOrDefault(connection =>
+                ReferenceEquals(connection.Runtime, runtime)
+                && connection.ControlledEntityId == target.Id);
+
+            if (targetOwner is not null)
+            {
+                ServerMessage ownerDelta = CreateWorldDelta(targetOwner);
+                if (!targetOwner.TryQueueSend(ownerDelta))
+                {
+                    Console.WriteLine($"Не удалось передать владельцу обновление после попадания снаряда в корабль #{target.Id}: очередь переполнена.");
+                    targetOwner.Dispose();
+                }
+            }
+
+            bool targetShipDestroyed = targetStructure.Structure.IsDestroyed;
+            if (targetShipDestroyed)
+                runtime.Sectors.RemoveEntity(target.Id);
+
+            int replicatedClients = targetShipDestroyed
+                ? 0
+                : BroadcastDamagedShipSnapshot(runtime, target, targetOwner);
+
+            if (targetShipDestroyed && targetOwner is not null)
+            {
+                var destroyedNotice = new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    Accepted: true,
+                    Message: "Ваш корабль уничтожен. Нажмите B, чтобы открыть личную верфь и опубликовать новый корпус.");
+                if (!targetOwner.TryQueueSend(destroyedNotice))
+                {
+                    Console.WriteLine($"Не удалось уведомить владельца об уничтожении корабля #{target.Id}: очередь переполнена.");
+                    targetOwner.Dispose();
+                }
+            }
+
+            string lastHit = targetImpacts[^1].HitSummary;
+            Console.WriteLine(
+                $"Попадание снаряда: корабль #{target.Id}, попаданий за тик={targetImpacts.Length}, " +
+                $"последнее: {lastHit}, наблюдателей в очереди={replicatedClients}.");
         }
     }
 
