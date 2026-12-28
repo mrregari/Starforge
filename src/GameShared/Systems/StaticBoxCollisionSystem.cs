@@ -53,6 +53,87 @@ public sealed class StaticBoxCollisionSystem : IEntitySystem
 
     public int ColliderCount => _obstacles.Length;
     public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Проверяет луч выстрела против тех же статических препятствий, которые участвуют
+    /// в физике кораблей. Возвращает расстояние до ближайшего препятствия в мировых метрах.
+    /// </summary>
+    public bool TryRaycast(
+        Vector3 origin,
+        Vector3 direction,
+        float maximumDistance,
+        out float hitDistance)
+    {
+        hitDistance = 0f;
+        if (!Enabled
+            || !IsFinite(origin)
+            || !IsFinite(direction)
+            || !float.IsFinite(maximumDistance)
+            || maximumDistance <= 0f)
+        {
+            return false;
+        }
+
+        float directionLengthSquared = direction.LengthSquared();
+        if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f)
+            return false;
+
+        direction /= MathF.Sqrt(directionLengthSquared);
+        float nearestDistance = maximumDistance;
+        bool found = false;
+
+        foreach (StaticCollider obstacle in _obstacles)
+        {
+            Quaternion inverseRotation = Quaternion.Inverse(obstacle.Broadphase.Orientation);
+            Vector3 localOrigin = Vector3.Transform(
+                origin - obstacle.Broadphase.Center, inverseRotation);
+            Vector3 localDirection = Vector3.Transform(direction, inverseRotation);
+            Vector3 half = obstacle.Broadphase.HalfExtents;
+
+            if (!TryRayAxis(localOrigin.X, localDirection.X, half.X,
+                    ref nearestDistance)
+                || !TryRayAxis(localOrigin.Y, localDirection.Y, half.Y,
+                    ref nearestDistance)
+                || !TryRayAxis(localOrigin.Z, localDirection.Z, half.Z,
+                    ref nearestDistance))
+            {
+                continue;
+            }
+
+            found = true;
+        }
+
+        if (found)
+            hitDistance = nearestDistance;
+        return found;
+    }
+
+    private static bool TryRayAxis(
+        float origin,
+        float direction,
+        float halfExtent,
+        ref float maximumDistance)
+    {
+        const float parallelEpsilon = 1e-8f;
+        if (MathF.Abs(direction) <= parallelEpsilon)
+            return origin >= -halfExtent && origin <= halfExtent;
+
+        float first = (-halfExtent - origin) / direction;
+        float second = (halfExtent - origin) / direction;
+        if (first > second)
+            (first, second) = (second, first);
+
+        if (second < 0f)
+            return false;
+
+        float entry = MathF.Max(0f, first);
+        float exit = MathF.Min(maximumDistance, second);
+        if (entry > exit)
+            return false;
+
+        maximumDistance = exit;
+        return true;
+    }
     public int LastShipCollisionProxyCount { get; private set; }
 
     /// <summary>Последний результат диагностики удара, полезен для тестов стенда и будущего debug HUD.</summary>
