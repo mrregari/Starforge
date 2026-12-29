@@ -3707,6 +3707,18 @@ public sealed class TcpGameServer(
                 bestTargetOwner = targetOwner;
             }
 
+            // The same server-owned static colliders used by ship physics also block
+            // weapon fire. A nearer ship remains hittable; geometry behind a wall does not.
+            if (sender.Runtime.TryRaycastStaticObstacle(
+                    authoritativeOrigin,
+                    worldShotDirection,
+                    weapon.Range,
+                    out float obstacleDistance)
+                && obstacleDistance < bestDistance)
+            {
+                continue;
+            }
+
             if (bestTarget is null || bestStructure is null)
                 continue;
 

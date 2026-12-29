@@ -38,6 +38,48 @@ public sealed class StaticArenaCollisionTests
     }
 
     [Fact]
+    public void StaticBoxRaycast_ReturnsNearestObstacleAndHonorsEnabledState()
+    {
+        var geometry = new[]
+        {
+            new DebugArenaPrimitive(
+                "far", new Vector3(10f, 0f, 0f), new Vector3(2f),
+                Quaternion.Identity, Vector4.One, true),
+            new DebugArenaPrimitive(
+                "near", new Vector3(5f, 0f, 0f), new Vector3(2f),
+                Quaternion.Identity, Vector4.One, true)
+        };
+        var system = new StaticBoxCollisionSystem(geometry);
+
+        Assert.True(system.TryRaycast(
+            Vector3.Zero, Vector3.UnitX, 20f, out float hitDistance));
+        Assert.Equal(4f, hitDistance, 4);
+
+        system.Enabled = false;
+        Assert.False(system.TryRaycast(
+            Vector3.Zero, Vector3.UnitX, 20f, out _));
+        Assert.False(system.TryRaycast(
+            Vector3.Zero, Vector3.Zero, 20f, out _));
+    }
+
+    [Fact]
+    public void StaticBoxRaycast_UsesOrientedColliderAxes()
+    {
+        var geometry = new[]
+        {
+            new DebugArenaPrimitive(
+                "rotated", new Vector3(0f, 0f, 5f), new Vector3(4f, 2f, 1f),
+                Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f),
+                Vector4.One, true)
+        };
+        var system = new StaticBoxCollisionSystem(geometry);
+
+        Assert.True(system.TryRaycast(
+            Vector3.Zero, Vector3.UnitZ, 10f, out float hitDistance));
+        Assert.Equal(3f, hitDistance, 4);
+    }
+
+    [Fact]
     public void OverlapSat_ReturnsMinimumTranslationDirectionAndDepth()
     {
         var first = new OrientedBox3(
