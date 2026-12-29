@@ -163,7 +163,8 @@
         "ShipInputTests",
         "ShipCursorSteeringTests",
         "CombatHudTests",
-        "CursorPositionInputTests"
+        "CursorPositionInputTests",
+        "ShipWeaponTests"
       ]
     },
     {

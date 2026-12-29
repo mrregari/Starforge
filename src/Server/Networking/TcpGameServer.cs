@@ -50,9 +50,6 @@ public sealed class TcpGameServer(
     bool allowLocalGuestConnections = false) : IAsyncDisposable
 {
     private const float BuildReach = 20f;
-    private const float WeaponRange = 100f;
-    private const float WeaponDamage = 10f;
-    private const string WeaponPrototype = "block_weapon";
     // Временная заморозка межсекторного перемещения: разрешён только возврат в Home Sector.
     private const bool SectorTravelEnabled = false;
     private const int MaxIncomingLineLength = 131_072;
@@ -3300,10 +3297,17 @@ public sealed class TcpGameServer(
             // Origin клиента используется только как sanity check. Фактическое начало луча
             // берётся из Transform принадлежащего игроку корабля, чтобы нельзя было стрелять
             // из произвольной точки мира.
+            if (command.WeaponGroup is < 1 or > 9)
+            {
+                message = "Выстрел отклонён: группа вооружения должна быть в диапазоне 1..9.";
+                return false;
+            }
+
             return TryApplyShipWeaponHit(
                 sender,
                 origin,
                 Vector3.Normalize(direction),
+                command.WeaponGroup,
                 out message);
         }
 
@@ -3342,10 +3346,92 @@ public sealed class TcpGameServer(
         return false;
     }
 
+    private bool TryFindNearestShipAimPoint(
+        ClientConnection sender,
+        long shooterEntityId,
+        SectorId shooterSector,
+        Vector3 rayOrigin,
+        Vector3 rayDirection,
+        float maximumRange,
+        out Vector3 aimPoint)
+    {
+        aimPoint = default;
+        float bestDistance = float.PositiveInfinity;
+
+        foreach (Entity candidate in sender.Entities.Query<TransformComponent, ShipStructureComponent>())
+        {
+            if (candidate.Id == shooterEntityId
+                || !sender.Runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != shooterSector
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? targetTransform)
+                || targetTransform is null
+                || !candidate.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? targetStructure)
+                || targetStructure is null)
+            {
+                continue;
+            }
+
+            ClientConnection? targetOwner = _clients.Values.FirstOrDefault(connection =>
+                ReferenceEquals(connection.Runtime, sender.Runtime)
+                && connection.ControlledEntityId == candidate.Id);
+            if (targetOwner?.IsBuilderMode == true)
+                continue;
+
+            Matrix4x4 targetWorld =
+                Matrix4x4.CreateScale(targetTransform.Scale)
+                * Matrix4x4.CreateFromQuaternion(targetTransform.Rotation)
+                * Matrix4x4.CreateTranslation(targetTransform.Position);
+            if (!Matrix4x4.Invert(targetWorld, out Matrix4x4 inverseTargetWorld))
+                continue;
+
+            Vector3 localOrigin = Vector3.Transform(rayOrigin, inverseTargetWorld);
+            Vector3 localDirectionRaw = Vector3.TransformNormal(rayDirection, inverseTargetWorld);
+            float localDirectionLength = localDirectionRaw.Length();
+            if (!IsFinite(localOrigin)
+                || !IsFinite(localDirectionRaw)
+                || !float.IsFinite(localDirectionLength)
+                || localDirectionLength < 1e-8f)
+            {
+                continue;
+            }
+
+            Vector3 localDirection = localDirectionRaw / localDirectionLength;
+            float localReach = maximumRange * localDirectionLength;
+            if (!targetStructure.Structure.Raycast(
+                localOrigin, localDirection, localReach, out BlockRaycastHit hit))
+            {
+                continue;
+            }
+
+            // BlockStructure.Raycast returns the point in grid coordinates (origin at
+            // Grid.Size / 2), while the ECS target matrix expects structure-local coordinates.
+            Vector3 gridCenter = new(
+                targetStructure.Structure.Grid.SizeX * 0.5f,
+                targetStructure.Structure.Grid.SizeY * 0.5f,
+                targetStructure.Structure.Grid.SizeZ * 0.5f);
+            Vector3 structureLocalHitPoint = hit.Point - gridCenter;
+            Vector3 worldHitPoint = Vector3.Transform(structureLocalHitPoint, targetWorld);
+            float worldDistance = Vector3.Distance(rayOrigin, worldHitPoint);
+            if (!float.IsFinite(worldDistance)
+                || worldDistance < 0f
+                || worldDistance > maximumRange
+                || worldDistance >= bestDistance)
+            {
+                continue;
+            }
+
+            bestDistance = worldDistance;
+            aimPoint = worldHitPoint;
+        }
+
+        return float.IsFinite(bestDistance);
+    }
+
     private bool TryApplyShipWeaponHit(
         ClientConnection sender,
         Vector3 clientRayOrigin,
         Vector3 worldDirection,
+        int weaponGroup,
         out string message)
     {
 
@@ -3361,9 +3447,10 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        if (!HasModule(shooterStructure.Structure, WeaponPrototype))
+        IReadOnlyList<ShipWeaponInstance> installedWeapons = shooterStructure.GetWeapons();
+        if (installedWeapons.Count == 0)
         {
-            message = "Выстрел отклонён: на корабле нет установленного оружия.";
+            message = "Выстрел отклонён: на корабле нет подключённых исправных оружейных модулей.";
             return false;
         }
 
@@ -3377,9 +3464,58 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        // Камера может находиться позади корабля, но не определяет точку появления выстрела.
-        Vector3 authoritativeOrigin = shooterTransform.Position;
         worldDirection = Vector3.Normalize(worldDirection);
+        Matrix4x4 shooterWorld =
+            Matrix4x4.CreateScale(shooterTransform.Scale)
+            * Matrix4x4.CreateFromQuaternion(shooterTransform.Rotation)
+            * Matrix4x4.CreateTranslation(shooterTransform.Position);
+        if (!Matrix4x4.Invert(shooterWorld, out Matrix4x4 inverseShooterWorld))
+        {
+            message = "Выстрел отклонён: некорректная трансформация корабля.";
+            return false;
+        }
+
+        // Сначала сервер определяет точку, на которую указывает центральный прицел.
+        // Это не клиентская координата попадания: точку выбирает серверный raycast по текущим кораблям.
+        float maximumWeaponRange = installedWeapons.Max(static weapon => weapon.Range);
+        Vector3 aimPoint = shooterTransform.Position + worldDirection * maximumWeaponRange;
+        if (TryFindNearestShipAimPoint(
+                sender,
+                shooter.Id,
+                shooterSector,
+                shooterTransform.Position,
+                worldDirection,
+                maximumWeaponRange,
+                out Vector3 resolvedAimPoint))
+        {
+            aimPoint = resolvedAimPoint;
+        }
+
+        Vector3 localAimPoint = Vector3.Transform(aimPoint, inverseShooterWorld);
+        if (!shooterStructure.TryConsumeNextWeaponFire(
+                weaponGroup,
+                localAimPoint,
+                Stopwatch.GetTimestamp(),
+                out ShipWeaponInstance weapon,
+                out Vector3 localShotDirection))
+        {
+            message = $"Выстрел отклонён: в группе {weaponGroup} нет готового орудия, направленного в пределах его угла наведения.";
+            return false;
+        }
+
+        // Выстрел начинается в реальной точке дула и сходится с выбранной сервером точкой прицела.
+        Vector3 worldShotDirection = Vector3.TransformNormal(localShotDirection, shooterWorld);
+        float shotDirectionLengthSquared = worldShotDirection.LengthSquared();
+        if (!IsFinite(worldShotDirection)
+            || !float.IsFinite(shotDirectionLengthSquared)
+            || shotDirectionLengthSquared < 1e-12f)
+        {
+            message = "Выстрел отклонён: невозможно вычислить мировое направление орудия.";
+            return false;
+        }
+
+        worldDirection = worldShotDirection / MathF.Sqrt(shotDirectionLengthSquared);
+        Vector3 authoritativeOrigin = Vector3.Transform(weapon.MuzzlePosition, shooterWorld);
 
         Entity? bestTarget = null;
         ClientConnection? bestTargetOwner = null;
@@ -3428,18 +3564,23 @@ public sealed class TcpGameServer(
             }
 
             Vector3 localDirection = localDirectionRaw / localDirectionLength;
-            float localReach = WeaponRange * localDirectionLength;
+            float localReach = weapon.Range * localDirectionLength;
             if (!targetStructure.Structure.Raycast(
                 localOrigin, localDirection, localReach, out BlockRaycastHit hit))
             {
                 continue;
             }
 
-            Vector3 worldHitPoint = Vector3.Transform(hit.Point, targetWorld);
+            Vector3 gridCenter = new(
+                targetStructure.Structure.Grid.SizeX * 0.5f,
+                targetStructure.Structure.Grid.SizeY * 0.5f,
+                targetStructure.Structure.Grid.SizeZ * 0.5f);
+            Vector3 structureLocalHitPoint = hit.Point - gridCenter;
+            Vector3 worldHitPoint = Vector3.Transform(structureLocalHitPoint, targetWorld);
             float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
             if (!float.IsFinite(worldDistance)
                 || worldDistance < 0f
-                || worldDistance > WeaponRange
+                || worldDistance > weapon.Range
                 || worldDistance >= bestDistance)
             {
                 continue;
@@ -3465,7 +3606,7 @@ public sealed class TcpGameServer(
             bestLocalOrigin,
             bestLocalDirection,
             bestLocalReach,
-            WeaponDamage,
+            weapon.Damage,
             out BlockRaycastHit damagedHit);
         if (outcome == DamageOutcome.None)
         {
@@ -3518,25 +3659,10 @@ public sealed class TcpGameServer(
         string hitMessage = outcome == DamageOutcome.Destroyed
             ? $"Попадание в корабль #{bestTarget.Id}: уничтожен блок «{definition?.Name ?? "неизвестный блок"}»."
             : $"Попадание в корабль #{bestTarget.Id}: повреждён блок «{definition?.Name ?? "неизвестный блок"}».";
-        message = $"{hitMessage} Прочность {previousHealth} → {currentHealth}; обновление поставлено в очередь {replicatedClients} клиентам.";
+        message = $"{hitMessage} Группа {weaponGroup}, модуль #{weapon.InstanceId}, прочность {previousHealth} → {currentHealth}; обновление поставлено в очередь {replicatedClients} клиентам.";
         return true;
     }
 
-    private static bool HasModule(BlockStructure structure, string prototypeId)
-    {
-        if (!structure.Registry.TryGet(prototypeId, out BlockDefinition module))
-            return false;
-
-        for (int z = 0; z < structure.Grid.SizeZ; z++)
-        for (int y = 0; y < structure.Grid.SizeY; y++)
-        for (int x = 0; x < structure.Grid.SizeX; x++)
-        {
-            if (structure.Grid.GetBlock(x, y, z).Id == module.Id)
-                return true;
-        }
-
-        return structure.EnumerateSpatialBlocks().Any(block => block.Block.Id == module.Id);
-    }
 
     private ServerMessage CreateEntitySnapshot(
         ClientConnection connection,

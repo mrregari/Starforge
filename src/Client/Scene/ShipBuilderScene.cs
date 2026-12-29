@@ -218,6 +218,7 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
+    private int _activeWeaponGroup = 1;
     private readonly HashSet<long> _pendingMiningRequests = [];
     private readonly HashSet<long> _pendingChatRequests = [];
     private readonly List<ChatLine> _chatHistory = new(80);
@@ -379,14 +380,15 @@ public sealed class ShipBuilderScene
             _weaponCountStructure = Ship;
             _weaponCountGeometryRevision = revision;
             _cachedWeaponModuleCount = 0;
-            if (!_registry.TryGet(WeaponPrototype, out BlockDefinition weapon))
+            if (!_registry.All.Any(definition => definition.Weapon is not null))
                 return 0;
 
             for (int z = 0; z < Ship.Grid.SizeZ; z++)
             for (int y = 0; y < Ship.Grid.SizeY; y++)
             for (int x = 0; x < Ship.Grid.SizeX; x++)
             {
-                if (Ship.Grid.GetBlock(x, y, z).Id == weapon.Id)
+                Block block = Ship.Grid.GetBlock(x, y, z);
+                if (!block.IsAir && _registry.Find(block.Id)?.Weapon is not null)
                     _cachedWeaponModuleCount++;
             }
 
@@ -396,7 +398,7 @@ public sealed class ShipBuilderScene
                 if (Ship.IsLegacySpatialBlock(block.InstanceId))
                     continue;
 
-                if (block.Block.Id == weapon.Id)
+                if (_registry.Find(block.Block.Id)?.Weapon is not null)
                     _cachedWeaponModuleCount++;
             }
 
@@ -422,6 +424,7 @@ public sealed class ShipBuilderScene
     public string BlueprintPreviewName => _blueprintPreviewDocument?.Name ?? string.Empty;
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
+    public int ActiveWeaponGroup => _activeWeaponGroup;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
     public string CombatFeedbackText => HasCombatFeedback ? _combatFeedbackText : string.Empty;
     public bool CombatFeedbackAccepted => _combatFeedbackAccepted;
@@ -1675,7 +1678,13 @@ public sealed class ShipBuilderScene
         }
 
         int selection = input.ConsumeBlockSelection();
-        if (!uiWantsKeyboard && selection >= 1 && selection <= _registry.Buildable.Count)
+        if (!uiWantsKeyboard && Mode == ClientGameMode.Gameplay && selection is >= 1 and <= 9)
+        {
+            _activeWeaponGroup = selection;
+            Console.WriteLine($"Выбрана группа вооружения: {_activeWeaponGroup}");
+        }
+        else if (!uiWantsKeyboard && Mode == ClientGameMode.Builder
+            && selection >= 1 && selection <= _registry.Buildable.Count)
         {
             SelectedBlock = _registry.Buildable[selection - 1];
             Console.WriteLine($"Выбран блок: {SelectedBlock.Name}");
@@ -6189,7 +6198,8 @@ public sealed class ShipBuilderScene
         {
             if (Mode == ClientGameMode.Gameplay)
             {
-                if (_networkClient.SendDamage(_interactionRayOrigin, _interactionRayDirection, out long requestId))
+                if (_networkClient.SendDamage(
+                        _interactionRayOrigin, _interactionRayDirection, _activeWeaponGroup, out long requestId))
                 {
                     _pendingWeaponRequests.Add(requestId);
                     SetCombatFeedback("ВЫСТРЕЛ ОТПРАВЛЕН — ОЖИДАНИЕ ОТВЕТА СЕРВЕРА", accepted: true, durationSeconds: 2f);

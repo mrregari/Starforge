@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Numerics;
 using Engine.Entities;
 using Engine.Structures;
@@ -26,6 +27,13 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     private float _cachedNonThrusterPowerDemand;
     private readonly Dictionary<long, ShipActuatorRuntimeState> _actuatorRuntimeStates = new();
     private ShipActuatorAllocator.ActuatorCommand[] _actuatorCommandBuffer = [];
+    private long _cachedWeaponGeometryRevision = long.MinValue;
+    private ShipWeaponInstance[] _cachedWeapons = [];
+    private ReadOnlyCollection<ShipWeaponInstance> _cachedWeaponView =
+        Array.AsReadOnly(Array.Empty<ShipWeaponInstance>());
+    private readonly Dictionary<long, long> _weaponReadyAtTimestamp = new();
+    private readonly List<long> _staleWeaponIds = [];
+    private int _nextWeaponSelectionIndex;
 
     /// <summary>Фактическая мощность, потреблённая исполнительными модулями за последний шаг.</summary>
     public float LastActuatorPowerDraw { get; private set; }
@@ -100,6 +108,137 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
     {
         _ = GetPropulsionStats();
         return _cachedActuatorView;
+    }
+
+    /// <summary>
+    /// Возвращает установленные оружейные модули в локальных координатах корабля.
+    /// Положение и направление дула вычисляются из геометрии конкретного экземпляра блока.
+    /// </summary>
+    public IReadOnlyList<ShipWeaponInstance> GetWeapons()
+    {
+        long revision = Structure.GeometryRevision;
+        if (_cachedWeaponGeometryRevision == revision)
+            return _cachedWeaponView;
+
+        var weapons = new List<ShipWeaponInstance>();
+        foreach (SpatialBlock block in Structure.EnumerateSpatialBlocks())
+        {
+            if (!Structure.IsSpatialBlockConnected(block.InstanceId) || block.Block.Health == 0)
+                continue;
+
+            BlockDefinition? definition = Structure.Registry.Find(block.Block.Id);
+            ShipWeaponComponent? profile = definition?.Weapon;
+            if (profile is null)
+                continue;
+
+            Vector3 muzzlePosition = block.Geometry.ToStructurePoint(profile.MuzzleOffset);
+            Vector3 muzzleDirection = Vector3.Transform(profile.MuzzleDirection, block.Geometry.Orientation);
+            float directionLengthSquared = muzzleDirection.LengthSquared();
+            if (!IsFinite(muzzlePosition)
+                || !IsFinite(muzzleDirection)
+                || !float.IsFinite(directionLengthSquared)
+                || directionLengthSquared < 1e-12f)
+            {
+                continue;
+            }
+
+            weapons.Add(new ShipWeaponInstance(
+                block.InstanceId,
+                profile.Group,
+                muzzlePosition,
+                Vector3.Normalize(muzzleDirection),
+                profile.Damage,
+                profile.Range,
+                profile.ShotsPerSecond,
+                profile.MinimumAimDot,
+                profile.AimToleranceDegrees));
+        }
+
+        weapons.Sort(static (first, second) => first.InstanceId.CompareTo(second.InstanceId));
+        _cachedWeapons = weapons.ToArray();
+        _cachedWeaponView = Array.AsReadOnly(_cachedWeapons);
+
+        _staleWeaponIds.Clear();
+        foreach (long runtimeId in _weaponReadyAtTimestamp.Keys)
+        {
+            if (!_cachedWeapons.Any(weapon => weapon.InstanceId == runtimeId))
+                _staleWeaponIds.Add(runtimeId);
+        }
+
+        foreach (long staleId in _staleWeaponIds)
+            _weaponReadyAtTimestamp.Remove(staleId);
+
+        if (_cachedWeapons.Length == 0)
+            _nextWeaponSelectionIndex = 0;
+        else
+            _nextWeaponSelectionIndex %= _cachedWeapons.Length;
+
+        _cachedWeaponGeometryRevision = revision;
+        return _cachedWeaponView;
+    }
+
+    /// <summary>
+    /// Выбирает следующее готовое орудие заданной группы и резервирует его cooldown.
+    /// Вызывается только сервером под simulation lock; Stopwatch timestamp делает таймер монотонным.
+    /// </summary>
+    public bool TryConsumeNextWeaponFire(
+        int group,
+        Vector3 localAimPoint,
+        long timestamp,
+        out ShipWeaponInstance selectedWeapon,
+        out Vector3 localShotDirection)
+    {
+        selectedWeapon = default;
+        localShotDirection = default;
+        if (group is < 1 or > 9 || !IsFinite(localAimPoint))
+            return false;
+
+        IReadOnlyList<ShipWeaponInstance> weapons = GetWeapons();
+        if (weapons.Count == 0)
+            return false;
+
+        for (int offset = 0; offset < weapons.Count; offset++)
+        {
+            int index = (_nextWeaponSelectionIndex + offset) % weapons.Count;
+            ShipWeaponInstance weapon = weapons[index];
+            if (weapon.Group != group)
+                continue;
+
+            // Every weapon converges from its own muzzle to the authoritative aim point.
+            // This preserves the central reticle even when the module is offset from the ship origin.
+            Vector3 muzzleToAimPoint = localAimPoint - weapon.MuzzlePosition;
+            float aimLengthSquared = muzzleToAimPoint.LengthSquared();
+            if (!float.IsFinite(aimLengthSquared)
+                || aimLengthSquared < 1e-12f
+                || aimLengthSquared > weapon.Range * weapon.Range)
+            {
+                continue;
+            }
+
+            Vector3 candidateDirection = muzzleToAimPoint / MathF.Sqrt(aimLengthSquared);
+            if (Vector3.Dot(weapon.MuzzleDirection, candidateDirection) + 1e-6f < weapon.MinimumAimDot)
+                continue;
+
+            if (_weaponReadyAtTimestamp.TryGetValue(weapon.InstanceId, out long readyAt)
+                && timestamp < readyAt)
+            {
+                continue;
+            }
+
+            long cooldownTicks = Math.Max(
+                1L,
+                (long)Math.Ceiling(Stopwatch.Frequency / (double)weapon.ShotsPerSecond));
+            long nextReady = timestamp > long.MaxValue - cooldownTicks
+                ? long.MaxValue
+                : timestamp + cooldownTicks;
+            _weaponReadyAtTimestamp[weapon.InstanceId] = nextReady;
+            _nextWeaponSelectionIndex = (index + 1) % weapons.Count;
+            selectedWeapon = weapon;
+            localShotDirection = candidateDirection;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -398,6 +537,18 @@ public readonly record struct ShipActuatorInstance(
 
     public bool ProducesDirectTorque => MaximumTorque > 0f;
 }
+
+/// <summary>Один установленный экземпляр оружия с рассчитанной точкой и осью дула.</summary>
+public readonly record struct ShipWeaponInstance(
+    long InstanceId,
+    int Group,
+    Vector3 MuzzlePosition,
+    Vector3 MuzzleDirection,
+    float Damage,
+    float Range,
+    float ShotsPerSecond,
+    float MinimumAimDot,
+    float AimToleranceDegrees);
 
 /// <summary>Совокупная сила и момент активных двигателей в локальных осях корпуса.</summary>
 public readonly record struct ShipThrustWrench(Vector3 Force, Vector3 Torque)

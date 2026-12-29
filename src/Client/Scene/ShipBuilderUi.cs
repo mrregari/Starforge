@@ -723,6 +723,7 @@ public static class ShipBuilderUi
             ImGui.Text(weaponModules > 0
                 ? $"WEAPONS  {weaponModules} MODULE(S) INSTALLED"
                 : "WEAPONS  NONE — SHIP IS UNARMED");
+            ImGui.Text($"ACTIVE GROUP  {scene.ActiveWeaponGroup}  (KEYS 1-9)");
             if (!scene.IsNetworked)
                 ImGui.Text("FIRE CONTROL  LOCAL TEST MODE"u8);
             else if (scene.WeaponCommandPending)

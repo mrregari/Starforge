@@ -17,7 +17,8 @@ public sealed class BlockDefinition
         string prototypeId,
         string name,
         ShipBlockComponent data,
-        ShipActuatorComponent? actuator)
+        ShipActuatorComponent? actuator,
+        ShipWeaponComponent? weapon)
     {
         if (actuator is not null && (data.MaxThrust > 0f || data.PowerDraw > 0f))
             throw new InvalidDataException(
@@ -51,6 +52,7 @@ public sealed class BlockDefinition
         PowerDraw = Actuator?.PowerDraw ?? data.PowerDraw;
         PowerOutput = data.PowerOutput;
         ThrustDirection = Actuator?.ThrustDirection ?? data.ThrustDirection;
+        Weapon = weapon;
     }
 
     public ushort Id { get; }
@@ -74,6 +76,9 @@ public sealed class BlockDefinition
     public float PowerDraw { get; }
     public float PowerOutput { get; }
     public Vector3 ThrustDirection { get; }
+
+    /// <summary>Оружейный профиль; null для обычных блоков.</summary>
+    public ShipWeaponComponent? Weapon { get; }
 
     /// <summary>Максимальная прочность экземпляра с учётом фактического объёма его convex-формы.</summary>
     public ushort GetMaximumHealth(BlockDimensions dimensions) =>
@@ -146,7 +151,7 @@ public sealed class BlockRegistry
         ArgumentNullException.ThrowIfNull(prototypes);
         ArgumentNullException.ThrowIfNull(components);
 
-        var found = new List<(string Id, string Name, ShipBlockComponent Data, ShipActuatorComponent? Actuator)>();
+        var found = new List<(string Id, string Name, ShipBlockComponent Data, ShipActuatorComponent? Actuator, ShipWeaponComponent? Weapon)>();
         foreach (string id in prototypes.Ids.Order(StringComparer.Ordinal))
         {
             var prototype = prototypes.Get(id);
@@ -155,11 +160,15 @@ public sealed class BlockRegistry
 
             var definition = prototype.Components.FirstOrDefault(component => component.Type == "shipBlock");
             var actuatorDefinition = prototype.Components.FirstOrDefault(component => component.Type == "shipActuator");
+            var weaponDefinition = prototype.Components.FirstOrDefault(component => component.Type == "shipWeapon");
             if (definition is null)
             {
                 if (actuatorDefinition is not null)
                     throw new InvalidDataException(
                         $"Прототип «{prototype.Id}» задаёт shipActuator без обязательного shipBlock.");
+                if (weaponDefinition is not null)
+                    throw new InvalidDataException(
+                        $"Прототип «{prototype.Id}» задаёт shipWeapon без обязательного shipBlock.");
                 continue;
             }
 
@@ -167,7 +176,10 @@ public sealed class BlockRegistry
             var actuator = actuatorDefinition is null
                 ? null
                 : (ShipActuatorComponent)components.Create(actuatorDefinition);
-            found.Add((prototype.Id, prototype.Name ?? prototype.Id, data, actuator));
+            var weapon = weaponDefinition is null
+                ? null
+                : (ShipWeaponComponent)components.Create(weaponDefinition);
+            found.Add((prototype.Id, prototype.Name ?? prototype.Id, data, actuator, weapon));
         }
 
         if (found.Count == 0)
@@ -179,8 +191,8 @@ public sealed class BlockRegistry
         var byPrototype = new Dictionary<string, BlockDefinition>(StringComparer.Ordinal);
         for (int i = 0; i < found.Count; i++)
         {
-            var (id, name, data, actuator) = found[i];
-            var definition = new BlockDefinition((ushort)(i + 1), id, name, data, actuator);
+            var (id, name, data, actuator, weapon) = found[i];
+            var definition = new BlockDefinition((ushort)(i + 1), id, name, data, actuator, weapon);
             byId[i + 1] = definition;
             byPrototype.Add(id, definition);
         }
