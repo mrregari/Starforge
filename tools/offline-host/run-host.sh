@@ -25,7 +25,7 @@ mkdir -p "$DATA_ROOT"
 chmod 700 "$DATA_ROOT" 2>/dev/null || true
 
 PLAYER_ID_FILE="$DATA_ROOT/local-player-id"
-if [[ ! -s "$PLAYER_ID_FILE" ]]; then
+if [[ ! -e "$PLAYER_ID_FILE" ]]; then
     if [[ ! -r /proc/sys/kernel/random/uuid ]]; then
         echo "Cannot generate a stable local PlayerId on this system." >&2
         exit 2

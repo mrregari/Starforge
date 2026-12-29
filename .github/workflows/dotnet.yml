@@ -89,3 +89,46 @@ jobs:
           path: artifacts/Starforge-Client-${{ matrix.rid }}/
           if-no-files-found: error
           retention-days: 14
+
+  publish-offline-host:
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.404
+
+      - name: Publish self-contained offline host
+        run: dotnet publish src/Server/Server.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained true -p:PublishReadyToRun=false -o artifacts/Starforge-Offline-Host-${{ matrix.rid }}
+
+      - name: Add Linux host launcher
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: cp tools/offline-host/run-host.sh artifacts/Starforge-Offline-Host-linux-x64/run-host.sh
+
+      - name: Add Windows host launcher
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: Copy-Item tools/offline-host/run-host.ps1 artifacts/Starforge-Offline-Host-win-x64/run-host.ps1
+
+      - name: Upload offline host
+        uses: actions/upload-artifact@v7
+        with:
+          name: Starforge-Offline-Host-${{ matrix.rid }}
+          path: artifacts/Starforge-Offline-Host-${{ matrix.rid }}/
+          if-no-files-found: error
+          retention-days: 14
+
