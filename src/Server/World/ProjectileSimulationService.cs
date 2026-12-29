@@ -145,8 +145,23 @@ public sealed class ProjectileSimulationService
 
                 if (dynamicColliderIsNearest)
                 {
-                    // Dynamic collision is authoritative, but generic objects do not yet
-                    // have a projectile damage model. Stop the slug and show contact only.
+                    // Asteroids have a separate shell-integrity value. Breaking the shell
+                    // removes the solid collider but intentionally preserves the ore core
+                    // for the dedicated mining-laser command.
+                    if (dynamicTarget!.TryGetComponent<AsteroidComponent>(
+                            out AsteroidComponent? asteroid) && asteroid is not null)
+                    {
+                        bool wasFractured = asteroid.IsFractured;
+                        bool fractured = asteroid.ApplyImpactDamage(projectile.Damage);
+                        if (fractured && !wasFractured)
+                        {
+                            dynamicTarget.RemoveComponent<DynamicColliderComponent>();
+                            TransformComponent asteroidTransform =
+                                dynamicTarget.GetComponent<TransformComponent>();
+                            asteroidTransform.Scale *= AsteroidComponent.FracturedScaleMultiplier;
+                        }
+                    }
+
                     SpawnImpactEffect(
                         runtime,
                         dynamicHit.WorldPosition - step.Direction * 0.06f,

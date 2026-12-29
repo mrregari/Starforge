@@ -1296,4 +1296,93 @@ public sealed class SectorPersistenceTests
     private sealed class ReplicatedWithoutRuntimeTestComponent : IComponent { }
 
 
+
+    [Fact]
+    public async Task FracturedAsteroidSnapshot_PreservesIntegrityOreCoreAndMissingCollider()
+    {
+        string directory = CreateTemporaryDirectory();
+        byte[] key = RandomNumberGenerator.GetBytes(SectorSaveKey.KeySizeBytes);
+        long expectedEntityId;
+        int expectedOre;
+        Vector3 expectedScale;
+
+        try
+        {
+            GameContent content = ContentLoader.Load();
+            GalaxyRegistry galaxy = GalaxyRegistry.CreateDevelopmentRegistry();
+
+            using (var store = new FileSectorSnapshotStore(directory, key))
+            {
+                var sourceManager = new SectorRuntimeManager(galaxy, content);
+                SectorRuntime source = sourceManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+                Entity asteroid = source.Entities.Query<AsteroidComponent, DynamicColliderComponent>()
+                    .OrderBy(entity => entity.Id)
+                    .First();
+                expectedEntityId = asteroid.Id;
+                AsteroidComponent state = asteroid.GetComponent<AsteroidComponent>();
+                expectedOre = state.RemainingReserve;
+                Assert.True(state.ApplyImpactDamage(AsteroidComponent.DefaultMaximumIntegrity));
+                Assert.True(state.IsFractured);
+                Assert.True(asteroid.RemoveComponent<DynamicColliderComponent>());
+                TransformComponent transform = asteroid.GetComponent<TransformComponent>();
+                transform.Scale *= AsteroidComponent.FracturedScaleMultiplier;
+                expectedScale = transform.Scale;
+
+                SectorSnapshot snapshot = SectorSnapshotService.Capture(source);
+                AsteroidSnapshot asteroidSnapshot = snapshot.Entities.Single(entity => entity.Id == asteroid.Id).Asteroid!;
+                Assert.Equal(AsteroidComponent.DefaultMaximumIntegrity, asteroidSnapshot.MaximumIntegrity);
+                Assert.Equal(0, asteroidSnapshot.RemainingIntegrity);
+
+                SectorSnapshot decoded = SectorSnapshotBinaryCodec.Deserialize(
+                    SectorSnapshotBinaryCodec.Serialize(snapshot));
+                AsteroidSnapshot decodedAsteroid = decoded.Entities.Single(entity => entity.Id == asteroid.Id).Asteroid!;
+                Assert.Equal(0, decodedAsteroid.RemainingIntegrity);
+
+                // v13 did not store shell integrity; intact legacy asteroids migrate with full integrity.
+                SectorSnapshot legacyV13 = snapshot with
+                {
+                    Version = SectorSnapshotService.ThirteenthVersion,
+                    Entities = snapshot.Entities
+                        .Select(entity => entity.Id == asteroid.Id
+                            ? entity with
+                            {
+                                Asteroid = entity.Asteroid! with
+                                {
+                                    MaximumIntegrity = AsteroidComponent.DefaultMaximumIntegrity,
+                                    RemainingIntegrity = AsteroidComponent.DefaultMaximumIntegrity
+                                }
+                            }
+                            : entity)
+                        .ToArray()
+                };
+                SectorSnapshot decodedLegacy = SectorSnapshotBinaryCodec.Deserialize(
+                    SectorSnapshotBinaryCodec.Serialize(legacyV13));
+                Assert.All(decodedLegacy.Entities.Where(entity => entity.Asteroid is not null),
+                    entity => Assert.Equal(
+                        AsteroidComponent.DefaultMaximumIntegrity,
+                        entity.Asteroid!.RemainingIntegrity));
+
+                await store.SaveAsync(decoded);
+            }
+
+            using var restoreStore = new FileSectorSnapshotStore(directory, key);
+            var restoredManager = new SectorRuntimeManager(galaxy, content, restoreStore);
+            SectorRuntime restored = restoredManager.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+            Entity restoredAsteroid = restored.Entities.All.Single(entity => entity.Id == expectedEntityId);
+            AsteroidComponent restoredState = restoredAsteroid.GetComponent<AsteroidComponent>();
+
+            Assert.True(restoredState.IsFractured);
+            Assert.Equal(0, restoredState.RemainingIntegrity);
+            Assert.Equal(expectedOre, restoredState.RemainingReserve);
+            Assert.False(restoredAsteroid.HasComponent<DynamicColliderComponent>());
+            Assert.Equal(expectedScale, restoredAsteroid.GetComponent<TransformComponent>().Scale);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
 }

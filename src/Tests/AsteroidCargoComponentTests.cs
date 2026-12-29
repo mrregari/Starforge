@@ -69,4 +69,36 @@ public sealed class AsteroidCargoComponentTests
         Assert.Throws<ArgumentException>(() => cargo.AddResource("iron ore", 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ShipCargoComponent(0));
     }
+
+    [Fact]
+    public void Asteroid_ImpactDamageReducesShellIntegrityWithoutConsumingOre()
+    {
+        var asteroid = new AsteroidComponent(maximumReserve: 40, remainingReserve: 12);
+
+        Assert.False(asteroid.IsFractured);
+        Assert.False(asteroid.ApplyImpactDamage(9.2f));
+        Assert.Equal(90, asteroid.RemainingIntegrity);
+        Assert.Equal(12, asteroid.RemainingReserve);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => asteroid.ApplyImpactDamage(0f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => asteroid.ApplyImpactDamage(float.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => asteroid.ApplyImpactDamage(float.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => asteroid.ApplyImpactDamage(100_001f));
+    }
+
+    [Fact]
+    public void Asteroid_FracturedShellKeepsOreExtractable()
+    {
+        var asteroid = new AsteroidComponent();
+
+        Assert.True(asteroid.ApplyImpactDamage(AsteroidComponent.DefaultMaximumIntegrity));
+        Assert.True(asteroid.IsFractured);
+        Assert.Equal(0, asteroid.RemainingIntegrity);
+        Assert.Equal(AsteroidComponent.DefaultMaximumReserve, asteroid.RemainingReserve);
+        Assert.True(asteroid.ApplyImpactDamage(1f));
+
+        Assert.Equal(25, asteroid.Extract(25));
+        Assert.Equal(AsteroidComponent.DefaultMaximumReserve - 25, asteroid.RemainingReserve);
+    }
+
 }

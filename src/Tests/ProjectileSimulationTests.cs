@@ -121,6 +121,9 @@ public sealed class ProjectileSimulationTests
         Assert.False(runtime.Entities.TryGet(projectile.Id, out _));
         Assert.True(runtime.Entities.TryGet(asteroid.Id, out _));
         Assert.Equal(reserveBefore, asteroidState.RemainingReserve);
+        Assert.Equal(
+            AsteroidComponent.DefaultMaximumIntegrity - 10,
+            asteroidState.RemainingIntegrity);
 
         Entity impactEffect = Assert.Single(runtime.Entities.Query<CombatEffectComponent>());
         Assert.Equal(CombatEffectKind.ProjectileImpact,
@@ -129,6 +132,68 @@ public sealed class ProjectileSimulationTests
         Vector3 expectedContact = asteroidTransform.Position - direction * 1.06f;
         Vector3 actualContact = impactEffect.GetComponent<TransformComponent>().Position;
         Assert.InRange(Vector3.Distance(expectedContact, actualContact), 0f, 0.02f);
+    }
+
+
+    [Fact]
+    public void ProjectileSimulation_FracturesAsteroidShellAndPreservesMineableOreCore()
+    {
+        GameContent content = ContentLoader.Load();
+        var runtimes = new SectorRuntimeManager(
+            GalaxyRegistry.CreateDevelopmentRegistry(),
+            content);
+        SectorRuntime runtime = runtimes.GetOrCreate(GalaxyRegistry.PositiveXSectorId);
+        Entity asteroid = runtime.Entities.Query<AsteroidComponent, DynamicColliderComponent>()
+            .OrderBy(entity => entity.Id)
+            .First();
+        TransformComponent asteroidTransform = asteroid.GetComponent<TransformComponent>();
+        AsteroidComponent asteroidState = asteroid.GetComponent<AsteroidComponent>();
+        Vector3 initialScale = asteroidTransform.Scale;
+        Vector3 direction = Vector3.Normalize(
+            Vector3.Transform(Vector3.UnitX, asteroidTransform.Rotation));
+        Vector3 projectileStart = asteroidTransform.Position - direction * 10f;
+        Vector3 projectileEnd = asteroidTransform.Position + direction * 10f;
+        int reserveBefore = asteroidState.RemainingReserve;
+
+        for (int shot = 0; shot < AsteroidComponent.DefaultMaximumIntegrity / 10; shot++)
+        {
+            Entity projectile = SectorEntityLifecycleService.Spawn(
+                runtime,
+                "projectile_slug",
+                entity =>
+                {
+                    entity.GetComponent<TransformComponent>().Position = projectileStart;
+                    entity.SetComponent(new ProjectileComponent(
+                        shooterEntityId: long.MaxValue,
+                        shooterPlayerId: Guid.NewGuid(),
+                        weaponInstanceId: shot + 1,
+                        weaponGroup: 1,
+                        damage: 10f,
+                        maximumRange: 100f,
+                        maximumLifetimeSeconds: 2f,
+                        initialPosition: projectileStart));
+                });
+            projectile.GetComponent<TransformComponent>().Position = projectileEnd;
+
+            Assert.Empty(runtime.Projectiles.Update(runtime, 0.1f));
+            Assert.False(runtime.Entities.TryGet(projectile.Id, out _));
+            Assert.Equal(
+                AsteroidComponent.DefaultMaximumIntegrity - ((shot + 1) * 10),
+                asteroidState.RemainingIntegrity);
+
+            if (shot < 9)
+                Assert.True(asteroid.HasComponent<DynamicColliderComponent>());
+        }
+
+        Assert.True(asteroidState.IsFractured);
+        Assert.True(runtime.Entities.TryGet(asteroid.Id, out _));
+        Assert.False(asteroid.HasComponent<DynamicColliderComponent>());
+        Assert.Equal(initialScale * AsteroidComponent.FracturedScaleMultiplier, asteroidTransform.Scale);
+        Assert.Equal(reserveBefore, asteroidState.RemainingReserve);
+
+        // A fractured core still supports the existing dedicated mining path.
+        Assert.Equal(25, asteroidState.Extract(25));
+        Assert.Equal(reserveBefore - 25, asteroidState.RemainingReserve);
     }
 
 }
