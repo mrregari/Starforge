@@ -40,16 +40,17 @@ if (-not [Guid]::TryParse($PlayerIdText, [ref]$ParsedPlayerId) -or $ParsedPlayer
 
 # This package is intentionally loopback-only and uses the documented Porthole port.
 # Porthole, not Starforge, shares this port with invited guests.
+$HostPort = 7777
 $env:STARFORGE_LOCAL_OFFLINE = '1'
 $env:STARFORGE_LOCAL_GUESTS = '1'
 $env:STARFORGE_BIND_ADDRESS = '127.0.0.1'
-$env:STARFORGE_PORT = '7777'
+$env:STARFORGE_PORT = [string]$HostPort
 $env:STARFORGE_LOCAL_PLAYER_ID = $ParsedPlayerId.ToString('D')
 $env:STARFORGE_DATA_DIR = $DataRoot
 
-Write-Host "Starforge private offline host is starting on 127.0.0.1:$Port."
+Write-Host "Starforge private offline host is starting on 127.0.0.1:$HostPort."
 Write-Host "Persistent data: $DataRoot"
-Write-Host "Share TCP $Port only through Porthole with trusted guests. Do not expose it directly to the internet."
+Write-Host "Share TCP $HostPort only through Porthole with trusted guests. Do not expose it directly to the internet."
 Write-Host 'Stop the server with Ctrl+C.'
 
 & $ServerPath
