@@ -1351,6 +1351,110 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Equal(3, recoveredShip.Blocks.Length);
     }
 
+
+    [Fact]
+    public async Task WeaponFire_FiresEveryReadyModuleInTheSelectedGroupAsOneSalvo()
+    {
+        using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(
+            withWeaponModule: true,
+            withWeaponSalvo: true);
+        await using TestPeer first = await TestPeer.ConnectAsync(server, firstKey);
+        await using TestPeer second = await TestPeer.ConnectAsync(server, secondKey);
+
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        long secondShipId = secondEntities.ControlledEntityId;
+
+        await first.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstPublish = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(firstPublish.Accepted, firstPublish.Message);
+
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondPublish = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(secondPublish.Accepted, secondPublish.Message);
+
+        ServerMessage joined = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
+                && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
+            NetworkTimeout);
+        RemoteShipState baselineTarget =
+            Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
+
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9300,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0,
+            WeaponGroup: 2));
+        ServerMessage unavailableGroup = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9300,
+            NetworkTimeout);
+        Assert.False(unavailableGroup.Accepted);
+
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9301,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0,
+            WeaponGroup: 1));
+        ServerMessage salvoResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9301,
+            NetworkTimeout);
+
+        Assert.True(salvoResult.Accepted, salvoResult.Message);
+        Assert.Contains("Залп группы 1: попадания 2/2", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"корабль #{secondShipId}", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 20 → 10", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("обновление поставлено в очередь 1 клиентам", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage remoteDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && (
+                    message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondShipId
+                        && (delta.BlockChanges.Length > 0
+                            || delta.SpatialBlockChanges.Length > 0
+                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
+                    || message.RemoteShips?.Any(snapshot =>
+                        snapshot.EntityId == secondShipId
+                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
+                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
+            NetworkTimeout);
+        Assert.NotNull(remoteDamage);
+
+        ServerMessage ownerDamage = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.WorldDelta
+                && message.Blocks is { Length: > 0 },
+            NetworkTimeout);
+        Assert.NotEmpty(ownerDamage.Blocks!);
+    }
+
+
     [Fact]
     public async Task TwoClients_KeepBuilderPrivateAndPublishShipGeometryToSectorPeers()
     {
@@ -3056,6 +3160,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             ECDsa? developerKey,
             bool withWeaponModule,
             bool withMiningModule,
+            bool withWeaponSalvo = false,
             Guid localOfflinePlayerId = default,
             bool allowLegacyAccountAuthentication = true,
             bool allowLocalGuestConnections = false)
@@ -3084,7 +3189,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 IPAddress.Loopback,
                 0,
                 content,
-                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule, withMiningModule),
+                () => CreateTestShip(content.Blocks, withPropulsionModules, withWeaponModule, withMiningModule, withWeaponSalvo),
                 GalaxyRegistry.CreateDevelopmentRegistry(),
                 identityRegistry,
                 _accountRegistry,
@@ -3120,6 +3225,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             ECDsa? developerKey = null,
             bool withWeaponModule = false,
             bool withMiningModule = false,
+            bool withWeaponSalvo = false,
             bool allowLegacyAccountAuthentication = true) =>
             new(
                 ContentLoader.Load(),
@@ -3128,6 +3234,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                 developerKey,
                 withWeaponModule,
                 withMiningModule,
+                withWeaponSalvo: withWeaponSalvo,
                 allowLegacyAccountAuthentication: allowLegacyAccountAuthentication);
 
         public static RunningServer StartLocalOffline(
@@ -3214,7 +3321,12 @@ public sealed class MultiplayerNetworkIntegrationTests
             }
         }
 
-        private static BlockStructure CreateTestShip(BlockRegistry registry, bool withPropulsionModules, bool withWeaponModule, bool withMiningModule)
+        private static BlockStructure CreateTestShip(
+            BlockRegistry registry,
+            bool withPropulsionModules,
+            bool withWeaponModule,
+            bool withMiningModule,
+            bool withWeaponSalvo)
         {
             var ship = new BlockStructure("Network integration ship", 9, 9, 9, registry);
             if (!ship.PlaceBlockAt(ship.Core.X + 1, ship.Core.Y, ship.Core.Z, "block_hull"))
@@ -3230,6 +3342,13 @@ public sealed class MultiplayerNetworkIntegrationTests
                 && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z - 1, "block_mining_laser"))
             {
                 throw new InvalidOperationException("Не удалось установить тестовый добывающий лазер.");
+            }
+
+            if (withWeaponSalvo
+                && withWeaponModule
+                && !ship.PlaceBlockAt(ship.Core.X, ship.Core.Y, ship.Core.Z + 2, "block_weapon"))
+            {
+                throw new InvalidOperationException("Не удалось установить второе орудие для теста залпа.");
             }
 
             if (withPropulsionModules)

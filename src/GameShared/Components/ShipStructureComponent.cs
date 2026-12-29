@@ -33,7 +33,6 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         Array.AsReadOnly(Array.Empty<ShipWeaponInstance>());
     private readonly Dictionary<long, long> _weaponReadyAtTimestamp = new();
     private readonly List<long> _staleWeaponIds = [];
-    private int _nextWeaponSelectionIndex;
 
     /// <summary>Фактическая мощность, потреблённая исполнительными модулями за последний шаг.</summary>
     public float LastActuatorPowerDraw { get; private set; }
@@ -168,28 +167,21 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         foreach (long staleId in _staleWeaponIds)
             _weaponReadyAtTimestamp.Remove(staleId);
 
-        if (_cachedWeapons.Length == 0)
-            _nextWeaponSelectionIndex = 0;
-        else
-            _nextWeaponSelectionIndex %= _cachedWeapons.Length;
-
         _cachedWeaponGeometryRevision = revision;
         return _cachedWeaponView;
     }
 
     /// <summary>
-    /// Выбирает следующее готовое орудие заданной группы и резервирует его cooldown.
-    /// Вызывается только сервером под simulation lock; Stopwatch timestamp делает таймер монотонным.
+    /// Резервирует cooldown и возвращает все готовые орудия выбранной группы, способные
+    /// выстрелить в серверную точку прицеливания. Вызывается сервером под simulation lock.
     /// </summary>
-    public bool TryConsumeNextWeaponFire(
+    public bool TryConsumeWeaponSalvo(
         int group,
         Vector3 localAimPoint,
         long timestamp,
-        out ShipWeaponInstance selectedWeapon,
-        out Vector3 localShotDirection)
+        out ShipWeaponShot[] selectedShots)
     {
-        selectedWeapon = default;
-        localShotDirection = default;
+        selectedShots = [];
         if (group is < 1 or > 9 || !IsFinite(localAimPoint))
             return false;
 
@@ -197,15 +189,13 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
         if (weapons.Count == 0)
             return false;
 
-        for (int offset = 0; offset < weapons.Count; offset++)
+        var readyShots = new List<ShipWeaponShot>();
+        foreach (ShipWeaponInstance weapon in weapons)
         {
-            int index = (_nextWeaponSelectionIndex + offset) % weapons.Count;
-            ShipWeaponInstance weapon = weapons[index];
             if (weapon.Group != group)
                 continue;
 
             // Every weapon converges from its own muzzle to the authoritative aim point.
-            // This preserves the central reticle even when the module is offset from the ship origin.
             Vector3 muzzleToAimPoint = localAimPoint - weapon.MuzzlePosition;
             float aimLengthSquared = muzzleToAimPoint.LengthSquared();
             if (!float.IsFinite(aimLengthSquared)
@@ -225,20 +215,26 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 continue;
             }
 
+            readyShots.Add(new ShipWeaponShot(weapon, candidateDirection));
+        }
+
+        if (readyShots.Count == 0)
+            return false;
+
+        // Reserve cooldowns only after the complete eligible salvo has been determined.
+        foreach (ShipWeaponShot shot in readyShots)
+        {
             long cooldownTicks = Math.Max(
                 1L,
-                (long)Math.Ceiling(Stopwatch.Frequency / (double)weapon.ShotsPerSecond));
+                (long)Math.Ceiling(Stopwatch.Frequency / (double)shot.Weapon.ShotsPerSecond));
             long nextReady = timestamp > long.MaxValue - cooldownTicks
                 ? long.MaxValue
                 : timestamp + cooldownTicks;
-            _weaponReadyAtTimestamp[weapon.InstanceId] = nextReady;
-            _nextWeaponSelectionIndex = (index + 1) % weapons.Count;
-            selectedWeapon = weapon;
-            localShotDirection = candidateDirection;
-            return true;
+            _weaponReadyAtTimestamp[shot.Weapon.InstanceId] = nextReady;
         }
 
-        return false;
+        selectedShots = readyShots.ToArray();
+        return true;
     }
 
     /// <summary>
@@ -549,6 +545,11 @@ public readonly record struct ShipWeaponInstance(
     float ShotsPerSecond,
     float MinimumAimDot,
     float AimToleranceDegrees);
+
+/// <summary>Одно орудие, включённое в текущий серверный залп.</summary>
+public readonly record struct ShipWeaponShot(
+    ShipWeaponInstance Weapon,
+    Vector3 LocalDirection);
 
 /// <summary>Совокупная сила и момент активных двигателей в локальных осях корпуса.</summary>
 public readonly record struct ShipThrustWrench(Vector3 Force, Vector3 Torque)
