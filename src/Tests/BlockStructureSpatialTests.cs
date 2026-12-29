@@ -148,7 +148,7 @@ public sealed class BlockStructureSpatialTests
         Assert.Equal(7d, redone.AsNumber());
 
         ShipStructureSnapshot snapshot = SectorSnapshotService.CaptureBuilderRoom(structure);
-        Assert.Equal(SectorSnapshotService.ThirteenthVersion, SectorSnapshotService.CurrentVersion);
+        Assert.Equal(SectorSnapshotService.FourteenthVersion, SectorSnapshotService.CurrentVersion);
         BlockStructure restored = SectorSnapshotService.RestoreBuilderRoom(snapshot, structure.Registry, "restored");
         Assert.True(restored.TryGetSpatialBlockParameter(instanceId, "shipWeapon.group.override", out ParameterValue persisted));
         Assert.Equal(7d, persisted.AsNumber());
