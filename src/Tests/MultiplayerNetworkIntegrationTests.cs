@@ -1155,6 +1155,68 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task AsteroidMining_IsRejectedWhenAnotherAsteroidBlocksLineOfSight()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(
+            developerKey: developerKey,
+            withMiningModule: true);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        long nearAsteroidId = await PublishShipAndSpawnAsteroidAsync(peer, 9320);
+
+        // Developer asteroids move toward the ship at 5 m/s. Let the first target move
+        // closer before placing a second asteroid at the default spawn point.
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9321,
+            Command: "spawnasteroid"));
+        ServerMessage secondSpawn = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9321,
+            NetworkTimeout);
+        Assert.True(secondSpawn.Accepted, secondSpawn.Message);
+
+        ServerMessage secondAsteroidDelta = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity =>
+                    entity.PrototypeId == "asteroid_small"
+                    && entity.EntityId != nearAsteroidId) == true,
+            NetworkTimeout);
+        long farAsteroidId = Assert.Single(
+            secondAsteroidDelta.Entities!,
+            entity => entity.PrototypeId == "asteroid_small"
+                && entity.EntityId != nearAsteroidId).EntityId;
+
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9322,
+            AsteroidEntityId: farAsteroidId));
+        ServerMessage blockedMining = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9322,
+            NetworkTimeout);
+
+        Assert.False(blockedMining.Accepted);
+        Assert.Contains("путь к астероиду перекрыт", blockedMining.Message, StringComparison.OrdinalIgnoreCase);
+
+        // The closer asteroid remains mineable; the farther target is behind it.
+        await peer.SendAsync(new ClientAsteroidMiningCommand(
+            NetworkMessageTypes.MineAsteroid,
+            RequestId: 9323,
+            AsteroidEntityId: nearAsteroidId));
+        ServerMessage clearMining = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9323,
+            NetworkTimeout);
+
+        Assert.True(clearMining.Accepted, clearMining.Message);
+        Assert.Contains("Добыто 25 ед.", clearMining.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task BuilderWeaponGroupAssignment_IsServerValidatedAndUsedAfterPublishing()
     {
         using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
