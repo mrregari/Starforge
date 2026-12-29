@@ -38,17 +38,12 @@ if (-not [Guid]::TryParse($PlayerIdText, [ref]$ParsedPlayerId) -or $ParsedPlayer
     throw 'The saved local-player-id is invalid. The file was not replaced to avoid changing save ownership.'
 }
 
-$PortText = if ([string]::IsNullOrWhiteSpace($env:STARFORGE_PORT)) { '7777' } else { $env:STARFORGE_PORT }
-$Port = 0
-if (-not [int]::TryParse($PortText, [ref]$Port) -or $Port -lt 1 -or $Port -gt 65535) {
-    throw 'STARFORGE_PORT must be a TCP port from 1 to 65535.'
-}
-
-# This package is intentionally loopback-only. Porthole, not Starforge, shares the port.
+# This package is intentionally loopback-only and uses the documented Porthole port.
+# Porthole, not Starforge, shares this port with invited guests.
 $env:STARFORGE_LOCAL_OFFLINE = '1'
 $env:STARFORGE_LOCAL_GUESTS = '1'
 $env:STARFORGE_BIND_ADDRESS = '127.0.0.1'
-$env:STARFORGE_PORT = [string]$Port
+$env:STARFORGE_PORT = '7777'
 $env:STARFORGE_LOCAL_PLAYER_ID = $ParsedPlayerId.ToString('D')
 $env:STARFORGE_DATA_DIR = $DataRoot
 

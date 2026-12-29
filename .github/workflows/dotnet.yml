@@ -117,7 +117,7 @@ jobs:
       - name: Add Linux host launcher
         if: matrix.rid == 'linux-x64'
         shell: bash
-        run: cp tools/offline-host/run-host.sh artifacts/Starforge-Offline-Host-linux-x64/run-host.sh
+        run: cp tools/offline-host/run-host.sh artifacts/Starforge-Offline-Host-linux-x64/run-host.sh && chmod +x artifacts/Starforge-Offline-Host-linux-x64/run-host.sh
 
       - name: Add Windows host launcher
         if: matrix.rid == 'win-x64'

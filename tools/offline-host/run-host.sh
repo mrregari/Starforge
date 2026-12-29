@@ -41,17 +41,12 @@ if [[ ! "$PLAYER_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdig
     exit 2
 fi
 
-PORT="${STARFORGE_PORT:-7777}"
-if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
-    echo "STARFORGE_PORT must be a TCP port from 1 to 65535." >&2
-    exit 2
-fi
-
-# This package is intentionally loopback-only. Porthole, not Starforge, shares the port.
+# This package is intentionally loopback-only and uses the documented Porthole port.
+# Porthole, not Starforge, shares this port with invited guests.
 export STARFORGE_LOCAL_OFFLINE=1
 export STARFORGE_LOCAL_GUESTS=1
 export STARFORGE_BIND_ADDRESS=127.0.0.1
-export STARFORGE_PORT="$PORT"
+export STARFORGE_PORT=7777
 export STARFORGE_LOCAL_PLAYER_ID="$PLAYER_ID"
 export STARFORGE_DATA_DIR="$DATA_ROOT"
 
