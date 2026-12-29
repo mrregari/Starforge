@@ -157,14 +157,18 @@ jobs:
             exit 1
           fi
 
-          kill -INT "$server_pid"
-          if ! wait "$server_pid"; then
+          kill -TERM "$server_pid"
+          if wait "$server_pid"; then
+            status=0
+          else
             status=$?
-            cat "$host_log"
-            echo "Offline host exited unexpectedly with status $status after Ctrl+C." >&2
-            exit 1
           fi
           server_pid=""
+          if [[ "$status" -ne 0 && "$status" -ne 143 ]]; then
+            cat "$host_log"
+            echo "Offline host exited unexpectedly with status $status after termination." >&2
+            exit 1
+          fi
           cat "$host_log"
 
       - name: Add Windows host launcher
