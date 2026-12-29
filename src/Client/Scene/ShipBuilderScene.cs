@@ -2799,10 +2799,14 @@ public sealed class ShipBuilderScene
                 * Matrix4x4.CreateFromQuaternion(state.Rotation.ToQuaternion())
                 * Matrix4x4.CreateTranslation(state.Position.ToVector3());
 
-            // Пока передаётся только ECS Transform: чужие корабли отображаются упрощёнными proxy-блоками.
-            Vector4 color = state.PrototypeId == "ship_scout"
-                ? new Vector4(1f, 0.62f, 0.24f, 1f)
-                : new Vector4(0.2f, 0.75f, 1f, 1f);
+            // Generic ECS entities use lightweight proxies; server-replicated slugs are
+            // elongated and aligned to their authoritative velocity by the projectile transform.
+            Vector4 color = state.PrototypeId switch
+            {
+                "ship_scout" => new Vector4(1f, 0.62f, 0.24f, 1f),
+                "projectile_slug" => new Vector4(1f, 0.76f, 0.22f, 1f),
+                _ => new Vector4(0.2f, 0.75f, 1f, 1f)
+            };
 
             items.Add(new DrawItem
             {

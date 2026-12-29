@@ -143,6 +143,11 @@ public static class SectorSnapshotService
         var entities = new List<SectorEntitySnapshot>();
         foreach (Entity entity in runtime.Entities.All.OrderBy(entity => entity.Id))
         {
+            // Ballistic projectiles are short-lived combat effects. Never resurrect them
+            // after a sector restart as inert Transform/Physics-only objects.
+            if (entity.HasComponent<ProjectileComponent>())
+                continue;
+
             // Developer-spawned test entities are intentionally transient: they take part
             // in physics and network replication but never enter durable sector snapshots.
             if (entity.HasComponent<DeveloperSpawnedEntityComponent>())

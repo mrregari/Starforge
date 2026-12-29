@@ -842,8 +842,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9605,
             NetworkTimeout);
         Assert.True(shot.Accepted, shot.Message);
-        Assert.Contains($"корабль #{ownerShipId}", shot.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("запущено снарядов 1/1", shot.Message, StringComparison.OrdinalIgnoreCase);
 
         ServerMessage ownerDamage = await owner.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
@@ -997,8 +996,7 @@ public sealed class MultiplayerNetworkIntegrationTests
                         message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9705,
                         NetworkTimeout);
                     Assert.True(shot.Accepted, shot.Message);
-                    Assert.Contains($"корабль #{ownerShipEntityId}", shot.Message, StringComparison.OrdinalIgnoreCase);
-                    Assert.Contains("Прочность 30 → 20", shot.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("запущено снарядов 1/1", shot.Message, StringComparison.OrdinalIgnoreCase);
 
                     _ = await owner.ReadUntilAsync(
                         message => message.Type == NetworkMessageTypes.WorldDelta && message.Blocks is { Length: > 0 },
@@ -1212,11 +1210,13 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.True(secondPublish.Accepted, secondPublish.Message);
 
-        _ = await first.ReadUntilAsync(
+        ServerMessage joined = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta
                 && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
                 && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
             NetworkTimeout);
+        RemoteShipState baselineTarget =
+            Assert.Single(joined.RemoteShips!, ship => ship.EntityId == secondShipId);
 
         await first.SendAsync(new ClientCommand(
             NetworkMessageTypes.DamageBlock,
@@ -1234,8 +1234,22 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9201,
             NetworkTimeout);
         Assert.True(shotResult.Accepted, shotResult.Message);
-        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 30 → 20", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("запущено снарядов 1/1", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+
+        ServerMessage remoteDamage = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && (
+                    message.RemoteShipDeltas?.Any(delta =>
+                        delta.EntityId == secondShipId
+                        && (delta.BlockChanges.Length > 0
+                            || delta.SpatialBlockChanges.Length > 0
+                            || delta.RemovedSpatialBlockIds.Length > 0)) == true
+                    || message.RemoteShips?.Any(snapshot =>
+                        snapshot.EntityId == secondShipId
+                        && (!snapshot.Blocks.SequenceEqual(baselineTarget.Blocks)
+                            || !(snapshot.SpatialBlocks ?? []).SequenceEqual(baselineTarget.SpatialBlocks ?? []))) == true),
+            NetworkTimeout);
+        Assert.NotNull(remoteDamage);
     }
 
     [Fact]
@@ -1318,9 +1332,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9101,
             NetworkTimeout);
         Assert.True(shotResult.Accepted, shotResult.Message);
-        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 30 → 20", shotResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("обновление поставлено в очередь 1 клиентам", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("запущено снарядов 1/1", shotResult.Message, StringComparison.OrdinalIgnoreCase);
 
         // Сообщение с геометрией может прийти до или после CommandResult. ReadUntilAsync
         // сохраняет неподходящие сообщения в буфере, поэтому порядок доставки не влияет на тест.
@@ -1366,8 +1378,8 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
         Assert.NotEmpty(ownerDamage.Blocks!);
 
-        // Ещё два попадания снимают оставшиеся 20 HP корпуса, следующие шесть уничтожают ядро (60 HP).
-        // Пауза держит частоту ниже серверного token bucket (2 выстрела/с, burst 4).
+        // Последующие серверные снаряды повреждают корпус и затем уничтожают ядро.
+        // Пауза держит частоту команд ниже серверного token bucket.
         for (int shot = 0; shot < 8; shot++)
         {
             await Task.Delay(TimeSpan.FromMilliseconds(550));
@@ -1509,10 +1521,7 @@ public sealed class MultiplayerNetworkIntegrationTests
             NetworkTimeout);
 
         Assert.True(salvoResult.Accepted, salvoResult.Message);
-        Assert.Contains("Залп группы 1: попадания 2/2", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains($"корабль #{secondShipId}", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Прочность 20 → 10", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("обновление поставлено в очередь 1 клиентам", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Залп группы 1: запущено снарядов 2/2", salvoResult.Message, StringComparison.OrdinalIgnoreCase);
 
         ServerMessage remoteDamage = await first.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.EntityDelta

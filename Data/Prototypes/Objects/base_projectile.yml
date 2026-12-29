@@ -1,0 +1,14 @@
+id: base_projectile
+abstract: true
+name: Базовый снаряд
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "0.12,0.12,0.8"
+  - type: physics
+    properties:
+      mass: "0.001"
+      linearVelocity: "0,0,0"
+      angularVelocity: "0,0,0"

@@ -167,7 +167,8 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 profile.Range,
                 profile.ShotsPerSecond,
                 profile.MinimumAimDot,
-                profile.AimToleranceDegrees));
+                profile.AimToleranceDegrees,
+                profile.ProjectileSpeed));
         }
 
         weapons.Sort(static (first, second) => first.InstanceId.CompareTo(second.InstanceId));
@@ -561,7 +562,8 @@ public readonly record struct ShipWeaponInstance(
     float Range,
     float ShotsPerSecond,
     float MinimumAimDot,
-    float AimToleranceDegrees);
+    float AimToleranceDegrees,
+    float ProjectileSpeed);
 
 /// <summary>Одно орудие, включённое в текущий серверный залп.</summary>
 public readonly record struct ShipWeaponShot(

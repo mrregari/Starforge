@@ -1393,6 +1393,16 @@ public sealed class TcpGameServer(
                 foreach (SectorRuntime runtime in _sectorRuntimes.ActiveRuntimes)
                 {
                     runtime.Systems.Update(runtime.Entities, deltaSeconds);
+
+                    // Projectile Transform is integrated by the ordinary ECS movement system.
+                    // Resolve its complete swept segment now, before entity interest deltas are built.
+                    ProjectileImpact[] projectileImpacts = runtime.Projectiles.Update(
+                        runtime,
+                        deltaSeconds,
+                        targetEntityId => IsProjectileTargetEligible(runtime, targetEntityId, connections));
+                    if (projectileImpacts.Length > 0)
+                        ProcessProjectileImpacts(runtime, projectileImpacts, connections);
+
                     collisionMetrics = collisionMetrics.Add(runtime.DynamicShipCollision);
                     runtime.Sectors.Update(runtime.Entities);
                 }
@@ -1438,6 +1448,83 @@ public sealed class TcpGameServer(
                     connection.Dispose();
                 }
             }
+        }
+    }
+
+    private static bool IsProjectileTargetEligible(
+        SectorRuntime runtime,
+        long entityId,
+        IReadOnlyList<ClientConnection> connections)
+    {
+        foreach (ClientConnection connection in connections)
+        {
+            if (ReferenceEquals(connection.Runtime, runtime)
+                && connection.ControlledEntityId == entityId
+                && connection.IsBuilderMode)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Coalesces all projectile hits against one ship during this simulation tick into one
+    /// owner delta and one observer geometry snapshot, matching the existing hitscan replication path.
+    /// </summary>
+    private void ProcessProjectileImpacts(
+        SectorRuntime runtime,
+        IReadOnlyList<ProjectileImpact> impacts,
+        IReadOnlyList<ClientConnection> connections)
+    {
+        foreach (IGrouping<long, ProjectileImpact> targetGroup in impacts.GroupBy(impact => impact.Target.Id))
+        {
+            ProjectileImpact[] targetImpacts = targetGroup.ToArray();
+            if (targetImpacts.Length == 0)
+                continue;
+
+            Entity target = targetImpacts[0].Target;
+            ShipStructureComponent targetStructure = targetImpacts[0].Structure;
+            ClientConnection? targetOwner = connections.FirstOrDefault(connection =>
+                ReferenceEquals(connection.Runtime, runtime)
+                && connection.ControlledEntityId == target.Id);
+
+            if (targetOwner is not null)
+            {
+                ServerMessage ownerDelta = CreateWorldDelta(targetOwner);
+                if (!targetOwner.TryQueueSend(ownerDelta))
+                {
+                    Console.WriteLine($"Не удалось передать владельцу обновление после попадания снаряда в корабль #{target.Id}: очередь переполнена.");
+                    targetOwner.Dispose();
+                }
+            }
+
+            bool targetShipDestroyed = targetStructure.Structure.IsDestroyed;
+            if (targetShipDestroyed)
+                runtime.Sectors.RemoveEntity(target.Id);
+
+            int replicatedClients = targetShipDestroyed
+                ? 0
+                : BroadcastDamagedShipSnapshot(runtime, target, targetOwner);
+
+            if (targetShipDestroyed && targetOwner is not null)
+            {
+                var destroyedNotice = new ServerMessage(
+                    NetworkMessageTypes.CommandResult,
+                    Accepted: true,
+                    Message: "Ваш корабль уничтожен. Нажмите B, чтобы открыть личную верфь и опубликовать новый корпус.");
+                if (!targetOwner.TryQueueSend(destroyedNotice))
+                {
+                    Console.WriteLine($"Не удалось уведомить владельца об уничтожении корабля #{target.Id}: очередь переполнена.");
+                    targetOwner.Dispose();
+                }
+            }
+
+            string lastHit = targetImpacts[^1].HitSummary;
+            Console.WriteLine(
+                $"Попадание снаряда: корабль #{target.Id}, попаданий за тик={targetImpacts.Length}, " +
+                $"последнее: {lastHit}, наблюдателей в очереди={replicatedClients}.");
         }
     }
 
@@ -3554,6 +3641,23 @@ public sealed class TcpGameServer(
             return false;
         }
 
+        if (groupWeapons.Length > ProjectileSimulationService.MaximumProjectilesPerSalvo)
+        {
+            message =
+                $"Выстрел отклонён: группа {weaponGroup} содержит больше " +
+                $"{ProjectileSimulationService.MaximumProjectilesPerSalvo} модулей.";
+            return false;
+        }
+
+        int activeProjectileCount = sender.Runtime.Projectiles.CountActive(sender.Entities);
+        if (activeProjectileCount > ProjectileSimulationService.MaximumActiveProjectiles - groupWeapons.Length)
+        {
+            message =
+                $"Выстрел отклонён: в секторе уже достигнут лимит " +
+                $"{ProjectileSimulationService.MaximumActiveProjectiles} активных снарядов.";
+            return false;
+        }
+
         if (!IsFinite(clientRayOrigin)
             || Vector3.DistanceSquared(clientRayOrigin, shooterTransform.Position) > 2_500f
             || !IsFinite(worldDirection)
@@ -3575,8 +3679,8 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        // Aim point remains server-selected. Every installed weapon in the active group
-        // independently converges from its muzzle to this point.
+        // The server resolves the central reticle point. The client never chooses a target,
+        // muzzle position, hit point or projectile velocity.
         float maximumWeaponRange = groupWeapons.Max(static weapon => weapon.Range);
         Vector3 aimPoint = shooterTransform.Position + worldDirection * maximumWeaponRange;
         if (TryFindNearestShipAimPoint(
@@ -3602,225 +3706,99 @@ public sealed class TcpGameServer(
             return false;
         }
 
-        // Each weapon has its own muzzle ray and its own damage/range profile.
-        // Damage all hits under the same simulation lock, then replicate each affected
-        // target once after the complete salvo has been resolved.
-        var damagedTargets = new Dictionary<long, (
-            Entity Target,
-            ClientConnection? Owner,
-            ShipStructureComponent Structure,
-            int HitCount,
-            string LastHit)>();
-        int hitCount = 0;
+        PhysicsComponent? shooterPhysics =
+            shooter.TryGetComponent<PhysicsComponent>(out PhysicsComponent? physics)
+                ? physics
+                : null;
+        Vector3 shooterLinearVelocity = shooterPhysics?.LinearVelocity ?? Vector3.Zero;
+        Vector3 shooterAngularVelocity = shooterPhysics?.AngularVelocity ?? Vector3.Zero;
+        Vector3 worldCenterOfMass = shooterTransform.Position
+            + Vector3.Transform(shooterStructure.Structure.Stats.CenterOfMass, shooterTransform.Rotation);
 
+        int spawnedCount = 0;
         foreach (ShipWeaponShot shot in shots)
         {
             ShipWeaponInstance weapon = shot.Weapon;
             Vector3 worldShotDirection = Vector3.TransformNormal(shot.LocalDirection, shooterWorld);
-            float shotDirectionLengthSquared = worldShotDirection.LengthSquared();
+            float directionLengthSquared = worldShotDirection.LengthSquared();
             if (!IsFinite(worldShotDirection)
-                || !float.IsFinite(shotDirectionLengthSquared)
-                || shotDirectionLengthSquared < 1e-12f)
+                || !float.IsFinite(directionLengthSquared)
+                || directionLengthSquared < 1e-12f)
             {
                 continue;
             }
 
-            worldShotDirection /= MathF.Sqrt(shotDirectionLengthSquared);
-            Vector3 authoritativeOrigin = Vector3.Transform(weapon.MuzzlePosition, shooterWorld);
-
-            Entity? bestTarget = null;
-            ClientConnection? bestTargetOwner = null;
-            ShipStructureComponent? bestStructure = null;
-            Vector3 bestLocalOrigin = default;
-            Vector3 bestLocalDirection = default;
-            float bestLocalReach = 0f;
-            float bestDistance = float.PositiveInfinity;
-
-            foreach (Entity candidate in sender.Entities.Query<TransformComponent, ShipStructureComponent>())
-            {
-                if (candidate.Id == shooter.Id
-                    || !sender.Runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
-                    || candidateSector != shooterSector
-                    || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? targetTransform)
-                    || targetTransform is null
-                    || !candidate.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? targetStructure)
-                    || targetStructure is null
-                    || targetStructure.Structure.IsDestroyed)
-                {
-                    continue;
-                }
-
-                // A ship inside its owner's private Builder room is not a valid combat target.
-                ClientConnection? targetOwner = _clients.Values.FirstOrDefault(connection =>
-                    ReferenceEquals(connection.Runtime, sender.Runtime)
-                    && connection.ControlledEntityId == candidate.Id);
-                if (targetOwner?.IsBuilderMode == true)
-                    continue;
-
-                Matrix4x4 targetWorld =
-                    Matrix4x4.CreateScale(targetTransform.Scale)
-                    * Matrix4x4.CreateFromQuaternion(targetTransform.Rotation)
-                    * Matrix4x4.CreateTranslation(targetTransform.Position);
-                if (!Matrix4x4.Invert(targetWorld, out Matrix4x4 inverseTargetWorld))
-                    continue;
-
-                Vector3 localOrigin = Vector3.Transform(authoritativeOrigin, inverseTargetWorld);
-                Vector3 localDirectionRaw = Vector3.TransformNormal(worldShotDirection, inverseTargetWorld);
-                float localDirectionLength = localDirectionRaw.Length();
-                if (!IsFinite(localOrigin)
-                    || !IsFinite(localDirectionRaw)
-                    || !float.IsFinite(localDirectionLength)
-                    || localDirectionLength < 1e-8f)
-                {
-                    continue;
-                }
-
-                Vector3 localDirection = localDirectionRaw / localDirectionLength;
-                float localReach = weapon.Range * localDirectionLength;
-                if (!targetStructure.Structure.Raycast(
-                    localOrigin, localDirection, localReach, out BlockRaycastHit hit))
-                {
-                    continue;
-                }
-
-                Vector3 gridCenter = new(
-                    targetStructure.Structure.Grid.SizeX * 0.5f,
-                    targetStructure.Structure.Grid.SizeY * 0.5f,
-                    targetStructure.Structure.Grid.SizeZ * 0.5f);
-                Vector3 structureLocalHitPoint = hit.Point - gridCenter;
-                Vector3 worldHitPoint = Vector3.Transform(structureLocalHitPoint, targetWorld);
-                float worldDistance = Vector3.Distance(authoritativeOrigin, worldHitPoint);
-                if (!float.IsFinite(worldDistance)
-                    || worldDistance < 0f
-                    || worldDistance > weapon.Range
-                    || worldDistance >= bestDistance)
-                {
-                    continue;
-                }
-
-                bestTarget = candidate;
-                bestStructure = targetStructure;
-                bestLocalOrigin = localOrigin;
-                bestLocalDirection = localDirection;
-                bestLocalReach = localReach;
-                bestDistance = worldDistance;
-                bestTargetOwner = targetOwner;
-            }
-
-            // The same server-owned static colliders used by ship physics also block
-            // weapon fire. A nearer ship remains hittable; geometry behind a wall does not.
-            if (sender.Runtime.TryRaycastStaticObstacle(
-                    authoritativeOrigin,
-                    worldShotDirection,
-                    weapon.Range,
-                    out float obstacleDistance)
-                && obstacleDistance < bestDistance)
+            worldShotDirection /= MathF.Sqrt(directionLengthSquared);
+            Vector3 muzzlePosition = Vector3.Transform(weapon.MuzzlePosition, shooterWorld);
+            Vector3 muzzleVelocity = shooterLinearVelocity
+                + Vector3.Cross(shooterAngularVelocity, muzzlePosition - worldCenterOfMass);
+            Vector3 projectileVelocity = muzzleVelocity + worldShotDirection * weapon.ProjectileSpeed;
+            float velocityLengthSquared = projectileVelocity.LengthSquared();
+            if (!IsFinite(muzzlePosition)
+                || !IsFinite(projectileVelocity)
+                || !float.IsFinite(velocityLengthSquared)
+                || velocityLengthSquared < 1e-8f)
             {
                 continue;
             }
 
-            if (bestTarget is null || bestStructure is null)
-                continue;
+            float lifetimeSeconds = Math.Clamp(
+                weapon.Range / weapon.ProjectileSpeed + 0.25f,
+                0.05f,
+                15f);
+            Quaternion projectileRotation = CreateRotationFromNegativeZ(worldShotDirection);
 
-            DamageOutcome outcome = BlockConnectivitySystem.DamageBlockFromRayScalar(
-                bestStructure.Structure,
-                bestLocalOrigin,
-                bestLocalDirection,
-                bestLocalReach,
-                weapon.Damage,
-                out BlockRaycastHit damagedHit);
-            if (outcome == DamageOutcome.None)
-                continue;
+            SectorEntityLifecycleService.Spawn(
+                sender.Runtime,
+                "projectile_slug",
+                projectileEntity =>
+                {
+                    TransformComponent transform = projectileEntity.GetComponent<TransformComponent>();
+                    transform.Position = muzzlePosition;
+                    transform.Rotation = projectileRotation;
 
-            Block afterDamage = bestStructure.Structure.Grid.GetBlock(
-                damagedHit.X, damagedHit.Y, damagedHit.Z);
-            ushort previousHealth = damagedHit.Block.Health;
-            ushort currentHealth = afterDamage.IsAir ? (ushort)0 : afterDamage.Health;
-            BlockDefinition? definition = bestStructure.Structure.Registry.Find(damagedHit.Block.Id);
-            string hitMessage = outcome == DamageOutcome.Destroyed
-                ? $"уничтожен блок «{definition?.Name ?? "неизвестный блок"}»"
-                : $"повреждён блок «{definition?.Name ?? "неизвестный блок"}»";
-            string hitSummary = $"{hitMessage}; прочность {previousHealth} → {currentHealth}";
+                    PhysicsComponent projectilePhysics = projectileEntity.GetComponent<PhysicsComponent>();
+                    projectilePhysics.LinearVelocity = projectileVelocity;
+                    projectilePhysics.AngularVelocity = Vector3.Zero;
 
-            if (damagedTargets.TryGetValue(bestTarget.Id, out var previous))
-            {
-                damagedTargets[bestTarget.Id] = (
-                    previous.Target,
-                    previous.Owner,
-                    previous.Structure,
-                    previous.HitCount + 1,
-                    hitSummary);
-            }
-            else
-            {
-                damagedTargets.Add(bestTarget.Id, (
-                    bestTarget,
-                    bestTargetOwner,
-                    bestStructure,
-                    1,
-                    hitSummary));
-            }
+                    projectileEntity.AddComponent(new ProjectileComponent(
+                        shooter.Id,
+                        sender.PlayerId,
+                        weapon.InstanceId,
+                        weaponGroup,
+                        weapon.Damage,
+                        weapon.Range,
+                        lifetimeSeconds,
+                        muzzlePosition));
+                });
 
-            hitCount++;
+            spawnedCount++;
         }
 
-        if (hitCount == 0)
+        if (spawnedCount == 0)
         {
-            message = $"Промах: все {shots.Length} выстрелов залпа группы {weaponGroup} прошли мимо корабельной геометрии.";
+            message = "Выстрел отклонён: сервер не смог создать снаряды для выбранной группы.";
             return false;
         }
 
-        int replicatedClients = 0;
-        foreach (var targetResult in damagedTargets.Values)
-        {
-            Entity target = targetResult.Target;
-            ShipStructureComponent targetStructure = targetResult.Structure;
-            ClientConnection? targetOwner = targetResult.Owner;
-
-            // The owner receives the canonical world delta. Observers receive one final
-            // geometry snapshot per damaged ship, not one full replication per projectile.
-            if (targetOwner is not null)
-            {
-                ServerMessage ownerDelta = CreateWorldDelta(targetOwner);
-                if (!targetOwner.TryQueueSend(ownerDelta))
-                {
-                    Console.WriteLine($"Не удалось передать урон владельцу корабля #{target.Id}: очередь переполнена.");
-                    targetOwner.Dispose();
-                }
-            }
-
-            bool targetShipDestroyed = targetStructure.Structure.IsDestroyed;
-            if (targetShipDestroyed)
-            {
-                sender.Runtime.Sectors.RemoveEntity(target.Id);
-            }
-
-            replicatedClients += targetShipDestroyed
-                ? 0
-                : BroadcastDamagedShipSnapshot(sender.Runtime, target, targetOwner);
-
-            if (targetShipDestroyed && targetOwner is not null)
-            {
-                var destroyedNotice = new ServerMessage(
-                    NetworkMessageTypes.CommandResult,
-                    Accepted: true,
-                    Message: "Ваш корабль уничтожен. Нажмите B, чтобы открыть личную верфь и опубликовать новый корпус.");
-                if (!targetOwner.TryQueueSend(destroyedNotice))
-                {
-                    Console.WriteLine($"Не удалось уведомить владельца об уничтожении корабля #{target.Id}: очередь переполнена.");
-                    targetOwner.Dispose();
-                }
-            }
-        }
-
-        string targetSummary = string.Join(
-            "; ",
-            damagedTargets.Values.Select(result =>
-                $"корабль #{result.Target.Id}: попаданий {result.HitCount}, {result.LastHit}"));
         message =
-            $"Залп группы {weaponGroup}: попадания {hitCount}/{shots.Length}. {targetSummary}. " +
-            $"Обновление поставлено в очередь {replicatedClients} клиентам.";
+            $"Залп группы {weaponGroup}: запущено снарядов {spawnedCount}/{shots.Length}. " +
+            "Попадания будут подтверждены серверной симуляцией.";
         return true;
+    }
+
+    private static Quaternion CreateRotationFromNegativeZ(Vector3 forward)
+    {
+        Vector3 normalizedForward = Vector3.Normalize(forward);
+        Vector3 sourceForward = -Vector3.UnitZ;
+        float dot = Math.Clamp(Vector3.Dot(sourceForward, normalizedForward), -1f, 1f);
+        if (dot >= 1f - 1e-6f)
+            return Quaternion.Identity;
+        if (dot <= -1f + 1e-6f)
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+
+        Vector3 axis = Vector3.Cross(sourceForward, normalizedForward);
+        return Quaternion.Normalize(new Quaternion(axis, 1f + dot));
     }
 
     private ServerMessage CreateEntitySnapshot(
