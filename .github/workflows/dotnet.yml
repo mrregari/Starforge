@@ -119,10 +119,75 @@ jobs:
         shell: bash
         run: cp tools/offline-host/run-host.sh artifacts/Starforge-Offline-Host-linux-x64/run-host.sh && chmod +x artifacts/Starforge-Offline-Host-linux-x64/run-host.sh
 
+      - name: Smoke test published Linux offline host
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        env:
+          STARFORGE_DATA_DIR: ${{ runner.temp }}/Starforge-Offline-Host-Smoke
+          STARFORGE_PARENT_CONTROL: "1"
+        run: |
+          set -euo pipefail
+          host_dir="artifacts/Starforge-Offline-Host-linux-x64"
+          input_fifo="${RUNNER_TEMP}/starforge-host.stdin"
+          host_log="${RUNNER_TEMP}/starforge-host.log"
+          rm -f "$input_fifo" "$host_log"
+          mkfifo "$input_fifo"
+
+          timeout 45s "$host_dir/run-host.sh" < "$input_fifo" > "$host_log" 2>&1 &
+          server_pid=$!
+          exec 3> "$input_fifo"
+
+          cleanup() {
+            if [[ -n "${server_pid:-}" ]] && kill -0 "$server_pid" 2>/dev/null; then
+              printf 'shutdown\n' >&3 2>/dev/null || true
+              exec 3>&- || true
+              wait "$server_pid" || true
+            fi
+            rm -f "$input_fifo"
+          }
+          trap cleanup EXIT
+
+          ready=0
+          for attempt in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/7777) >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [[ "$ready" -ne 1 ]]; then
+            cat "$host_log"
+            echo "Offline host did not open 127.0.0.1:7777." >&2
+            exit 1
+          fi
+
+          printf 'shutdown\n' >&3
+          exec 3>&-
+          wait "$server_pid"
+          server_pid=""
+          cat "$host_log"
+
       - name: Add Windows host launcher
         if: matrix.rid == 'win-x64'
         shell: pwsh
         run: Copy-Item tools/offline-host/run-host.ps1 artifacts/Starforge-Offline-Host-win-x64/run-host.ps1
+
+      - name: Validate Windows host launcher syntax
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $launcher = (Resolve-Path tools/offline-host/run-host.ps1).Path
+          [System.Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
 
       - name: Upload offline host
         uses: actions/upload-artifact@v7
