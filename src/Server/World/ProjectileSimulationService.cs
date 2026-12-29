@@ -17,6 +17,7 @@ public sealed class ProjectileSimulationService
 {
     private readonly List<Entity> _projectileBuffer = [];
     private readonly List<Entity> _shipBuffer = [];
+    private readonly List<Entity> _dynamicColliderBuffer = [];
     private readonly List<Entity> _effectBuffer = [];
     private int _activeEffectCount;
     private bool _effectCountInitialized;
@@ -91,6 +92,7 @@ public sealed class ProjectileSimulationService
             return [];
 
         runtime.Entities.Query<TransformComponent, ShipStructureComponent>(_shipBuffer);
+        runtime.Entities.Query<TransformComponent, DynamicColliderComponent>(_dynamicColliderBuffer);
         var impacts = new List<ProjectileImpact>();
 
         foreach (Entity projectileEntity in _projectileBuffer)
@@ -121,13 +123,37 @@ public sealed class ProjectileSimulationService
                     out ShipStructureComponent? targetStructure,
                     out ClientTargetHit targetHit);
 
+                FindNearestDynamicColliderHit(
+                    runtime,
+                    projectile,
+                    step,
+                    isTargetEligible,
+                    out Entity? dynamicTarget,
+                    out DynamicColliderHit dynamicHit);
+
                 bool hasStaticObstacle = runtime.TryRaycastStaticObstacle(
                     step.Origin,
                     step.Direction,
                     step.Distance,
                     out float obstacleDistance);
 
-                if (target is not null
+                bool dynamicColliderIsNearest = dynamicTarget is not null
+                    && dynamicHit.WorldDistance < (target is null
+                        ? float.PositiveInfinity
+                        : targetHit.WorldDistance)
+                    && (!hasStaticObstacle || dynamicHit.WorldDistance < obstacleDistance);
+
+                if (dynamicColliderIsNearest)
+                {
+                    // Dynamic collision is authoritative, but generic objects do not yet
+                    // have a projectile damage model. Stop the slug and show contact only.
+                    SpawnImpactEffect(
+                        runtime,
+                        dynamicHit.WorldPosition - step.Direction * 0.06f,
+                        step.Direction);
+                    consumed = true;
+                }
+                else if (target is not null
                     && targetStructure is not null
                     && (!hasStaticObstacle || targetHit.WorldDistance <= obstacleDistance + 1e-4f))
                 {
@@ -269,6 +295,85 @@ public sealed class ProjectileSimulationService
         }
     }
 
+    /// <summary>
+    /// Finds the first exact convex hit-shape intersection on this projectile segment.
+    /// Geometry composition matches DynamicShipCollisionSystem so bullets and physical
+    /// contacts agree on the authoritative pose of moving world objects.
+    /// </summary>
+    private void FindNearestDynamicColliderHit(
+        SectorRuntime runtime,
+        ProjectileComponent projectile,
+        ProjectileStep step,
+        Func<long, bool>? isTargetEligible,
+        out Entity? bestTarget,
+        out DynamicColliderHit bestHit)
+    {
+        bestTarget = null;
+        bestHit = default;
+        float bestDistance = float.PositiveInfinity;
+
+        foreach (Entity candidate in _dynamicColliderBuffer)
+        {
+            if (candidate.Id == projectile.ShooterEntityId
+                || !runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != runtime.Id
+                || (isTargetEligible is not null && !isTargetEligible(candidate.Id))
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? targetTransform)
+                || targetTransform is null
+                || !candidate.TryGetComponent<DynamicColliderComponent>(out DynamicColliderComponent? dynamicCollider)
+                || dynamicCollider is null)
+            {
+                continue;
+            }
+
+            float rotationLengthSquared = targetTransform.Rotation.LengthSquared();
+            if (!IsFinite(targetTransform.Position)
+                || !IsFinite(targetTransform.Rotation)
+                || !float.IsFinite(rotationLengthSquared)
+                || rotationLengthSquared < 1e-12f)
+            {
+                continue;
+            }
+
+            foreach (DynamicColliderShape collider in dynamicCollider.Colliders)
+            {
+                BlockInstanceGeometry worldGeometry = ToWorldGeometry(targetTransform, collider.Geometry);
+                if (!collider.Shape.TryRaycast(
+                        worldGeometry,
+                        step.Origin,
+                        step.Direction,
+                        step.Distance,
+                        out float hitDistance,
+                        out _)
+                    || !float.IsFinite(hitDistance)
+                    || hitDistance < 0f
+                    || hitDistance > step.Distance
+                    || hitDistance >= bestDistance)
+                {
+                    continue;
+                }
+
+                bestDistance = hitDistance;
+                bestTarget = candidate;
+                bestHit = new DynamicColliderHit(
+                    hitDistance,
+                    step.Origin + step.Direction * hitDistance);
+            }
+        }
+    }
+
+    private static BlockInstanceGeometry ToWorldGeometry(
+        TransformComponent transform,
+        BlockInstanceGeometry localGeometry)
+    {
+        Quaternion entityRotation = Quaternion.Normalize(transform.Rotation);
+        Vector3 center = transform.Position
+            + Vector3.Transform(localGeometry.Center, entityRotation);
+        Quaternion orientation = Quaternion.Normalize(
+            Quaternion.Multiply(entityRotation, localGeometry.Orientation));
+        return new BlockInstanceGeometry(center, localGeometry.Dimensions, orientation);
+    }
+
     private void EnsureEffectCount(SectorRuntime runtime)
     {
         if (_effectCountInitialized)
@@ -323,6 +428,10 @@ public sealed class ProjectileSimulationService
         Vector3 LocalOrigin,
         Vector3 LocalDirection,
         float LocalReach,
+        float WorldDistance,
+        Vector3 WorldPosition);
+
+    private readonly record struct DynamicColliderHit(
         float WorldDistance,
         Vector3 WorldPosition);
 }
