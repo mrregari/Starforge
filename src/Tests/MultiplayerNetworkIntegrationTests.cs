@@ -661,6 +661,12 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.Contains("Добыто 25 ед.", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Трюм: 25/500", firstMiningResult.Message, StringComparison.OrdinalIgnoreCase);
 
+        ServerMessage miningBeam = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "effect_mining_beam") == true,
+            NetworkTimeout);
+        Assert.Contains(miningBeam.Entities!, entity => entity.PrototypeId == "effect_mining_beam");
+
         ServerMessage firstCargo = await peer.ReadUntilAsync(
             message => message.Type == NetworkMessageTypes.ShipCargoSnapshot,
             NetworkTimeout);
