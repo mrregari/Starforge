@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Numerics;
 using Engine.Entities;
+using Engine.Parameters;
 using Engine.Structures;
 using Engine.World;
 using GameShared.Systems;
@@ -12,6 +13,7 @@ namespace GameShared.Components;
 [Engine.Entities.ComponentStatePolicyAttribute(Engine.Entities.ComponentStatePolicy.RuntimeState | Engine.Entities.ComponentStatePolicy.Replicated | Engine.Entities.ComponentStatePolicy.Persisted)]
 public sealed class ShipStructureComponent(BlockStructure structure) : IComponent
 {
+    public const string ShipWeaponGroupParameterName = "shipWeapon.group.override";
     private long _cachedGeometryRevision = long.MinValue;
     private long _cachedCollisionProxyRevision = long.MinValue;
     private BlockInstanceGeometry _cachedCollisionProxy;
@@ -141,9 +143,24 @@ public sealed class ShipStructureComponent(BlockStructure structure) : IComponen
                 continue;
             }
 
+            int weaponGroup = profile.Group;
+            if (Structure.TryGetSpatialBlockParameter(
+                    block.InstanceId, ShipWeaponGroupParameterName, out ParameterValue groupOverride)
+                && groupOverride.Type == ParameterType.Number)
+            {
+                double configuredGroup = groupOverride.AsNumber();
+                if (double.IsFinite(configuredGroup)
+                    && configuredGroup >= 1d
+                    && configuredGroup <= 9d
+                    && configuredGroup == Math.Truncate(configuredGroup))
+                {
+                    weaponGroup = (int)configuredGroup;
+                }
+            }
+
             weapons.Add(new ShipWeaponInstance(
                 block.InstanceId,
-                profile.Group,
+                weaponGroup,
                 muzzlePosition,
                 Vector3.Normalize(muzzleDirection),
                 profile.Damage,

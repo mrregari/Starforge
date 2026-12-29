@@ -137,6 +137,9 @@ public static class SectorSnapshotBinaryCodec
                                         if (spatial.ShapeOverride is { } shape)
                                             writer.Write((int)shape);
                                     }
+
+                                    if (snapshot.Version >= SectorSnapshotService.ThirteenthVersion)
+                                        WriteBlockParameters(writer, spatial.Parameters);
                                 }
                             }
                         }
@@ -237,7 +240,8 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.NinthVersion
                     && version != SectorSnapshotService.TenthVersion
                     && version != SectorSnapshotService.EleventhVersion
-                    && version != SectorSnapshotService.TwelfthVersion)
+                    && version != SectorSnapshotService.TwelfthVersion
+                    && version != SectorSnapshotService.ThirteenthVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
                 }
@@ -363,8 +367,14 @@ public static class SectorSnapshotBinaryCodec
                                 if (version >= SectorSnapshotService.NinthVersion && reader.ReadBoolean())
                                     shapeOverride = (Engine.World.BlockShapeKind)reader.ReadInt32();
 
+                                BlockParameterSnapshot[]? spatialParameters =
+                                    version >= SectorSnapshotService.ThirteenthVersion
+                                        ? ReadBlockParameters(reader)
+                                        : null;
+
                                 spatialBlocks[spatialIndex] = new SpatialBlockSnapshot(
-                                    instanceId, spatialPrototypeId, health, center, size, orientation, shapeOverride);
+                                    instanceId, spatialPrototypeId, health, center, size, orientation,
+                                    shapeOverride, spatialParameters);
                             }
                         }
 
@@ -465,6 +475,66 @@ public static class SectorSnapshotBinaryCodec
         }
     }
 
+
+    private static void WriteBlockParameters(BinaryWriter writer, BlockParameterSnapshot[]? parameters)
+    {
+        int count = parameters?.Length ?? 0;
+        if (count > 128)
+            throw new InvalidDataException("Количество параметров блока недопустимо.");
+
+        writer.Write(count);
+        if (parameters is null)
+            return;
+
+        foreach (BlockParameterSnapshot parameter in parameters)
+        {
+            WriteString(writer, parameter.Name);
+            writer.Write((byte)parameter.Type);
+            switch (parameter.Type)
+            {
+                case ParameterType.Number:
+                    writer.Write(parameter.Number);
+                    break;
+                case ParameterType.Text:
+                    WriteString(writer, parameter.Text!);
+                    break;
+                case ParameterType.Vector3:
+                    WriteVector3(writer, parameter.Vector!.Value);
+                    break;
+                case ParameterType.Boolean:
+                    writer.Write(parameter.Boolean);
+                    break;
+                default:
+                    throw new InvalidDataException("Неизвестный тип параметра блока.");
+            }
+        }
+    }
+
+    private static BlockParameterSnapshot[]? ReadBlockParameters(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0 || count > 128)
+            throw new InvalidDataException("Количество параметров блока недопустимо.");
+        if (count == 0)
+            return null;
+
+        var parameters = new BlockParameterSnapshot[count];
+        for (int i = 0; i < count; i++)
+        {
+            string name = ReadString(reader);
+            var type = (ParameterType)reader.ReadByte();
+            parameters[i] = type switch
+            {
+                ParameterType.Number => new(name, type, Number: reader.ReadDouble()),
+                ParameterType.Text => new(name, type, Text: ReadString(reader)),
+                ParameterType.Vector3 => new(name, type, Vector: ReadVector3(reader)),
+                ParameterType.Boolean => new(name, type, Boolean: ReadBoolean(reader)),
+                _ => throw new InvalidDataException("Неизвестный тип параметра блока.")
+            };
+        }
+
+        return parameters;
+    }
 
     private static void WriteAdaptive(BinaryWriter writer, AdaptiveVoxelBlockSnapshot snapshot)
     {

@@ -1157,6 +1157,88 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task BuilderWeaponGroupAssignment_IsServerValidatedAndUsedAfterPublishing()
+    {
+        using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(withWeaponModule: true);
+        await using TestPeer first = await TestPeer.ConnectAsync(server, firstKey);
+        await using TestPeer second = await TestPeer.ConnectAsync(server, secondKey);
+
+        ServerMessage firstWorld = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstEntities = await first.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondEntities = await second.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        long secondShipId = secondEntities.ControlledEntityId;
+        ushort weaponBlockId = server.Content.Blocks.Get("block_weapon").Id;
+        BlockState weaponBlock = Assert.Single(
+            firstWorld.Blocks!,
+            block => block.BlockId == weaponBlockId);
+        WeaponGroupState weaponGroup = Assert.Single(
+            firstWorld.WeaponGroups!,
+            state => state.LegacyCell == new BlockCell(weaponBlock.X, weaponBlock.Y, weaponBlock.Z));
+        Assert.Equal(1, weaponGroup.Group);
+
+        await first.SendAsync(new ClientWeaponGroupAssignmentCommand(
+            NetworkMessageTypes.SetWeaponGroup,
+            RequestId: 9200,
+            LegacyCells: [new BlockCell(weaponBlock.X, weaponBlock.Y, weaponBlock.Z)],
+            SpatialInstanceIds: [],
+            Group: 4));
+
+        ServerMessage assignment = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9200,
+            NetworkTimeout);
+        Assert.True(assignment.Accepted, assignment.Message);
+        Assert.Contains("Группа 4 назначена", assignment.Message, StringComparison.OrdinalIgnoreCase);
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldDelta, NetworkTimeout);
+
+        await first.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await first.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage firstPublish = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 0,
+            NetworkTimeout);
+        Assert.True(firstPublish.Accepted, firstPublish.Message);
+
+        await second.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await second.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage secondPublish = await second.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 0,
+            NetworkTimeout);
+        Assert.True(secondPublish.Accepted, secondPublish.Message);
+
+        _ = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.EntityId == secondShipId) == true
+                && message.RemoteShips?.Any(ship => ship.EntityId == secondShipId) == true,
+            NetworkTimeout);
+
+        await first.SendAsync(new ClientCommand(
+            NetworkMessageTypes.DamageBlock,
+            RequestId: 9201,
+            OriginX: 0f,
+            OriginY: 2f,
+            OriginZ: 0f,
+            DirectionX: -1f,
+            DirectionY: 0f,
+            DirectionZ: 0f,
+            BlockId: 0,
+            WeaponGroup: 4));
+
+        ServerMessage shotResult = await first.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9201,
+            NetworkTimeout);
+        Assert.True(shotResult.Accepted, shotResult.Message);
+        Assert.Contains($"корабль #{secondShipId}", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Прочность 30 → 20", shotResult.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task WeaponFire_DamagesAnotherPlayersShipAndReplicatesTheHit()
     {
         using ECDsa firstKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);

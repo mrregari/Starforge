@@ -115,6 +115,7 @@ public partial class BlockStructure
 
         var gridBlocks = new List<BuilderGridBlock>();
         var parameters = new List<BuilderParameterState>();
+        var spatialParameters = new List<BuilderSpatialParameterState>();
         var adaptive = new List<BuilderAdaptiveState>();
 
         for (int z = 0; z < Grid.SizeZ; z++)
@@ -139,10 +140,17 @@ public partial class BlockStructure
         SpatialBlock[] spatialBlocks = _spatialWorld.GetAll()
             .Where(block => !_legacySpatialIds.Contains(block.InstanceId))
             .ToArray();
+        foreach (SpatialBlock block in spatialBlocks)
+        {
+            if (_spatialBlockParameters.TryGetValue(block.InstanceId, out ParameterSet? set))
+                spatialParameters.Add(new BuilderSpatialParameterState(
+                    block.InstanceId, set.Entries.ToArray()));
+        }
 
         return new BuilderEditSnapshot(
             Grid.SizeX, Grid.SizeY, Grid.SizeZ,
-            gridBlocks.ToArray(), spatialBlocks, parameters.ToArray(), adaptive.ToArray(),
+            gridBlocks.ToArray(), spatialBlocks, parameters.ToArray(),
+            spatialParameters.ToArray(), adaptive.ToArray(),
             _subdivisionBudget.Capacity,
             _subdivisionBudget.Consumed);
     }
@@ -179,6 +187,13 @@ public partial class BlockStructure
             if (!Grid.IsInside(state.X, state.Y, state.Z))
                 return false;
 
+        var targetSpatialIds = snapshot.SpatialBlocks
+            .Select(block => block.InstanceId)
+            .ToHashSet();
+        foreach (BuilderSpatialParameterState state in snapshot.SpatialParameters)
+            if (!targetSpatialIds.Contains(state.InstanceId))
+                return false;
+
         BuilderGridBlock? coreBlock = snapshot.GridBlocks
             .Where(block => (block.X, block.Y, block.Z) == Core)
             .Select(block => (BuilderGridBlock?)block)
@@ -193,6 +208,7 @@ public partial class BlockStructure
             Grid.SetBlock(x, y, z, Block.Air);
 
         _blockParameters.Clear();
+        _spatialBlockParameters.Clear();
         _adaptiveBlocks.Clear();
 
         // Оставляем только ядро, чтобы безопасно удалить прежние spatial instances.
@@ -224,6 +240,13 @@ public partial class BlockStructure
         Recalculate();
         if (!TryReplaceSpatialBlocks(snapshot.SpatialBlocks))
             return false;
+
+        foreach (BuilderSpatialParameterState state in snapshot.SpatialParameters)
+        {
+            foreach ((string name, ParameterValue value) in state.Values)
+                if (!SetSpatialBlockParameter(state.InstanceId, name, value))
+                    return false;
+        }
 
         var restoredBudget = new SubdivisionBudgetPool(snapshot.SubdivisionBudgetCapacity);
         _subdivisionBudget = restoredBudget;
@@ -258,12 +281,15 @@ public partial class BlockStructure
         int X, int Y, int Z, Block Block, long SpatialInstanceId);
     private sealed record BuilderParameterState(
         int X, int Y, int Z, KeyValuePair<string, ParameterValue>[] Values);
+    private sealed record BuilderSpatialParameterState(
+        long InstanceId, KeyValuePair<string, ParameterValue>[] Values);
     private sealed record BuilderAdaptiveState(int X, int Y, int Z, AdaptiveVoxelBlockSnapshot Snapshot);
     private sealed record BuilderEditSnapshot(
         int SizeX, int SizeY, int SizeZ,
         BuilderGridBlock[] GridBlocks,
         SpatialBlock[] SpatialBlocks,
         BuilderParameterState[] Parameters,
+        BuilderSpatialParameterState[] SpatialParameters,
         BuilderAdaptiveState[] AdaptiveBlocks,
         int SubdivisionBudgetCapacity,
         int SubdivisionBudgetConsumed);

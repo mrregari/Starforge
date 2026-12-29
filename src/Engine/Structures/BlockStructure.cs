@@ -77,6 +77,7 @@ public partial class BlockStructure : SceneObject
     private long _coreSpatialInstanceId;
     private const float SpatialContactTolerance = 1e-4f;
     private readonly Dictionary<int, ParameterSet> _blockParameters = [];
+    private readonly Dictionary<long, ParameterSet> _spatialBlockParameters = [];
     private readonly Dictionary<int, AdaptiveVoxelBlock> _adaptiveBlocks = [];
     private readonly float _minimumFragmentSize;
     private SubdivisionBudgetPool _subdivisionBudget;
@@ -1085,7 +1086,11 @@ public partial class BlockStructure : SceneObject
                 || promotedLegacyIds.Contains(block.InstanceId))
             .ToArray();
         foreach (SpatialBlock block in previous)
+        {
             _spatialWorld.TryRemove(block.InstanceId, out _);
+            if (!incomingIds.Contains(block.InstanceId))
+                _spatialBlockParameters.Remove(block.InstanceId);
+        }
 
         var added = new List<long>(replacements.Count);
         foreach (SpatialBlock replacement in replacements)
@@ -1120,6 +1125,12 @@ public partial class BlockStructure : SceneObject
             int x = cellIndex % Grid.SizeX;
             int y = cellIndex / Grid.SizeX % Grid.SizeY;
             int z = cellIndex / (Grid.SizeX * Grid.SizeY);
+            if (_blockParameters.TryGetValue(cellIndex, out ParameterSet? legacyParameters)
+                && !_spatialBlockParameters.ContainsKey(id))
+            {
+                _spatialBlockParameters[id] = legacyParameters;
+            }
+
             Grid.RemoveBlock(x, y, z);
             promotedMappings.Add((id, cellIndex, promoted.Block));
         }
@@ -2090,6 +2101,16 @@ public partial class BlockStructure : SceneObject
             parameterCopies.Add(index, copy);
         }
 
+        var spatialParameterCopies = new Dictionary<long, ParameterSet>(source._spatialBlockParameters.Count);
+        foreach (var (instanceId, sourceParameters) in source._spatialBlockParameters)
+        {
+            var copy = new ParameterSet();
+            foreach (string name in sourceParameters.Names)
+                if (sourceParameters.TryGet(name, out ParameterValue value))
+                    copy.Set(name, value);
+            spatialParameterCopies.Add(instanceId, copy);
+        }
+
         SpatialBlock[] sourceSpatialBlocks = source._spatialWorld.GetAll().ToArray();
         var spatialValidation = new SpatialBlockWorld(_spatialWorld.CellSize, _spatialWorld.MaximumCellsPerBlock, _spatialWorld.ShapeResolver);
         foreach (SpatialBlock spatialBlock in sourceSpatialBlocks)
@@ -2131,6 +2152,7 @@ public partial class BlockStructure : SceneObject
         }
 
         _blockParameters.Clear();
+        _spatialBlockParameters.Clear();
         _adaptiveBlocks.Clear();
         _subdivisionBudget = new SubdivisionBudgetPool(SubdivisionBudget.Capacity);
         IsDestroyed = false;
@@ -2160,6 +2182,8 @@ public partial class BlockStructure : SceneObject
 
         foreach (var (index, parameters) in parameterCopies)
             _blockParameters[index] = parameters;
+        foreach (var (instanceId, parameters) in spatialParameterCopies)
+            _spatialBlockParameters[instanceId] = parameters;
 
         foreach (var (index, snapshot) in adaptiveSnapshots)
         {
@@ -2252,6 +2276,52 @@ public partial class BlockStructure : SceneObject
         if (!TryGetOrCreateBlockParameters(x, y, z, out ParameterSet parameters))
             return false;
         parameters.Set(name, value);
+        _geometryRevision++;
+        return true;
+    }
+
+    /// <summary>Получает параметры установленного экземпляра по стабильному InstanceId.</summary>
+    public bool TryGetSpatialBlockParameters(long instanceId, out ParameterSet parameters)
+    {
+        parameters = null!;
+        if (TryGetLegacyCell(instanceId, out var cell))
+            return TryGetBlockParameters(cell.X, cell.Y, cell.Z, out parameters);
+
+        return _spatialWorld.TryGet(instanceId, out _)
+            && _spatialBlockParameters.TryGetValue(instanceId, out parameters!);
+    }
+
+    /// <summary>Читает параметр установленного legacy или свободного OBB-экземпляра.</summary>
+    public bool TryGetSpatialBlockParameter(long instanceId, string name, out ParameterValue value)
+    {
+        value = default;
+        return TryGetSpatialBlockParameters(instanceId, out ParameterSet parameters)
+            && parameters.TryGet(name, out value);
+    }
+
+    /// <summary>
+    /// Задаёт параметр конкретного экземпляра. Legacy-блоки используют уже существующее
+    /// хранилище по grid cell; свободные OBB-блоки — хранилище по InstanceId.
+    /// </summary>
+    public bool SetSpatialBlockParameter(long instanceId, string name, ParameterValue value)
+    {
+        if (TryGetLegacyCell(instanceId, out var cell))
+            return SetBlockParameter(cell.X, cell.Y, cell.Z, name, value);
+
+        if (!_spatialWorld.TryGet(instanceId, out _)
+            || _legacySpatialIds.Contains(instanceId))
+        {
+            return false;
+        }
+
+        if (!_spatialBlockParameters.TryGetValue(instanceId, out ParameterSet? parameters))
+        {
+            parameters = new ParameterSet();
+            _spatialBlockParameters.Add(instanceId, parameters);
+        }
+
+        parameters.Set(name, value);
+        _geometryRevision++;
         return true;
     }
 

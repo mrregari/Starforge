@@ -1232,6 +1232,17 @@ public sealed class TcpGameServer(
                     continue;
                 }
 
+                if (messageType == NetworkMessageTypes.SetWeaponGroup)
+                {
+                    ClientWeaponGroupAssignmentCommand? weaponGroup =
+                        JsonSerializer.Deserialize<ClientWeaponGroupAssignmentCommand>(line, JsonOptions);
+                    if (weaponGroup is null)
+                        break;
+
+                    await ProcessWeaponGroupAssignmentCommandAsync(connection, weaponGroup, serverToken);
+                    continue;
+                }
+
                 if (messageType == NetworkMessageTypes.UndoBuilderEdit || messageType == NetworkMessageTypes.RedoBuilderEdit)
                 {
                     ClientBuilderHistoryCommand? history =
@@ -3220,6 +3231,87 @@ public sealed class TcpGameServer(
             await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
     }
 
+    private async Task ProcessWeaponGroupAssignmentCommandAsync(
+        ClientConnection sender,
+        ClientWeaponGroupAssignmentCommand command,
+        CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        string message = "Назначение группы оружия доступно только в личной строительной комнате.";
+
+        lock (_simulationLock)
+        {
+            if (!command.IsValid)
+            {
+                message = "Запрос группы оружия содержит некорректный список ячеек/экземпляров или номер группы.";
+            }
+            else if (sender.IsBuilderMode)
+            {
+                accepted = sender.BuilderWorld.TryExecuteBuilderEdit(() =>
+                {
+                    var weaponInstanceIds = new HashSet<long>();
+
+                    foreach (BlockCell cell in command.LegacyCells!)
+                    {
+                        if (!sender.BuilderWorld.TryGetLegacySpatialBlock(
+                                cell.X, cell.Y, cell.Z, out SpatialBlock block)
+                            || !sender.BuilderWorld.IsSpatialBlockConnected(block.InstanceId)
+                            || sender.BuilderWorld.Registry.Find(block.Block.Id)?.Weapon is null
+                            || !weaponInstanceIds.Add(block.InstanceId))
+                        {
+                            message = "Группа не назначена: одна из ячеек не содержит подключённого оружейного модуля.";
+                            return false;
+                        }
+                    }
+
+                    foreach (long instanceId in command.SpatialInstanceIds!)
+                    {
+                        if (sender.BuilderWorld.IsLegacySpatialBlock(instanceId)
+                            || !sender.BuilderWorld.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                            || !sender.BuilderWorld.IsSpatialBlockConnected(instanceId)
+                            || sender.BuilderWorld.Registry.Find(block.Block.Id)?.Weapon is null
+                            || !weaponInstanceIds.Add(instanceId))
+                        {
+                            message = "Группа не назначена: один из OBB-экземпляров отсутствует, отсоединён или не является оружием.";
+                            return false;
+                        }
+                    }
+
+                    foreach (long instanceId in weaponInstanceIds)
+                    {
+                        if (!sender.BuilderWorld.SetSpatialBlockParameter(
+                                instanceId,
+                                GameShared.Components.ShipStructureComponent.ShipWeaponGroupParameterName,
+                                Engine.Parameters.ParameterValue.Number(command.Group)))
+                        {
+                            message = "Группа не назначена: один из выбранных модулей больше не существует.";
+                            return false;
+                        }
+                    }
+
+                    message = $"Группа {command.Group} назначена для {weaponInstanceIds.Count} оружейных модулей.";
+                    return true;
+                });
+            }
+
+            if (accepted)
+                sender.Revision++;
+        }
+
+        if (accepted && sender.IsBuilderMode && !await SaveBuilderRoomAsync(sender, cancellationToken))
+            message += " ВНИМАНИЕ: немедленное сохранение не удалось; будет выполнена повторная попытка.";
+
+        await sender.SendAsync(new ServerMessage(
+            NetworkMessageTypes.CommandResult,
+            command.RequestId,
+            accepted,
+            message,
+            sender.Revision), cancellationToken);
+
+        if (accepted)
+            await sender.SendAsync(CreateWorldDelta(sender), cancellationToken);
+    }
+
     private static bool TryExecuteSpatialTransformCommand(
         BlockStructure world,
         ClientSpatialBlockTransformCommand command,
@@ -4351,6 +4443,7 @@ public sealed class TcpGameServer(
             Revision: connection.Revision,
             Blocks: blocks.ToArray(),
             SpatialBlocks: CaptureSpatialBlocks(world),
+            WeaponGroups: CaptureWeaponGroups(world),
             GridSizeX: world.Grid.SizeX,
             GridSizeY: world.Grid.SizeY,
             GridSizeZ: world.Grid.SizeZ,
@@ -4385,6 +4478,7 @@ public sealed class TcpGameServer(
             Revision: connection.Revision,
             Blocks: changes.ToArray(),
             SpatialBlocks: CaptureSpatialBlocks(world),
+            WeaponGroups: CaptureWeaponGroups(world),
             GridSizeX: world.Grid.SizeX,
             GridSizeY: world.Grid.SizeY,
             GridSizeZ: world.Grid.SizeZ,
@@ -4402,6 +4496,22 @@ public sealed class TcpGameServer(
         world.SpatialBlocks
             .Where(block => !world.IsLegacySpatialBlock(block.InstanceId))
             .Select(SpatialBlockState.From)
+            .ToArray();
+
+    private static WeaponGroupState[] CaptureWeaponGroups(BlockStructure world) =>
+        new ShipStructureComponent(world).GetWeapons()
+            .Select(weapon =>
+            {
+                if (world.TryGetLegacyCell(weapon.InstanceId, out var cell))
+                {
+                    return new WeaponGroupState(
+                        weapon.InstanceId,
+                        weapon.Group,
+                        new BlockCell(cell.X, cell.Y, cell.Z));
+                }
+
+                return new WeaponGroupState(weapon.InstanceId, weapon.Group);
+            })
             .ToArray();
 
     private static int GetBlockIndex(BlockStructure world, int x, int y, int z) =>

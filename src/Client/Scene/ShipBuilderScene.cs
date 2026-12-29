@@ -218,6 +218,8 @@ public sealed class ShipBuilderScene
     private readonly HashSet<long> _pendingDeveloperCommandRequests = [];
     private readonly Dictionary<long, bool> _pendingArenaCollisionStates = [];
     private readonly HashSet<long> _pendingWeaponRequests = [];
+    private readonly Dictionary<long, (BlockCell[] LegacyCells, long[] SpatialInstanceIds, int Group)> _pendingWeaponGroupAssignments = [];
+    private string _weaponGroupAssignmentStatus = string.Empty;
     private int _activeWeaponGroup = 1;
     private readonly HashSet<long> _pendingMiningRequests = [];
     private readonly HashSet<long> _pendingChatRequests = [];
@@ -425,6 +427,13 @@ public sealed class ShipBuilderScene
     public IReadOnlyList<ChatLine> ChatHistory => _chatHistory;
     public bool WeaponCommandPending => _pendingWeaponRequests.Count > 0;
     public int ActiveWeaponGroup => _activeWeaponGroup;
+    public int SelectedWeaponModuleCount => GetSelectedWeaponInstanceIds().Length;
+    public string SelectedWeaponGroupsSummary => BuildSelectedWeaponGroupsSummary();
+    public bool CanAssignSelectedWeaponGroup =>
+        Mode == ClientGameMode.Builder
+        && SelectedWeaponModuleCount > 0
+        && _pendingWeaponGroupAssignments.Count == 0;
+    public string WeaponGroupAssignmentStatus => _weaponGroupAssignmentStatus;
     public bool HasCombatFeedback => _combatFeedbackTimer > 0f;
     public string CombatFeedbackText => HasCombatFeedback ? _combatFeedbackText : string.Empty;
     public bool CombatFeedbackAccepted => _combatFeedbackAccepted;
@@ -2070,6 +2079,28 @@ public sealed class ShipBuilderScene
                 if (_pendingChatRequests.Remove(message.RequestId) && !message.Accepted)
                     AppendChatLine(DateTimeOffset.UtcNow, "SERVER", message.Message);
 
+                if (_pendingWeaponGroupAssignments.Remove(message.RequestId, out var weaponGroupAssignment))
+                {
+                    if (message.Accepted)
+                    {
+                        foreach (long instanceId in ResolveLocalWeaponInstanceIds(
+                                     weaponGroupAssignment.LegacyCells,
+                                     weaponGroupAssignment.SpatialInstanceIds))
+                        {
+                            _ = Ship.SetSpatialBlockParameter(
+                                instanceId,
+                                ShipStructureComponent.ShipWeaponGroupParameterName,
+                                ParameterValue.Number(weaponGroupAssignment.Group));
+                        }
+
+                        _weaponGroupAssignmentStatus = message.Message;
+                    }
+                    else
+                    {
+                        _weaponGroupAssignmentStatus = $"Отклонено сервером: {message.Message}";
+                    }
+                }
+
                 if (_pendingWeaponRequests.Remove(message.RequestId))
                     SetCombatFeedback(message.Message, message.Accepted, durationSeconds: 4f);
                 if (_pendingMiningRequests.Remove(message.RequestId))
@@ -2353,6 +2384,42 @@ public sealed class ShipBuilderScene
             {
                 Console.WriteLine("Снимок мира не применён: свободные блоки пересекаются или не связаны с ядром.");
                 continue;
+            }
+
+            foreach (WeaponGroupState weaponGroup in message.WeaponGroups ?? [])
+            {
+                if (!weaponGroup.IsValid)
+                    continue;
+
+                long localInstanceId = weaponGroup.InstanceId;
+                if (weaponGroup.LegacyCell is BlockCell cell)
+                {
+                    if (!Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock legacyBlock))
+                        continue;
+                    localInstanceId = legacyBlock.InstanceId;
+                }
+
+                if (!Ship.TryGetSpatialBlock(localInstanceId, out SpatialBlock weaponBlock)
+                    || !Ship.IsSpatialBlockConnected(localInstanceId)
+                    || _registry.Find(weaponBlock.Block.Id)?.Weapon is null)
+                {
+                    continue;
+                }
+
+                if (Ship.TryGetSpatialBlockParameter(
+                        localInstanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        out ParameterValue currentGroup)
+                    && currentGroup.Type == ParameterType.Number
+                    && currentGroup.AsNumber() == weaponGroup.Group)
+                {
+                    continue;
+                }
+
+                _ = Ship.SetSpatialBlockParameter(
+                    localInstanceId,
+                    ShipStructureComponent.ShipWeaponGroupParameterName,
+                    ParameterValue.Number(weaponGroup.Group));
             }
 
             _worldRevision = message.Revision;
@@ -3012,6 +3079,136 @@ public sealed class ShipBuilderScene
             $"Фильтр {filter}: выделено блоков {SelectedBlockCount} "
             + $"(legacy: {_selectedBlocks.Count}, spatial: {_selectedSpatialBlocks.Count}).");
         return true;
+    }
+
+    /// <summary>Назначает выбранным оружейным модулям индивидуальную группу 1–9.</summary>
+    public void AssignSelectedWeaponGroup(int group)
+    {
+        if (Mode != ClientGameMode.Builder || group is < 1 or > 9)
+            return;
+
+        if (_pendingWeaponGroupAssignments.Count > 0)
+        {
+            _weaponGroupAssignmentStatus = "Дождитесь подтверждения предыдущего изменения группы.";
+            return;
+        }
+
+        (BlockCell[] legacyCells, long[] spatialInstanceIds) = GetSelectedWeaponModuleSelection();
+        int moduleCount = legacyCells.Length + spatialInstanceIds.Length;
+        if (moduleCount == 0)
+        {
+            _weaponGroupAssignmentStatus = "В выделении нет подключённых оружейных модулей.";
+            return;
+        }
+
+        if (_networkClient is not null)
+        {
+            if (!_networkClient.SendSetWeaponGroup(
+                    legacyCells, spatialInstanceIds, group, out long requestId))
+            {
+                _weaponGroupAssignmentStatus = "Не удалось отправить команду назначения группы.";
+                return;
+            }
+
+            _pendingWeaponGroupAssignments.Add(requestId, (legacyCells, spatialInstanceIds, group));
+            _weaponGroupAssignmentStatus = $"Ожидается подтверждение сервера: группа {group}...";
+            return;
+        }
+
+        long[] localInstanceIds = ResolveLocalWeaponInstanceIds(legacyCells, spatialInstanceIds);
+        bool accepted = Ship.TryExecuteBuilderEdit(() =>
+        {
+            foreach (long instanceId in localInstanceIds)
+                if (!Ship.SetSpatialBlockParameter(
+                        instanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        ParameterValue.Number(group)))
+                    return false;
+            return true;
+        });
+
+        _weaponGroupAssignmentStatus = accepted
+            ? $"Группа {group} назначена для {moduleCount} модулей."
+            : "Не удалось назначить группу выбранным модулям.";
+    }
+
+    private (BlockCell[] LegacyCells, long[] SpatialInstanceIds) GetSelectedWeaponModuleSelection()
+    {
+        BlockCell[] legacyCells = _selectedBlocks
+            .Where(cell =>
+                Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock block)
+                && Ship.IsSpatialBlockConnected(block.InstanceId)
+                && _registry.Find(block.Block.Id)?.Weapon is not null)
+            .Select(cell => new BlockCell(cell.X, cell.Y, cell.Z))
+            .OrderBy(cell => cell.Z)
+            .ThenBy(cell => cell.Y)
+            .ThenBy(cell => cell.X)
+            .ToArray();
+
+        long[] spatialInstanceIds = _selectedSpatialBlocks
+            .Where(instanceId => !Ship.IsLegacySpatialBlock(instanceId))
+            .Where(Ship.IsSpatialBlockConnected)
+            .Where(instanceId =>
+                Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                && _registry.Find(block.Block.Id)?.Weapon is not null)
+            .Order()
+            .ToArray();
+
+        return (legacyCells, spatialInstanceIds);
+    }
+
+    private long[] GetSelectedWeaponInstanceIds()
+    {
+        (BlockCell[] legacyCells, long[] spatialInstanceIds) = GetSelectedWeaponModuleSelection();
+        return ResolveLocalWeaponInstanceIds(legacyCells, spatialInstanceIds);
+    }
+
+    private long[] ResolveLocalWeaponInstanceIds(
+        IReadOnlyList<BlockCell> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds)
+    {
+        var result = new HashSet<long>(spatialInstanceIds);
+        foreach (BlockCell cell in legacyCells)
+            if (Ship.TryGetLegacySpatialBlock(cell.X, cell.Y, cell.Z, out SpatialBlock legacyBlock))
+                result.Add(legacyBlock.InstanceId);
+        return result.Order().ToArray();
+    }
+
+    private string BuildSelectedWeaponGroupsSummary()
+    {
+        long[] instanceIds = GetSelectedWeaponInstanceIds();
+        if (instanceIds.Length == 0)
+            return "—";
+
+        var counts = new SortedDictionary<int, int>();
+        foreach (long instanceId in instanceIds)
+        {
+            int group = 1;
+            if (Ship.TryGetSpatialBlock(instanceId, out SpatialBlock block)
+                && _registry.Find(block.Block.Id)?.Weapon is { } profile)
+            {
+                group = profile.Group;
+                if (Ship.TryGetSpatialBlockParameter(
+                        instanceId,
+                        ShipStructureComponent.ShipWeaponGroupParameterName,
+                        out ParameterValue groupOverride)
+                    && groupOverride.Type == ParameterType.Number)
+                {
+                    double configuredGroup = groupOverride.AsNumber();
+                    if (double.IsFinite(configuredGroup)
+                        && configuredGroup >= 1d
+                        && configuredGroup <= 9d
+                        && configuredGroup == Math.Truncate(configuredGroup))
+                    {
+                        group = (int)configuredGroup;
+                    }
+                }
+            }
+
+            counts[group] = counts.GetValueOrDefault(group) + 1;
+        }
+
+        return string.Join("  ", counts.Select(pair => $"G{pair.Key} × {pair.Value}"));
     }
 
     /// <summary>Заменяет тип всего текущего выделения на выбранный в каталоге блок.</summary>
