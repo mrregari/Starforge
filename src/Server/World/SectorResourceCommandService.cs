@@ -448,6 +448,10 @@ internal static class SectorResourceCommandService
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
+    private static bool IsFinite(Quaternion value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y)
+        && float.IsFinite(value.Z) && float.IsFinite(value.W);
+
     private static bool HasModule(BlockStructure structure, string prototypeId)
     {
         if (!structure.Registry.TryGet(prototypeId, out BlockDefinition module))
