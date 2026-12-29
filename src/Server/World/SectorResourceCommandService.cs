@@ -94,6 +94,10 @@ internal static class SectorResourceCommandService
         if (acceptedUnits != extracted)
             throw new InvalidOperationException("Грузовой отсек изменился во время атомарной добычи.");
 
+        if (acceptedUnits > 0)
+            _ = runtime.Projectiles.TrySpawnMiningBeam(
+                runtime, shipTransform.Position, asteroidTransform.Position);
+
         bool depleted = asteroid.RemainingReserve == 0;
         if (depleted)
             SectorEntityLifecycleService.Despawn(runtime, asteroidEntity.Id);

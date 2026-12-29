@@ -2795,6 +2795,11 @@ public sealed class ShipBuilderScene
             Quaternion worldRotation = state.Rotation.ToQuaternion();
             if (state.PrototypeId == "projectile_slug")
                 AddProjectileTrail(worldPosition, worldRotation, viewProjection, items);
+            else if (state.PrototypeId == "effect_mining_beam")
+            {
+                AddMiningBeam(worldPosition, worldRotation, state.Scale.ToVector3(), viewProjection, items);
+                continue;
+            }
             else if (state.PrototypeId is "effect_muzzle_flash" or "effect_projectile_impact")
             {
                 AddCombatEffect(worldPosition, worldRotation, state.PrototypeId, viewProjection, items);
@@ -2858,6 +2863,30 @@ public sealed class ShipBuilderScene
             NormalScale = GetInverseScale(dimensions),
             MeshId = ConvexBlockMeshBuilder.GetMeshId(BlockShapeKind.Box),
         });
+    }
+
+    private static void AddMiningBeam(
+        Vector3 position,
+        Quaternion rotation,
+        Vector3 dimensions,
+        Matrix4x4 viewProjection,
+        List<DrawItem> items)
+    {
+        float length = Math.Clamp(dimensions.Z, 0.1f, 24f);
+        AddCombatEffectBox(
+            position,
+            rotation,
+            new Vector3(0.12f, 0.12f, length),
+            new Vector4(0.08f, 0.62f, 0.72f, 1f),
+            viewProjection,
+            items);
+        AddCombatEffectBox(
+            position,
+            rotation,
+            new Vector3(0.045f, 0.045f, length),
+            new Vector4(0.78f, 1f, 0.96f, 1f),
+            viewProjection,
+            items);
     }
 
     private static void AddCombatEffect(
