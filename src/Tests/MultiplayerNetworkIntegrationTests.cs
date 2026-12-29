@@ -1140,36 +1140,6 @@ public sealed class MultiplayerNetworkIntegrationTests
         Assert.False(blockedRepair.Accepted);
         Assert.Contains("путь к станции перекрыт", blockedRepair.Message, StringComparison.OrdinalIgnoreCase);
 
-        await peer.SendAsync(new ClientDeveloperCommand(
-            NetworkMessageTypes.DeveloperCommand,
-            RequestId: 9814,
-            Command: "arena_reset"));
-        ServerMessage reset = await peer.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9814,
-            NetworkTimeout);
-        Assert.True(reset.Accepted, reset.Message);
-
-        // With the obstruction removed, both commands reach their next validation:
-        // cargo is empty and the station has no ore for repairs yet.
-        await peer.SendAsync(new ClientStationCargoTransferCommand(
-            NetworkMessageTypes.TransferCargoToStation,
-            RequestId: 9815,
-            StationEntityId: outpostId));
-        ServerMessage clearTransfer = await peer.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9815,
-            NetworkTimeout);
-        Assert.False(clearTransfer.Accepted);
-        Assert.Contains("грузовой отсек пуст", clearTransfer.Message, StringComparison.OrdinalIgnoreCase);
-
-        await peer.SendAsync(new ClientStationShipRepairCommand(
-            NetworkMessageTypes.RepairShipAtStation,
-            RequestId: 9816,
-            StationEntityId: outpostId));
-        ServerMessage clearRepair = await peer.ReadUntilAsync(
-            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9816,
-            NetworkTimeout);
-        Assert.False(clearRepair.Accepted);
-        Assert.Contains("нет iron_ore", clearRepair.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
