@@ -42,7 +42,12 @@ public sealed record SectorEntitySnapshot(
     StationStorageSnapshot? StationStorage = null,
     Guid? PersistentEntityId = null);
 
-public sealed record AsteroidSnapshot(string ResourceId, int MaximumReserve, int RemainingReserve);
+public sealed record AsteroidSnapshot(
+    string ResourceId,
+    int MaximumReserve,
+    int RemainingReserve,
+    int MaximumIntegrity = AsteroidComponent.DefaultMaximumIntegrity,
+    int RemainingIntegrity = AsteroidComponent.DefaultMaximumIntegrity);
 public sealed record CargoResourceSnapshot(string ResourceId, int Amount);
 public sealed record CargoSnapshot(int Capacity, CargoResourceSnapshot[] Resources);
 public sealed record StationStorageSnapshot(int Capacity, CargoResourceSnapshot[] Resources);
@@ -110,7 +115,8 @@ public static class SectorSnapshotService
     public const int EleventhVersion = 11;
     public const int TwelfthVersion = 12;
     public const int ThirteenthVersion = 13;
-    public const int CurrentVersion = ThirteenthVersion;
+    public const int FourteenthVersion = 14;
+    public const int CurrentVersion = FourteenthVersion;
 
     /// <summary>Создаёт независимый сохраняемый снимок личной Builder-комнаты.</summary>
     public static ShipStructureSnapshot CaptureBuilderRoom(BlockStructure structure) =>
@@ -252,7 +258,9 @@ public static class SectorSnapshotService
                 asteroid = new AsteroidSnapshot(
                     asteroidComponent.ResourceId,
                     asteroidComponent.MaximumReserve,
-                    asteroidComponent.RemainingReserve);
+                    asteroidComponent.RemainingReserve,
+                    asteroidComponent.MaximumIntegrity,
+                    asteroidComponent.RemainingIntegrity);
             }
 
             CargoSnapshot? cargo = null;
@@ -412,10 +420,15 @@ public static class SectorSnapshotService
 
             if (entitySnapshot.Asteroid is { } asteroid)
             {
-                entity.SetComponent(new AsteroidComponent(
+                var asteroidComponent = new AsteroidComponent(
                     asteroid.ResourceId,
                     asteroid.MaximumReserve,
-                    asteroid.RemainingReserve));
+                    asteroid.RemainingReserve,
+                    asteroid.MaximumIntegrity,
+                    asteroid.RemainingIntegrity);
+                entity.SetComponent(asteroidComponent);
+                if (asteroidComponent.IsFractured)
+                    entity.RemoveComponent<DynamicColliderComponent>();
             }
             else if (snapshot.Version < EighthVersion
                 && string.Equals(entitySnapshot.PrototypeId, "asteroid_small", StringComparison.Ordinal))
@@ -462,9 +475,10 @@ public static class SectorSnapshotService
             && snapshot.Version != TenthVersion
             && snapshot.Version != EleventhVersion
             && snapshot.Version != TwelfthVersion
-            && snapshot.Version != ThirteenthVersion)
+            && snapshot.Version != ThirteenthVersion
+            && snapshot.Version != FourteenthVersion)
             throw new InvalidDataException(
-                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{ThirteenthVersion}.");
+                $"Неподдерживаемая версия снимка сектора {snapshot.Version}; поддерживаются версии {LegacyVersion}–{FourteenthVersion}.");
         if (!snapshot.SectorId.IsValid)
             throw new InvalidDataException("Снимок содержит пустой SectorId.");
         if (!Enum.IsDefined(snapshot.Type))
@@ -554,9 +568,16 @@ public static class SectorSnapshotService
                     || asteroidState.MaximumReserve <= 0
                     || asteroidState.MaximumReserve > 1_000_000_000
                     || asteroidState.RemainingReserve < 0
-                    || asteroidState.RemainingReserve > asteroidState.MaximumReserve)
+                    || asteroidState.RemainingReserve > asteroidState.MaximumReserve
+                    || asteroidState.MaximumIntegrity <= 0
+                    || asteroidState.MaximumIntegrity > 1_000_000
+                    || asteroidState.RemainingIntegrity < 0
+                    || asteroidState.RemainingIntegrity > asteroidState.MaximumIntegrity
+                    || (snapshot.Version < FourteenthVersion
+                        && (asteroidState.MaximumIntegrity != AsteroidComponent.DefaultMaximumIntegrity
+                            || asteroidState.RemainingIntegrity != AsteroidComponent.DefaultMaximumIntegrity)))
                 {
-                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректный запас или прототип астероида.");
+                    throw new InvalidDataException($"Сущность {entity.Id} содержит некорректную целостность, запас или прототип астероида.");
                 }
             }
 

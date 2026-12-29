@@ -164,6 +164,11 @@ public static class SectorSnapshotBinaryCodec
                             WriteString(writer, asteroid.ResourceId);
                             writer.Write(asteroid.MaximumReserve);
                             writer.Write(asteroid.RemainingReserve);
+                            if (snapshot.Version >= SectorSnapshotService.FourteenthVersion)
+                            {
+                                writer.Write(asteroid.MaximumIntegrity);
+                                writer.Write(asteroid.RemainingIntegrity);
+                            }
                         }
 
                         writer.Write(entity.Cargo is not null);
@@ -241,7 +246,8 @@ public static class SectorSnapshotBinaryCodec
                     && version != SectorSnapshotService.TenthVersion
                     && version != SectorSnapshotService.EleventhVersion
                     && version != SectorSnapshotService.TwelfthVersion
-                    && version != SectorSnapshotService.ThirteenthVersion)
+                    && version != SectorSnapshotService.ThirteenthVersion
+                    && version != SectorSnapshotService.FourteenthVersion)
                 {
                     throw new InvalidDataException($"Неподдерживаемая версия бинарного снимка: {version}.");
                 }
@@ -398,10 +404,21 @@ public static class SectorSnapshotBinaryCodec
                     {
                         if (ReadBoolean(reader))
                         {
+                            string resourceId = ReadString(reader);
+                            int maximumReserve = reader.ReadInt32();
+                            int remainingReserve = reader.ReadInt32();
+                            int maximumIntegrity = version >= SectorSnapshotService.FourteenthVersion
+                                ? reader.ReadInt32()
+                                : AsteroidComponent.DefaultMaximumIntegrity;
+                            int remainingIntegrity = version >= SectorSnapshotService.FourteenthVersion
+                                ? reader.ReadInt32()
+                                : AsteroidComponent.DefaultMaximumIntegrity;
                             asteroid = new AsteroidSnapshot(
-                                ReadString(reader),
-                                reader.ReadInt32(),
-                                reader.ReadInt32());
+                                resourceId,
+                                maximumReserve,
+                                remainingReserve,
+                                maximumIntegrity,
+                                remainingIntegrity);
                         }
 
                         if (ReadBoolean(reader))
