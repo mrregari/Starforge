@@ -20,7 +20,7 @@ A component may combine prototype data and runtime state. Replicated or persiste
 | `ShipControlComponent` | PrototypeData, RuntimeState, Persisted | Created from the base ship prototype; current control state is included by the sector snapshot codec; not separately replicated |
 | `ShipStructureComponent` | RuntimeState, Replicated, Persisted | Remote ship snapshot/geometry delta; explicit block-structure snapshot codec |
 | `ShipOwnershipComponent` | RuntimeState, Persisted | Ship ownership fields in sector snapshot |
-| `AsteroidComponent` | RuntimeState, Persisted | Resource reserve in sector snapshot |
+| `AsteroidComponent` | RuntimeState, Persisted | Ore reserve and shell integrity in sector snapshot v14; v13 and older restore full shell integrity |
 | `ShipCargoComponent` | RuntimeState, Replicated, Persisted | Owner-only cargo snapshot and sector snapshot codec |
 | `StationStorageComponent` | PrototypeData, RuntimeState, Replicated, Persisted | Capacity originates in station prototypes; same-sector station storage snapshots and sector snapshot codec |
 | `PersistentEntityIdComponent` | RuntimeState, Persisted | Sector snapshot v12; identity is not yet a network field |
