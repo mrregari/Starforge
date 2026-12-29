@@ -75,16 +75,16 @@
 Этот сценарий позволяет запустить сервер отдельно от клиентского процесса:
 
 - [ ] На компьютере хоста распаковать весь `Starforge-Offline-Host-*` artifact для своей ОС.
-- [ ] Linux: запустить `./run-host.sh` (при необходимости сначала выполнить `chmod +x run-host.sh`). Windows: выполнить `powershell -ExecutionPolicy Bypass -File .\\run-host.ps1`.
+- [ ] Linux: запустить `./run-host.sh` (при необходимости сначала выполнить `chmod +x run-host.sh`). Windows: выполнить `powershell -ExecutionPolicy Bypass -File .\run-host.ps1`.
 - [ ] Убедиться, что в консоли указан адрес `127.0.0.1:7777`, а не `0.0.0.0` или внешний интерфейс.
 - [ ] Запустить клиент отдельно и подключить его к локальному порту `7777` через меню **Join a friend through Porthole**.
 - [ ] Поделиться TCP 7777 через Porthole только с доверенным гостем; гость должен подключаться к локальному порту, который Porthole открыл на его компьютере.
 - [ ] Подключить второго клиента и проверить видимость обоих кораблей, чат и серверно-авторитетные действия.
 - [ ] Штатно остановить host через Ctrl+C, запустить повторно и проверить, что сохранение и постоянный локальный PlayerId сохранились.
 
-Offline Host намеренно слушает только loopback. Не публикуй TCP 7777 напрямую в интернет. Его данные хранятся в `~/.local/share/Starforge/StandaloneHost` (Linux) или `%LOCALAPPDATA%\\Starforge\\StandaloneHost` (Windows), если не задан `STARFORGE_DATA_DIR`. Резервируй весь этот каталог, а не только отдельные файлы.
+Offline Host намеренно слушает только loopback. Не публикуй TCP 7777 напрямую в интернет. Его данные хранятся в `~/.local/share/Starforge/StandaloneHost` (Linux) или `%LOCALAPPDATA%\Starforge\StandaloneHost` (Windows), если не задан `STARFORGE_DATA_DIR`. Резервируй весь этот каталог, а не только отдельные файлы.
 
-- [ ] Хост включает **Allow invited players through Porthole** до запуска локального сохранения.
+- [ ] При использовании встроенного локального сервера хост включает **Allow invited players through Porthole** до запуска сохранения; для отдельного Offline Host этот режим включает launcher.
 - [ ] Хост делится TCP-портом 7777 через Porthole Standalone.
 - [ ] Гость принимает доступ и вводит локальный порт, созданный Porthole на своём компьютере, а не публичный адрес хоста.
 - [ ] Оба клиента используют одну и ту же редакцию Porthole и совместимые сборки Starforge.
