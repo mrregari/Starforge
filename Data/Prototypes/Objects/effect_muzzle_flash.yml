@@ -1,0 +1,12 @@
+id: effect_muzzle_flash
+name: Вспышка выстрела
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: combatEffect
+    properties:
+      kind: MuzzleFlash
+      lifetimeSeconds: "0.18"
