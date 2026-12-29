@@ -17,6 +17,16 @@ Download [Porthole Standalone](https://porthole.sestudio.org/) for Linux, Window
 
 The local server belongs to the host client process. Closing the host game stops that server and ends the session.
 
+## Alternative host: standalone Offline Host package
+
+Instead of starting the bundled server from the host client's local-save menu, the host may download the matching `Starforge-Offline-Host-linux-x64` or `Starforge-Offline-Host-win-x64` artifact from GitHub Actions.
+
+- Linux: run `./run-host.sh` from the extracted package (make it executable with `chmod +x run-host.sh` if needed).
+- Windows: run `powershell -ExecutionPolicy Bypass -File .\run-host.ps1`.
+- Start the Starforge client separately and use **Join a friend through Porthole** with local TCP port `7777`; share TCP 7777 in Porthole for guests.
+
+The package stores its persistent world under `Starforge/StandaloneHost` in the user's data directory and keeps a stable local owner ID. Back up the entire directory. It is still an offline loopback host, not a public dedicated server; never expose TCP 7777 directly to the internet.
+
 ## Guest
 
 1. Accept the host's port share in Porthole.
