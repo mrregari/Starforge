@@ -67,6 +67,12 @@ internal static class SectorResourceCommandService
         if (!IsWithinRange(shipTransform.Position, asteroidTransform.Position, InteractionRange))
             return Reject($"Астероид вне дальности добычи ({InteractionRange:0} м).");
 
+        if (!HasClearMiningLineOfSight(runtime, ship, asteroidEntity,
+                shipTransform.Position, asteroidTransform.Position))
+        {
+            return Reject("Добыча отклонена: путь к астероиду перекрыт другим кораблём, астероидом или стеной.");
+        }
+
         if (asteroid.RemainingReserve <= 0)
         {
             SectorEntityLifecycleService.Despawn(runtime, asteroidEntity.Id);
@@ -287,6 +293,148 @@ internal static class SectorResourceCommandService
         return true;
     }
 
+    /// <summary>
+    /// Проверяет прямую видимость цели добычи на сервере. Использует те же выпуклые
+    /// hit-shapes и raycast корабельной структуры, что и боевая симуляция.
+    /// Собственный корабль и выбранный астероид исключаются; более ранний hit блокирует добычу.
+    /// </summary>
+    private static bool HasClearMiningLineOfSight(
+        SectorRuntime runtime,
+        Entity sourceShip,
+        Entity targetAsteroid,
+        Vector3 origin,
+        Vector3 target)
+    {
+        Vector3 displacement = target - origin;
+        float distance = displacement.Length();
+        if (!IsFinite(origin) || !IsFinite(target)
+            || !float.IsFinite(distance) || distance < 1e-4f)
+        {
+            return false;
+        }
+
+        Vector3 direction = displacement / distance;
+        // Не включаем собственную оболочку цели в occlusion query, но проверяем весь подход к ней.
+        float maximumDistance = Math.Max(0f, distance - 0.1f);
+        if (maximumDistance <= 1e-4f)
+            return true;
+
+        if (runtime.TryRaycastStaticObstacle(origin, direction, maximumDistance, out _))
+            return false;
+
+        var dynamicColliders = new List<Entity>();
+        runtime.Entities.Query<TransformComponent, DynamicColliderComponent>(dynamicColliders);
+        foreach (Entity candidate in dynamicColliders)
+        {
+            if (candidate.Id == sourceShip.Id
+                || candidate.Id == targetAsteroid.Id
+                || !runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != runtime.Id
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+                || transform is null
+                || !candidate.TryGetComponent<DynamicColliderComponent>(out DynamicColliderComponent? collider)
+                || collider is null)
+            {
+                continue;
+            }
+
+            float rotationLength = transform.Rotation.LengthSquared();
+            if (!IsFinite(transform.Position)
+                || !IsFinite(transform.Rotation)
+                || !float.IsFinite(rotationLength)
+                || rotationLength < 1e-12f)
+            {
+                continue;
+            }
+
+            foreach (DynamicColliderShape shape in collider.Colliders)
+            {
+                BlockInstanceGeometry worldGeometry = ToWorldGeometry(transform, shape.Geometry);
+                if (shape.Shape.TryRaycast(
+                        worldGeometry,
+                        origin,
+                        direction,
+                        maximumDistance,
+                        out float hitDistance,
+                        out _)
+                    && float.IsFinite(hitDistance)
+                    && hitDistance >= 0f
+                    && hitDistance < maximumDistance - 0.05f)
+                {
+                    return false;
+                }
+            }
+        }
+
+        // Другие корабли не имеют DynamicColliderComponent: проверяем их авторитетную block geometry.
+        var shipBuffer = new List<Entity>();
+        runtime.Entities.Query<TransformComponent, ShipStructureComponent>(shipBuffer);
+        foreach (Entity candidate in shipBuffer)
+        {
+            if (candidate.Id == sourceShip.Id
+                || candidate.Id == targetAsteroid.Id
+                || !runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
+                || candidateSector != runtime.Id
+                || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? transform)
+                || transform is null
+                || !candidate.TryGetComponent<ShipStructureComponent>(out ShipStructureComponent? shipStructure)
+                || shipStructure is null
+                || shipStructure.Structure.IsDestroyed)
+            {
+                continue;
+            }
+
+            Matrix4x4 targetWorld =
+                Matrix4x4.CreateScale(transform.Scale)
+                * Matrix4x4.CreateFromQuaternion(transform.Rotation)
+                * Matrix4x4.CreateTranslation(transform.Position);
+            if (!Matrix4x4.Invert(targetWorld, out Matrix4x4 inverseTargetWorld))
+                continue;
+
+            Vector3 localOrigin = Vector3.Transform(origin, inverseTargetWorld);
+            Vector3 localDirectionRaw = Vector3.TransformNormal(direction, inverseTargetWorld);
+            float localDirectionLength = localDirectionRaw.Length();
+            if (!IsFinite(localOrigin)
+                || !IsFinite(localDirectionRaw)
+                || !float.IsFinite(localDirectionLength)
+                || localDirectionLength < 1e-8f)
+            {
+                continue;
+            }
+
+            Vector3 localDirection = localDirectionRaw / localDirectionLength;
+            float localReach = maximumDistance * localDirectionLength;
+            if (!shipStructure.Structure.Raycast(
+                    localOrigin, localDirection, localReach, out BlockRaycastHit hit))
+            {
+                continue;
+            }
+
+            Vector3 gridCenter = new(
+                shipStructure.Structure.Grid.SizeX * 0.5f,
+                shipStructure.Structure.Grid.SizeY * 0.5f,
+                shipStructure.Structure.Grid.SizeZ * 0.5f);
+            Vector3 worldHitPoint = Vector3.Transform(hit.Point - gridCenter, targetWorld);
+            float hitDistance = Vector3.Distance(origin, worldHitPoint);
+            if (float.IsFinite(hitDistance) && hitDistance < maximumDistance - 0.05f)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static BlockInstanceGeometry ToWorldGeometry(
+        TransformComponent transform,
+        BlockInstanceGeometry localGeometry)
+    {
+        Quaternion entityRotation = Quaternion.Normalize(transform.Rotation);
+        Vector3 center = transform.Position
+            + Vector3.Transform(localGeometry.Center, entityRotation);
+        Quaternion orientation = Quaternion.Normalize(
+            Quaternion.Multiply(entityRotation, localGeometry.Orientation));
+        return new BlockInstanceGeometry(center, localGeometry.Dimensions, orientation);
+    }
+
     private static bool IsOwnedBy(Entity entity, Guid playerId) =>
         entity.TryGetComponent<ShipOwnershipComponent>(out ShipOwnershipComponent? ownership)
         && ownership is not null
@@ -299,6 +447,10 @@ internal static class SectorResourceCommandService
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool IsFinite(Quaternion value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y)
+        && float.IsFinite(value.Z) && float.IsFinite(value.W);
 
     private static bool HasModule(BlockStructure structure, string prototypeId)
     {
