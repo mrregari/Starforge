@@ -999,6 +999,20 @@ public sealed class SectorPersistenceTests
         SectorRuntime runtime = manager.GetOrCreate(GalaxyRegistry.HomeSectorId);
         Entity ship = runtime.Entities.Spawn("ship_scout");
         var structure = new BlockStructure("Scout", 21, 13, 31, content.Blocks);
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [
+                new SpatialBlockPlacement(
+                    content.Blocks.Get("block_hull").Id,
+                    new BlockInstanceGeometry(
+                        new Vector3(0f, 1f, 0f),
+                        new BlockDimensions(Vector3.One),
+                        Quaternion.Identity))
+            ],
+            out long[] spatialIds));
+        long spatialId = Assert.Single(spatialIds);
+        Assert.True(structure.SetSpatialBlockParameter(
+            spatialId, "shipWeapon.group.override", ParameterValue.Number(4)));
+
         int x = structure.Core.X, y = structure.Core.Y, z = structure.Core.Z;
         Assert.True(structure.TrySubdivideBlockAt(x, y, z, new Vector3(0.5f)));
         Assert.True(structure.TryGetAdaptiveBlock(x, y, z, out AdaptiveVoxelBlock sourceAdaptive));
@@ -1025,6 +1039,9 @@ public sealed class SectorPersistenceTests
         Assert.Equal("reactor", parameters.Get("module").AsText());
         Assert.True(parameters.Get("enabled").AsBoolean());
         Assert.Equal(new Vector3(1, 2, 3), parameters.Get("offset").AsVector());
+        Assert.True(restored.TryGetSpatialBlockParameter(
+            spatialId, "shipWeapon.group.override", out ParameterValue spatialGroup));
+        Assert.Equal(4d, spatialGroup.AsNumber());
     }
 
     [Fact]

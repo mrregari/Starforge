@@ -9,7 +9,7 @@ namespace GameShared.Networking;
 /// <summary>Версия формата сетевого протокола. Меняется при несовместимых изменениях сообщений.</summary>
 public static class NetworkProtocol
 {
-    public const int Version = 44;
+    public const int Version = 45;
 }
 
 public static class NetworkMessageTypes
@@ -29,6 +29,7 @@ public static class NetworkMessageTypes
     public const string RemoveSpatialBlocks = "removeSpatialBlocks";
     public const string RemoveMixedBlocks = "removeMixedBlocks";
     public const string TransformSpatialBlocks = "transformSpatialBlocks";
+    public const string SetWeaponGroup = "setWeaponGroup";
     public const string UndoBuilderEdit = "undoBuilderEdit";
     public const string RedoBuilderEdit = "redoBuilderEdit";
     public const string WorldSnapshot = "worldSnapshot";
@@ -90,6 +91,26 @@ public sealed record ClientBuilderHistoryCommand(string Type, long RequestId)
 {
     public bool IsValid => RequestId > 0
         && (Type == NetworkMessageTypes.UndoBuilderEdit || Type == NetworkMessageTypes.RedoBuilderEdit);
+}
+
+/// <summary>Назначает группу 1–9 выбранным оружейным экземплярам в личной верфи.</summary>
+public sealed record ClientWeaponGroupAssignmentCommand(
+    string Type,
+    long RequestId,
+    BlockCell[]? LegacyCells,
+    long[]? SpatialInstanceIds,
+    int Group)
+{
+    public bool IsValid =>
+        Type == NetworkMessageTypes.SetWeaponGroup
+        && RequestId > 0
+        && Group is >= 1 and <= 9
+        && LegacyCells is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && SpatialInstanceIds is { Length: <= BlockStructure.MaximumBatchPlacementCount }
+        && LegacyCells.Length + SpatialInstanceIds.Length is > 0 and <= BlockStructure.MaximumBatchPlacementCount
+        && LegacyCells.Distinct().Count() == LegacyCells.Length
+        && SpatialInstanceIds.All(id => id > 0)
+        && SpatialInstanceIds.Distinct().Count() == SpatialInstanceIds.Length;
 }
 
 /// <summary>Запрос полного снимка геометрии видимого корабля для восстановления delta-базы.</summary>
@@ -603,6 +624,17 @@ public sealed record ClientSpatialBlockTransformCommand(
 }
 
 /// <summary>Передаваемое состояние spatial-экземпляра в снимке мира или удалённого корабля.</summary>
+/// <summary>Авторитетная группа установленного оружейного экземпляра.</summary>
+public readonly record struct WeaponGroupState(
+    long InstanceId,
+    int Group,
+    BlockCell? LegacyCell = null)
+{
+    public bool IsValid =>
+        InstanceId > 0
+        && Group is >= 1 and <= 9;
+}
+
 public readonly record struct SpatialBlockState(
     long InstanceId,
     ushort BlockId,
@@ -740,4 +772,5 @@ public sealed record ServerMessage(
     float BlueprintBoundsX = 0f,
     float BlueprintBoundsY = 0f,
     float BlueprintBoundsZ = 0f,
-    StationStorageState? StationStorage = null);
+    StationStorageState? StationStorage = null,
+    WeaponGroupState[]? WeaponGroups = null);

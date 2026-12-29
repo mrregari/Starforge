@@ -1,5 +1,6 @@
 using System.Numerics;
 using Engine.Prototypes;
+using Engine.Parameters;
 using Engine.Structures;
 using Engine.World;
 using GameShared.Content;
@@ -124,6 +125,33 @@ public sealed class BlockStructureSpatialTests
         Assert.False(structure.TryGetSpatialBlock(freeformId, out _));
         Assert.Equal(1, structure.Stats.BlockCount);
         Assert.False(structure.CanRedoBuilderEdit);
+    }
+
+    [Fact]
+    public void FreeformInstanceParametersSurviveUndoRedoAndVersionedSnapshots()
+    {
+        var structure = CreateStructure();
+        Assert.True(structure.TryPlaceSpatialBlocks(
+            [MakePlacement(structure, Vector3.UnitX)], out long[] placedIds));
+        long instanceId = Assert.Single(placedIds);
+
+        Assert.True(structure.TryExecuteBuilderEdit(() => structure.SetSpatialBlockParameter(
+            instanceId, "shipWeapon.group.override", ParameterValue.Number(7))));
+        Assert.True(structure.TryGetSpatialBlockParameter(instanceId, "shipWeapon.group.override", out ParameterValue assigned));
+        Assert.Equal(7d, assigned.AsNumber());
+
+        Assert.True(structure.UndoBuilderEdit());
+        Assert.False(structure.TryGetSpatialBlockParameter(instanceId, "shipWeapon.group.override", out _));
+
+        Assert.True(structure.RedoBuilderEdit());
+        Assert.True(structure.TryGetSpatialBlockParameter(instanceId, "shipWeapon.group.override", out ParameterValue redone));
+        Assert.Equal(7d, redone.AsNumber());
+
+        ShipStructureSnapshot snapshot = SectorSnapshotService.CaptureBuilderRoom(structure);
+        Assert.Equal(SectorSnapshotService.ThirteenthVersion, SectorSnapshotService.CurrentVersion);
+        BlockStructure restored = SectorSnapshotService.RestoreBuilderRoom(snapshot, structure.Registry, "restored");
+        Assert.True(restored.TryGetSpatialBlockParameter(instanceId, "shipWeapon.group.override", out ParameterValue persisted));
+        Assert.Equal(7d, persisted.AsNumber());
     }
 
     [Fact]

@@ -660,6 +660,38 @@ public sealed class TcpGameClient : IDisposable
         int quarterTurns) =>
         SendRotateBlocks(sources, pivot, axis, quarterTurns, out _);
 
+    /// <summary>Назначает выбранные установленные модули оружия в одну группу 1–9.</summary>
+    public bool SendSetWeaponGroup(
+        IReadOnlyList<BlockCell> legacyCells,
+        IReadOnlyList<long> spatialInstanceIds,
+        int group,
+        out long requestId)
+    {
+        requestId = 0;
+        if (_shutdown.IsCancellationRequested
+            || legacyCells is null
+            || spatialInstanceIds is null
+            || legacyCells.Count + spatialInstanceIds.Count is < 1 or > BlockStructure.MaximumBatchPlacementCount
+            || group is < 1 or > 9)
+        {
+            return false;
+        }
+
+        requestId = Interlocked.Increment(ref _nextRequestId);
+        var command = new ClientWeaponGroupAssignmentCommand(
+            NetworkMessageTypes.SetWeaponGroup,
+            requestId,
+            legacyCells.Distinct().ToArray(),
+            spatialInstanceIds.Distinct().ToArray(),
+            group);
+        if (command.IsValid && _outgoing.Writer.TryWrite(command))
+            return true;
+
+        requestId = 0;
+        return false;
+    }
+
+
     /// <summary>Запрашивает атомарное размещение freeform-блоков в личной верфи.</summary>
     public bool SendPlaceSpatialBlocks(IReadOnlyList<SpatialBlockPlacement> placements)
     {

@@ -21,6 +21,7 @@ public static class GameComponentFactories
         registry.Register("shipBlock", CreateShipBlock);
         registry.Register("shipActuator", CreateShipActuator);
         registry.Register("shipWeapon", CreateShipWeapon);
+        registry.Register("combatEffect", CreateCombatEffect);
         registry.Register("physics", CreatePhysics);
         registry.Register("dynamicCollider", CreateDynamicCollider);
         registry.Register("shipControl", CreateShipControl);
@@ -113,11 +114,22 @@ public static class GameComponentFactories
         Vector3 muzzleOffset = reader.ReadVector3("muzzleOffset", Vector3.Zero);
         float aimToleranceDegrees = reader.Single("aimToleranceDegrees", 180f);
         int group = reader.Int32("group", 1);
+        float projectileSpeed = reader.Single("projectileSpeed", 120f);
         reader.ThrowIfUnknown();
 
         return new ShipWeaponComponent(
             damage, range, shotsPerSecond, muzzleDirection,
-            muzzleOffset, aimToleranceDegrees, group);
+            muzzleOffset, aimToleranceDegrees, group, projectileSpeed);
+    }
+
+    private static CombatEffectComponent CreateCombatEffect(
+        IReadOnlyDictionary<string, string> properties)
+    {
+        var reader = new PropertyReader("combatEffect", properties);
+        CombatEffectKind kind = reader.EnumValue("kind", CombatEffectKind.MuzzleFlash);
+        float lifetimeSeconds = reader.Single("lifetimeSeconds", 0.18f);
+        reader.ThrowIfUnknown();
+        return new CombatEffectComponent(kind, lifetimeSeconds);
     }
 
     private static DynamicColliderComponent CreateDynamicCollider(

@@ -1,0 +1,12 @@
+id: effect_projectile_impact
+name: Вспышка попадания
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: combatEffect
+    properties:
+      kind: ProjectileImpact
+      lifetimeSeconds: "0.28"

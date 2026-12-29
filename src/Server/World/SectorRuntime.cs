@@ -15,6 +15,7 @@ public sealed class SectorRuntime
 {
     private readonly StaticBoxCollisionSystem? _debugArenaCollisionSystem;
     public DynamicShipCollisionSystem DynamicShipCollision { get; }
+    public ProjectileSimulationService Projectiles { get; } = new();
 
     internal SectorRuntime(SectorDescriptor descriptor, GameContent content)
     {
@@ -39,6 +40,23 @@ public sealed class SectorRuntime
     public EntityManager Entities { get; }
     public EntitySystemRunner Systems { get; }
     public bool DebugArenaCollisionEnabled => _debugArenaCollisionSystem?.Enabled ?? false;
+
+    /// <summary>Проверяет луч оружия против активных статических препятствий сектора.</summary>
+    public bool TryRaycastStaticObstacle(
+        System.Numerics.Vector3 origin,
+        System.Numerics.Vector3 direction,
+        float maximumDistance,
+        out float hitDistance)
+    {
+        if (_debugArenaCollisionSystem is null)
+        {
+            hitDistance = 0f;
+            return false;
+        }
+
+        return _debugArenaCollisionSystem.TryRaycast(
+            origin, direction, maximumDistance, out hitDistance);
+    }
 
     public bool SetDebugArenaCollisionEnabled(bool enabled)
     {

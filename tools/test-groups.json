@@ -164,7 +164,9 @@
         "ShipCursorSteeringTests",
         "CombatHudTests",
         "CursorPositionInputTests",
-        "ShipWeaponTests"
+        "ShipWeaponTests",
+        "ProjectileSimulationTests",
+        "CombatEffectComponentTests"
       ]
     },
     {
