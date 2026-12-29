@@ -52,7 +52,7 @@ export STARFORGE_DATA_DIR="$DATA_ROOT"
 
 echo "Starforge private offline host is starting on 127.0.0.1:7777."
 echo "Persistent data: $DATA_ROOT"
-echo "Share TCP $PORT only through Porthole with trusted guests. Do not expose it directly to the internet."
+echo "Share TCP 7777 only through Porthole with trusted guests. Do not expose it directly to the internet."
 echo "Stop the server with Ctrl+C."
 
 exec "$SERVER_PATH"
