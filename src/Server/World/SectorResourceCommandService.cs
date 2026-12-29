@@ -67,7 +67,7 @@ internal static class SectorResourceCommandService
         if (!IsWithinRange(shipTransform.Position, asteroidTransform.Position, InteractionRange))
             return Reject($"Астероид вне дальности добычи ({InteractionRange:0} м).");
 
-        if (!HasClearMiningLineOfSight(runtime, ship, asteroidEntity,
+        if (!HasClearInteractionLineOfSight(runtime, ship, asteroidEntity,
                 shipTransform.Position, asteroidTransform.Position))
         {
             return Reject("Добыча отклонена: путь к астероиду перекрыт другим кораблём, астероидом или стеной.");
@@ -143,6 +143,12 @@ internal static class SectorResourceCommandService
         if (!IsWithinRange(shipTransform.Position, stationTransform.Position, InteractionRange))
             return Reject($"Станция вне дальности доставки ({InteractionRange:0} м).");
 
+        if (!HasClearInteractionLineOfSight(
+                runtime, ship, station, shipTransform.Position, stationTransform.Position))
+        {
+            return Reject("Доставка отклонена: путь к станции перекрыт другим кораблём, астероидом или стеной.");
+        }
+
         if (!ship.TryGetComponent<ShipCargoComponent>(out ShipCargoComponent? cargo)
             || cargo is null
             || cargo.UsedCapacity <= 0)
@@ -203,6 +209,12 @@ internal static class SectorResourceCommandService
 
         if (!IsWithinRange(shipTransform.Position, stationTransform.Position, InteractionRange))
             return Reject($"Станция вне дальности ремонта ({InteractionRange:0} м).");
+
+        if (!HasClearInteractionLineOfSight(
+                runtime, ship, station, shipTransform.Position, stationTransform.Position))
+        {
+            return Reject("Ремонт отклонён: путь к станции перекрыт другим кораблём, астероидом или стеной.");
+        }
 
         if (!storage.Resources.TryGetValue(AsteroidComponent.DefaultResourceId, out int availableOre)
             || availableOre <= 0)
@@ -302,10 +314,10 @@ internal static class SectorResourceCommandService
     /// hit-shapes и raycast корабельной структуры, что и боевая симуляция.
     /// Собственный корабль и выбранный астероид исключаются; более ранний hit блокирует добычу.
     /// </summary>
-    private static bool HasClearMiningLineOfSight(
+    private static bool HasClearInteractionLineOfSight(
         SectorRuntime runtime,
         Entity sourceShip,
-        Entity targetAsteroid,
+        Entity targetEntity,
         Vector3 origin,
         Vector3 target)
     {
@@ -331,7 +343,7 @@ internal static class SectorResourceCommandService
         foreach (Entity candidate in dynamicColliders)
         {
             if (candidate.Id == sourceShip.Id
-                || candidate.Id == targetAsteroid.Id
+                || candidate.Id == targetEntity.Id
                 || !runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
                 || candidateSector != runtime.Id
                 || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? transform)
@@ -376,7 +388,7 @@ internal static class SectorResourceCommandService
         foreach (Entity candidate in shipBuffer)
         {
             if (candidate.Id == sourceShip.Id
-                || candidate.Id == targetAsteroid.Id
+                || candidate.Id == targetEntity.Id
                 || !runtime.Sectors.TryGetSector(candidate.Id, out SectorId candidateSector)
                 || candidateSector != runtime.Id
                 || !candidate.TryGetComponent<TransformComponent>(out TransformComponent? transform)

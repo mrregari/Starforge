@@ -1082,6 +1082,97 @@ public sealed class MultiplayerNetworkIntegrationTests
     }
 
     [Fact]
+    public async Task StationCargoAndRepairCommands_AreRejectedWhenAsteroidBlocksLineOfSight()
+    {
+        using ECDsa developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await using RunningServer server = RunningServer.Start(developerKey: developerKey);
+        await using TestPeer peer = await TestPeer.ConnectAsync(server, developerKey);
+
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.EntitySnapshot, NetworkTimeout);
+
+        await peer.SendAsync(new ClientModeChange(
+            NetworkMessageTypes.ChangeMode,
+            ClientGameMode.Gameplay));
+        _ = await peer.ReadExpectedAsync(NetworkMessageTypes.WorldSnapshot, NetworkTimeout);
+        ServerMessage publish = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult,
+            NetworkTimeout);
+        Assert.True(publish.Accepted, publish.Message);
+
+        ServerMessage outpostDelta = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.EntityDelta
+                && message.Entities?.Any(entity => entity.PrototypeId == "station_mining_outpost") == true,
+            NetworkTimeout);
+        long outpostId = Assert.Single(
+            outpostDelta.Entities!, entity => entity.PrototypeId == "station_mining_outpost").EntityId;
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9811,
+            Command: "spawnasteroid"));
+        ServerMessage spawn = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9811,
+            NetworkTimeout);
+        Assert.True(spawn.Accepted, spawn.Message);
+
+        // A developer asteroid spawns 22 m in front of the ship and moves toward it
+        // at 5 m/s. After two seconds it sits between the ship and the outpost at 16 m.
+        await Task.Delay(TimeSpan.FromSeconds(2));
+
+        await peer.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9812,
+            StationEntityId: outpostId));
+        ServerMessage blockedTransfer = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9812,
+            NetworkTimeout);
+        Assert.False(blockedTransfer.Accepted);
+        Assert.Contains("путь к станции перекрыт", blockedTransfer.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientStationShipRepairCommand(
+            NetworkMessageTypes.RepairShipAtStation,
+            RequestId: 9813,
+            StationEntityId: outpostId));
+        ServerMessage blockedRepair = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9813,
+            NetworkTimeout);
+        Assert.False(blockedRepair.Accepted);
+        Assert.Contains("путь к станции перекрыт", blockedRepair.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientDeveloperCommand(
+            NetworkMessageTypes.DeveloperCommand,
+            RequestId: 9814,
+            Command: "arena_reset"));
+        ServerMessage reset = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9814,
+            NetworkTimeout);
+        Assert.True(reset.Accepted, reset.Message);
+
+        // With the obstruction removed, both commands reach their next validation:
+        // cargo is empty and the station has no ore for repairs yet.
+        await peer.SendAsync(new ClientStationCargoTransferCommand(
+            NetworkMessageTypes.TransferCargoToStation,
+            RequestId: 9815,
+            StationEntityId: outpostId));
+        ServerMessage clearTransfer = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9815,
+            NetworkTimeout);
+        Assert.False(clearTransfer.Accepted);
+        Assert.Contains("грузовой отсек пуст", clearTransfer.Message, StringComparison.OrdinalIgnoreCase);
+
+        await peer.SendAsync(new ClientStationShipRepairCommand(
+            NetworkMessageTypes.RepairShipAtStation,
+            RequestId: 9816,
+            StationEntityId: outpostId));
+        ServerMessage clearRepair = await peer.ReadUntilAsync(
+            message => message.Type == NetworkMessageTypes.CommandResult && message.RequestId == 9816,
+            NetworkTimeout);
+        Assert.False(clearRepair.Accepted);
+        Assert.Contains("нет iron_ore", clearRepair.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task StationRepair_IsRejectedInPrivateBuilderRoom()
     {
         await using RunningServer server = RunningServer.Start();
