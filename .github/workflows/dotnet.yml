@@ -124,26 +124,18 @@ jobs:
         shell: bash
         env:
           STARFORGE_DATA_DIR: ${{ runner.temp }}/Starforge-Offline-Host-Smoke
-          STARFORGE_PARENT_CONTROL: "1"
         run: |
           set -euo pipefail
           host_dir="artifacts/Starforge-Offline-Host-linux-x64"
-          input_fifo="${RUNNER_TEMP}/starforge-host.stdin"
           host_log="${RUNNER_TEMP}/starforge-host.log"
-          rm -f "$input_fifo" "$host_log"
-          mkfifo "$input_fifo"
-
-          timeout 45s "$host_dir/run-host.sh" < "$input_fifo" > "$host_log" 2>&1 &
+          "$host_dir/run-host.sh" > "$host_log" 2>&1 &
           server_pid=$!
-          exec 3> "$input_fifo"
 
           cleanup() {
             if [[ -n "${server_pid:-}" ]] && kill -0 "$server_pid" 2>/dev/null; then
-              printf 'shutdown\n' >&3 2>/dev/null || true
-              exec 3>&- || true
+              kill -INT "$server_pid" 2>/dev/null || true
               wait "$server_pid" || true
             fi
-            rm -f "$input_fifo"
           }
           trap cleanup EXIT
 
@@ -165,9 +157,13 @@ jobs:
             exit 1
           fi
 
-          printf 'shutdown\n' >&3
-          exec 3>&-
-          wait "$server_pid"
+          kill -INT "$server_pid"
+          if ! wait "$server_pid"; then
+            status=$?
+            cat "$host_log"
+            echo "Offline host exited unexpectedly with status $status after Ctrl+C." >&2
+            exit 1
+          fi
           server_pid=""
           cat "$host_log"
 
