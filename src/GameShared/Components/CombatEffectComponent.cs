@@ -6,7 +6,8 @@ namespace GameShared.Components;
 public enum CombatEffectKind
 {
     MuzzleFlash,
-    ProjectileImpact
+    ProjectileImpact,
+    MiningBeam
 }
 
 [ComponentStatePolicy(ComponentStatePolicy.PrototypeData | ComponentStatePolicy.RuntimeState)]

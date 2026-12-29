@@ -56,6 +56,37 @@ public sealed class ProjectileSimulationService
         _activeEffectCount++;
         return true;
     }
+    /// <summary>
+    /// Spawns a short-lived replicated beam after a successful server mining extraction.
+    /// This visual effect does not perform mining or alter cargo.
+    /// </summary>
+    public bool TrySpawnMiningBeam(SectorRuntime runtime, Vector3 start, Vector3 end)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        if (!IsFinite(start) || !IsFinite(end))
+            return false;
+
+        Vector3 displacement = end - start;
+        float length = displacement.Length();
+        if (!float.IsFinite(length) || length < 0.1f || length > 24f)
+            return false;
+
+        EnsureEffectCount(runtime);
+        if (_activeEffectCount >= MaximumActiveCombatEffects)
+            return false;
+
+        Quaternion rotation = CreateRotationFromNegativeZ(displacement);
+        SectorEntityLifecycleService.Spawn(runtime, "effect_mining_beam", entity =>
+        {
+            TransformComponent transform = entity.GetComponent<TransformComponent>();
+            transform.Position = (start + end) * 0.5f;
+            transform.Rotation = rotation;
+            transform.Scale = new Vector3(0.055f, 0.055f, length);
+        });
+        _activeEffectCount++;
+        return true;
+    }
+
     public ProjectileImpact[] Update(
         SectorRuntime runtime,
         float deltaSeconds,

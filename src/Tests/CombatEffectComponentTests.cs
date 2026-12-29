@@ -41,14 +41,18 @@ public sealed class CombatEffectComponentTests
         GameContent content = ContentLoader.Load();
         Entity muzzleFlash = content.CreateEntityManager().Spawn("effect_muzzle_flash");
         Entity impact = content.CreateEntityManager().Spawn("effect_projectile_impact");
+        Entity miningBeam = content.CreateEntityManager().Spawn("effect_mining_beam");
 
         CombatEffectComponent muzzle = muzzleFlash.GetComponent<CombatEffectComponent>();
         CombatEffectComponent hit = impact.GetComponent<CombatEffectComponent>();
+        CombatEffectComponent beam = miningBeam.GetComponent<CombatEffectComponent>();
 
         Assert.Equal(CombatEffectKind.MuzzleFlash, muzzle.Kind);
         Assert.Equal(CombatEffectKind.ProjectileImpact, hit.Kind);
+        Assert.Equal(CombatEffectKind.MiningBeam, beam.Kind);
         Assert.Equal(0.18f, muzzle.RemainingLifetimeSeconds);
         Assert.Equal(0.28f, hit.RemainingLifetimeSeconds);
+        Assert.Equal(0.24f, beam.RemainingLifetimeSeconds);
         Assert.Equal(
             ComponentStatePolicy.RuntimeState | ComponentStatePolicy.PrototypeData,
             ComponentStatePolicyContract.GetRequiredPolicy<CombatEffectComponent>());

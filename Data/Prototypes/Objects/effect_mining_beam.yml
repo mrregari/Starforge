@@ -1,0 +1,12 @@
+id: effect_mining_beam
+name: Луч добывающего лазера
+components:
+  - type: transform
+    properties:
+      position: "0,0,0"
+      rotation: "0,0,0"
+      scale: "1,1,1"
+  - type: combatEffect
+    properties:
+      kind: MiningBeam
+      lifetimeSeconds: "0.24"
